@@ -748,6 +748,160 @@ class ToolpathTest(unittest.TestCase):
             self.assertLessEqual(math.hypot(*a), 20.0 + 1e-3, a)
             self.assertLessEqual(math.hypot(*b), 20.0 + 1e-3, b)
 
+    def _params(self, op, passes=None, linking=None, geometry=None):
+        params = op.Proxy.get_parameters(op)
+        if passes:
+            params["passes"].update(passes)
+        if linking:
+            params["linking"].update(linking)
+        if geometry:
+            params["geometry"].update(geometry)
+        op.Proxy.set_parameters(op, params)
+        return tpv.generate_operation(op)
+
+    def test_loteA_radial_bottom_spring_keepdown_and_ramp_entry(self):
+        base_p = {"multiple_depths": False, "finish_passes": 1, "radial_rough_passes": 1,
+                  "radial_rough_stepover": 0.0, "bottom_finish_passes": 0, "spring_pass": False,
+                  "stock_to_leave_radial": 0.0, "stock_to_leave_axial": 0.0, "tolerance": 0.0,
+                  "smoothing": 0}
+        link_p = {"lead_in_type": "none", "lead_out_type": "none", "ramp_type": "none",
+                  "overlap": 0.0, "keep_down": False, "lead_vertical": True,
+                  "lead_in_sweep_angle": 90.0, "lead_out_sweep_angle": 90.0}
+        op = self._new_op(passes=base_p, linking=link_p)
+        res0 = self._params(op)
+        self.assertTrue(res0["ok"], res0.get("error"))
+        cut0 = [m for m in res0["moves"] if m["type"] == "cut"]
+        max_x0 = max(abs(m["x"]) for m in cut0)
+        # Passes radiais de desbaste + passo alteram a extensão radial.
+        res_rad = self._params(op, passes={"radial_rough_passes": 3, "radial_rough_stepover": 2.0})
+        self.assertTrue(res_rad["ok"], res_rad.get("error"))
+        cut_r = [m for m in res_rad["moves"] if m["type"] == "cut"]
+        self.assertGreater(max(abs(m["x"]) for m in cut_r), max_x0 + 3.5)
+        self.assertEqual(res_rad["passes"], res0["passes"])
+        # Acabamento no fundo e passe de mola acrescentam passes no fundo.
+        res_fin = self._params(op, passes={"radial_rough_passes": 1, "bottom_finish_passes": 2})
+        cut_f = [m for m in res_fin["moves"] if m["type"] == "cut"]
+        self.assertGreater(len(cut_f), len(cut0) + 2)
+        res_spring = self._params(op, passes={"radial_rough_passes": 1, "bottom_finish_passes": 0, "spring_pass": True})
+        cut_s = [m for m in res_spring["moves"] if m["type"] == "cut"]
+        self.assertGreater(len(cut_s), len(cut0))
+        # Suavização altera a trajetória (mais pontos no contorno).
+        res_smooth = self._params(op, passes={"smoothing": 2, "tolerance": 0.0})
+        self.assertTrue(res_smooth["ok"], res_smooth.get("error"))
+        self.assertGreater(len([m for m in res_smooth["moves"] if m["type"] == "cut"]), len(cut0))
+        # Lead vertical: desligado leva o lead na altura de retração.
+        res_arc = self._params(op, linking={"lead_in_type": "arc", "lead_in_size": 2.0,
+                                             "lead_in_sweep_angle": 90.0, "lead_vertical": True})
+        res_novert = self._params(op, linking={"lead_in_type": "arc", "lead_in_size": 2.0,
+                                                "lead_in_sweep_angle": 90.0, "lead_vertical": False})
+        self.assertTrue(res_novert["ok"], res_novert.get("error"))
+        ctx = tpv.stock_context_for_setup(self.setup)
+        h = opp.resolved_heights(opp.merge_parameters(op.Proxy.get_parameters(op)), ctx, setup=self.setup)
+        li_vert = [m for m in res_arc["moves"] if m["type"] == "lead_in"]
+        li_no = [m for m in res_novert["moves"] if m["type"] == "lead_in"]
+        self.assertTrue(li_vert and li_no)
+        self.assertAlmostEqual(li_no[0]["z"], h["retract"], places=3)
+        self.assertLess(li_vert[0]["z"], h["retract"] - 1e-3)
+
+    def test_loteA_arc_leadout_g2_g3_and_keepdown_depth_order(self):
+        from fcam import post
+        op = self._new_op(
+            passes={"multiple_depths": False, "finish_passes": 1, "stock_to_leave_radial": 0.0,
+                    "stock_to_leave_axial": 0.0},
+            linking={"lead_in_type": "none", "lead_out_type": "arc", "lead_out_size": 2.0,
+                     "lead_out_sweep_angle": 90.0, "ramp_type": "none", "overlap": 0.0},
+        )
+        res90 = self._params(op)
+        self.assertTrue(res90["ok"], res90.get("error"))
+        arcs90 = [m for m in res90["moves"] if m["type"] == "lead_out" and m.get("arc")]
+        self.assertTrue(arcs90, res90["moves"][-6:])
+        self.assertIn("i", arcs90[-1])
+        text = post.fanuc_gcode(op)
+        self.assertTrue("G02" in text or "G03" in text, text)
+        self.assertRegex(text, r"G0[23] X[-0-9.]+ Y[-0-9.]+ Z[-0-9.]+ I[-0-9.]+ J[-0-9.]+")
+        res180 = self._params(op, linking={"lead_out_sweep_angle": 180.0})
+        arcs180 = [m for m in res180["moves"] if m["type"] == "lead_out" and m.get("arc")]
+        self.assertNotAlmostEqual(arcs90[-1]["x"], arcs180[-1]["x"], places=2)
+
+        # Cavidade com um laço: keep tool down usa link e reduz retrações.
+        base = Part.makeBox(60.0, 40.0, 10.0)
+        pocket = Part.makeBox(30.0, 20.0, 5.0, App.Vector(15.0, 10.0, 5.0))
+        shape = base.cut(pocket)
+        self.box.Shape = shape
+        self.doc.recompute()
+        floor = None
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if abs(c.z - 5.0) < 1e-6 and abs(face.normalAt(0, 0).z - 1.0) < 1e-6:
+                floor = ["Bloco", f"Face{i + 1}"]
+        tool6 = self._make_tool(6.0, "EM-0600 A", 30)
+        p = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))
+        p["passes"].update({"multiple_depths": False, "stepover": 4.0, "bottom_finish_passes": 0})
+        for keep in (False, True):
+            pp = opp.merge_parameters(p)
+            pp["linking"].update({"keep_down": keep, "keep_down_distance": 100.0, "keep_down_lift": 0.5})
+            o = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup, tool=tool6, parameters=pp)
+            o.Proxy.set_geometry(o, {"contour": {"refs": [floor]}})
+            rr = tpv.generate_operation(o)
+            self.assertTrue(rr["ok"], rr.get("error"))
+            if not keep:
+                base_res = rr
+            else:
+                self.assertTrue(any(m["type"] == "link" for m in rr["moves"]), rr["moves"][:10])
+                self.assertLess(
+                    sum(1 for m in rr["moves"] if m["type"] == "retract"),
+                    sum(1 for m in base_res["moves"] if m["type"] == "retract"),
+                )
+            # Ponto de entrada desloca o início da rampa/laço.
+            pp["linking"]["entry"] = {"mode": "absolute", "x": 30.0 + 9.0, "y": 20.0, "z": 0.0}
+            pp["linking"]["ramp_type"] = "linear"
+            o.Proxy.set_parameters(o, pp)
+            re = tpv.generate_operation(o)
+            self.assertTrue(re["ok"], re.get("error"))
+            first_cut = next((m for m in re["moves"] if m["type"] in ("cut", "ramp")), None)
+            self.assertIsNotNone(first_cut)
+            self.assertGreater(abs(first_cut["x"]), 5.0, first_cut)
+
+    def test_loteA_depth_order_changes_sequence(self):
+        base = Part.makeBox(60.0, 40.0, 10.0)
+        p1 = Part.makeBox(20.0, 20.0, 5.0, App.Vector(5.0, 10.0, 5.0))
+        p2 = Part.makeBox(20.0, 20.0, 5.0, App.Vector(35.0, 10.0, 5.0))
+        shape = base.cut(p1).cut(p2)
+        self.box.Shape = shape
+        self.doc.recompute()
+        floors = []
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if (abs(c.z - 5.0) < 1e-6 and abs(face.normalAt(0, 0).z - 1.0) < 1e-6
+                    and abs(face.Area - 400.0) < 1e-3):
+                floors.append(["Bloco", f"Face{i + 1}"])
+        tool6 = self._make_tool(6.0, "EM-0600 ord", 31)
+        p = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))
+        p["passes"].update({"multiple_depths": True, "max_stepdown": 2.0, "stepover": 4.0})
+        seqs = {}
+        for order in ("by_region", "by_depth"):
+            pp = opp.merge_parameters(p)
+            pp["passes"]["depth_order"] = order
+            o = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup, tool=tool6, parameters=pp)
+            o.Proxy.set_geometry(o, {"contour": {"refs": floors}})
+            rr = tpv.generate_operation(o)
+            self.assertTrue(rr["ok"], rr.get("error"))
+            seq = [(round(m["z"], 2), "L" if m["x"] < 0 else "R")
+                   for m in rr["moves"] if m["type"] == "cut"]
+            # comprime sequência de símbolos
+            comp = []
+            for item in seq:
+                if not comp or comp[-1][0] != item[0]:
+                    comp.append([item[0], item[1]])
+                elif comp[-1][1] != item[1]:
+                    comp[-1][1] += item[1]
+            seqs[order] = [tuple(c) for c in comp]
+        self.assertNotEqual(seqs["by_region"], seqs["by_depth"])
+        # Simplificação remove pontos colineares além da tolerância.
+        line = [(float(i), 0.0) for i in range(11)]
+        self.assertLess(len(tpv._simplify_path(line, 0.01, False)), 11)
+
+
 
 class DrillToolpathTest(unittest.TestCase):
     def setUp(self):

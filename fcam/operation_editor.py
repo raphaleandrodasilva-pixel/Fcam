@@ -890,6 +890,28 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Passes de acabamento", self.finish_passes_spin)
         self.finish_stepover_spin = self._spin(0.0, 100.0, 2, 0.05, " mm")
         form.addRow("Passo de acabamento", self.finish_stepover_spin)
+        self.radial_rough_passes_spin = self._int_spin(1, 50, 1)
+        self.radial_rough_passes_spin.setToolTip("Quantidade de passes radiais de desbaste no contorno (além do passe base).")
+        form.addRow("Passes radiais de desbaste", self.radial_rough_passes_spin)
+        self.radial_rough_stepover_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.radial_rough_stepover_spin.setToolTip("Distância radial entre passes de desbaste (0 = usa o passo de acabamento).")
+        form.addRow("Passo radial de desbaste", self.radial_rough_stepover_spin)
+        self.bottom_finish_passes_spin = self._int_spin(0, 20, 1)
+        self.bottom_finish_passes_spin.setToolTip("Passes de acabamento extras no fundo, separados dos passes radiais.")
+        form.addRow("Acabamento no fundo", self.bottom_finish_passes_spin)
+        self.spring_pass_check = QtWidgets.QCheckBox("Passe de mola (repetir acabamento no fundo)")
+        self.spring_pass_check.setToolTip("Repete o acabamento no fundo para aliviar a flexão da ferramenta.")
+        self.spring_pass_check.toggled.connect(self._on_changed)
+        form.addRow("", self.spring_pass_check)
+        self.depth_order_combo = self._combo(op.DEPTH_ORDERS)
+        self.depth_order_combo.setToolTip("Na cavidade: usinar todos os níveis de uma cavidade ou cada profundidade em todas as cavidades.")
+        form.addRow("Ordem das profundidades", self.depth_order_combo)
+        self.tolerance_spin = self._spin(0.0, 10.0, 3, 0.01, " mm")
+        self.tolerance_spin.setToolTip("Tolerância de simplificação/suavização da trajetória (0 = preservar pontos).")
+        form.addRow("Tolerância", self.tolerance_spin)
+        self.smoothing_spin = self._int_spin(0, 10, 1)
+        self.smoothing_spin.setToolTip("Iterações de suavização Chaikin dos contornos (0 = desligada).")
+        form.addRow("Suavização", self.smoothing_spin)
         self.pass_direction_combo = self._combo(op.PASS_DIRECTIONS)
         form.addRow("Direção do passe", self.pass_direction_combo)
         self.pass_mode_combo = self._combo(op.PASS_MODES)
@@ -1162,6 +1184,13 @@ class OperationDialog(QtWidgets.QDialog):
         lead_form.addRow("Tipo de aproximação", self.lead_in_combo)
         self.lead_in_size_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
         lead_form.addRow("Raio / comprimento da aproximação", self.lead_in_size_spin)
+        self.lead_in_sweep_spin = self._spin(1.0, 270.0, 1, 5.0, "°")
+        self.lead_in_sweep_spin.setToolTip("Ângulo de varredura do arco de aproximação (lead-in).")
+        lead_form.addRow("Ângulo de varredura (entrada)", self.lead_in_sweep_spin)
+        self.lead_vertical_check = QtWidgets.QCheckBox("Lead vertical no ponto de entrada")
+        self.lead_vertical_check.setToolTip("Mergulha verticalmente no início da aproximação; desligado faz o lead na altura segura.")
+        self.lead_vertical_check.toggled.connect(self._on_changed)
+        lead_form.addRow("", self.lead_vertical_check)
         lead_group.setLayout(lead_form)
         self._lead_in_group = lead_group
         layout.addWidget(lead_group)
@@ -1173,6 +1202,9 @@ class OperationDialog(QtWidgets.QDialog):
         lead_out_form.addRow("Tipo de afastamento", self.lead_out_combo)
         self.lead_out_size_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
         lead_out_form.addRow("Raio / comprimento do afastamento", self.lead_out_size_spin)
+        self.lead_out_sweep_spin = self._spin(1.0, 270.0, 1, 5.0, "°")
+        self.lead_out_sweep_spin.setToolTip("Ângulo de varredura do arco de afastamento (lead-out, G02/G03).")
+        lead_out_form.addRow("Ângulo de varredura (saída)", self.lead_out_sweep_spin)
         self.overlap_spin = self._spin(0.0, 1000.0, 2, 0.1, " mm")
         lead_out_form.addRow("Sobreposição", self.overlap_spin)
         self.lead_out_same_check = QtWidgets.QCheckBox("Saída igual à entrada (mesmo tipo de aproximação)")
@@ -1225,6 +1257,21 @@ class OperationDialog(QtWidgets.QDialog):
         ramp_form.addRow("", self.every_pass_check)
         ramp_outer.addLayout(ramp_form)
         layout.addWidget(ramp_group)
+
+        keep_group = QtWidgets.QGroupBox("Permanecer abaixo (keep tool down)")
+        keep_form = self._form((8, 8, 8, 6))
+        keep_form.setVerticalSpacing(5)
+        self.keep_down_check = QtWidgets.QCheckBox("Permanecer abaixo entre laços")
+        self.keep_down_check.setToolTip("Liga laços próximos sem subir até a retração, respeitando a distância máxima.")
+        self.keep_down_check.toggled.connect(self._on_changed)
+        keep_form.addRow("", self.keep_down_check)
+        self.keep_down_distance_spin = self._spin(0.0, 10000.0, 2, 1.0, " mm")
+        keep_form.addRow("Distância máxima", self.keep_down_distance_spin)
+        self.keep_down_lift_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
+        keep_form.addRow("Altura de levantamento", self.keep_down_lift_spin)
+        keep_group.setLayout(keep_form)
+        self._keep_down_group = keep_group
+        layout.addWidget(keep_group)
         layout.addStretch(1)
 
         scroll.setWidget(page)
@@ -1334,6 +1381,13 @@ class OperationDialog(QtWidgets.QDialog):
         self.stock_axial_spin.setValue(float(params["passes"]["stock_to_leave_axial"]))
         self.finish_passes_spin.setValue(int(params["passes"]["finish_passes"]))
         self.finish_stepover_spin.setValue(float(params["passes"]["finish_stepover"]))
+        self.radial_rough_passes_spin.setValue(int(params["passes"].get("radial_rough_passes", 1)))
+        self.radial_rough_stepover_spin.setValue(float(params["passes"].get("radial_rough_stepover", 0.0)))
+        self.bottom_finish_passes_spin.setValue(int(params["passes"].get("bottom_finish_passes", 0)))
+        self.spring_pass_check.setChecked(bool(params["passes"].get("spring_pass", False)))
+        self._set_combo(self.depth_order_combo, params["passes"].get("depth_order", "by_region"))
+        self.tolerance_spin.setValue(float(params["passes"].get("tolerance", 0.01)))
+        self.smoothing_spin.setValue(int(params["passes"].get("smoothing", 0)))
         self._set_combo(self.pass_direction_combo, params["passes"].get("pass_direction", "x"))
         self._set_combo(self.pass_mode_combo, params["passes"].get("pass_mode", "zigzag"))
         self._set_combo(self.drill_cycle_combo, params["passes"].get("drill_cycle", "drill"))
@@ -1346,17 +1400,23 @@ class OperationDialog(QtWidgets.QDialog):
         linking = params["linking"]
         self._set_combo(self.lead_in_combo, linking["lead_in_type"])
         self.lead_in_size_spin.setValue(float(linking["lead_in_size"]))
+        self.lead_in_sweep_spin.setValue(float(linking.get("lead_in_sweep_angle", 90.0)))
+        self.lead_vertical_check.setChecked(bool(linking.get("lead_vertical", True)))
         self._set_combo(self.lead_out_combo, linking["lead_out_type"])
         self.lead_out_same_check.blockSignals(True)
         self.lead_out_same_check.setChecked(bool(linking.get("lead_out_same_as_in", False)))
         self.lead_out_same_check.blockSignals(False)
         self.lead_out_size_spin.setValue(float(linking["lead_out_size"]))
+        self.lead_out_sweep_spin.setValue(float(linking.get("lead_out_sweep_angle", 90.0)))
         self.overlap_spin.setValue(float(linking["overlap"]))
         self._set_combo(self.ramp_combo, linking["ramp_type"])
         self.ramp_angle_spin.setValue(float(linking["ramp_angle"]))
         self.ramp_length_spin.setValue(float(linking["ramp_length"]))
         self.helix_diameter_spin.setValue(float(linking["helix_diameter"]))
         self.every_pass_check.setChecked(bool(linking["every_pass"]))
+        self.keep_down_check.setChecked(bool(linking.get("keep_down", False)))
+        self.keep_down_distance_spin.setValue(float(linking.get("keep_down_distance", 50.0)))
+        self.keep_down_lift_spin.setValue(float(linking.get("keep_down_lift", 0.5)))
         self._sync_lead_out_same()
         self._apply_linking_points(linking)
         if hasattr(self, "diameter_min_spin"):
@@ -1582,6 +1642,13 @@ class OperationDialog(QtWidgets.QDialog):
                 "stock_to_leave_axial": float(self.stock_axial_spin.value()),
                 "finish_passes": int(self.finish_passes_spin.value()),
                 "finish_stepover": float(self.finish_stepover_spin.value()),
+                "bottom_finish_passes": int(self.bottom_finish_passes_spin.value()),
+                "spring_pass": bool(self.spring_pass_check.isChecked()),
+                "radial_rough_passes": int(self.radial_rough_passes_spin.value()),
+                "radial_rough_stepover": float(self.radial_rough_stepover_spin.value()),
+                "depth_order": str(self.depth_order_combo.currentData()),
+                "tolerance": float(self.tolerance_spin.value()),
+                "smoothing": int(self.smoothing_spin.value()),
                 "pass_direction": str(self.pass_direction_combo.currentData()),
                 "pass_mode": str(self.pass_mode_combo.currentData()),
                 "drill_cycle": str(self.drill_cycle_combo.currentData()),
@@ -1605,6 +1672,12 @@ class OperationDialog(QtWidgets.QDialog):
                 "helix_diameter": float(self.helix_diameter_spin.value()),
                 "every_pass": bool(self.every_pass_check.isChecked()),
                 "lead_out_same_as_in": bool(self.lead_out_same_check.isChecked()),
+                "lead_in_sweep_angle": float(self.lead_in_sweep_spin.value()),
+                "lead_out_sweep_angle": float(self.lead_out_sweep_spin.value()),
+                "lead_vertical": bool(self.lead_vertical_check.isChecked()),
+                "keep_down": bool(self.keep_down_check.isChecked()),
+                "keep_down_distance": float(self.keep_down_distance_spin.value()),
+                "keep_down_lift": float(self.keep_down_lift_spin.value()),
                 "entry": self._collect_point_params("entry"),
                 "exit": self._collect_point_params("exit"),
             },
@@ -2117,6 +2190,13 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "stock_radial_spin", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "finish_passes_spin", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "finish_stepover_spin", None), is_contour_like)
+        self._set_row_visible(pform, getattr(self, "radial_rough_passes_spin", None), is_contour_like)
+        self._set_row_visible(pform, getattr(self, "radial_rough_stepover_spin", None), is_contour_like)
+        self._set_row_visible(pform, getattr(self, "bottom_finish_passes_spin", None), is_contour_like or is_pocket)
+        self._set_row_visible(pform, getattr(self, "spring_pass_check", None), is_contour_like or is_pocket)
+        self._set_row_visible(pform, getattr(self, "depth_order_combo", None), is_pocket)
+        self._set_row_visible(pform, getattr(self, "tolerance_spin", None), is_contour_like or is_pocket)
+        self._set_row_visible(pform, getattr(self, "smoothing_spin", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "drill_cycle_combo", None), is_drill)
         self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
@@ -2138,6 +2218,8 @@ class OperationDialog(QtWidgets.QDialog):
             )
         if hasattr(self, "_ramp_group"):
             self._ramp_group.setVisible(is_contour_like or is_pocket)
+        if hasattr(self, "_keep_down_group"):
+            self._keep_down_group.setVisible(is_contour_like or is_pocket)
         try:
             self.tabs.setTabVisible(4, not is_face)
         except Exception:

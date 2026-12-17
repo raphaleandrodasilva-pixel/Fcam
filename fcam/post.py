@@ -153,7 +153,16 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
                 feed = ramp_feed
             else:
                 feed = feed_rate
-            lines.append(f"G01 X{_num(x)} Y{_num(y)} Z{_num(z)} F{_num(feed, 1)}")
+            arc_meta = str(mv.get("arc", ""))
+            if arc_meta or mtype in ("arc_cw", "arc_ccw"):
+                code = "G02" if (arc_meta in ("cw", "arc_cw", "G02") or mtype == "arc_cw") else "G03"
+                ai = mv.get("i", mv.get("cx", 0.0))
+                aj = mv.get("j", mv.get("cy", 0.0))
+                lines.append(
+                    f"{code} X{_num(x)} Y{_num(y)} Z{_num(z)} I{_num(ai)} J{_num(aj)} F{_num(feed, 1)}"
+                )
+            else:
+                lines.append(f"G01 X{_num(x)} Y{_num(y)} Z{_num(z)} F{_num(feed, 1)}")
         if comp_active:
             lines.append("G40")
 
@@ -289,7 +298,16 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
                 feed = ramp_feed
             else:
                 feed = feed_rate
-            lines.append(f"G01 X{_num(x)} Y{_num(y)} Z{_num(z)} F{_num(feed, 1)}")
+            arc_meta = str(mv.get("arc", ""))
+            if arc_meta or mtype in ("arc_cw", "arc_ccw"):
+                code = "G02" if (arc_meta in ("cw", "arc_cw", "G02") or mtype == "arc_cw") else "G03"
+                ai = mv.get("i", mv.get("cx", 0.0))
+                aj = mv.get("j", mv.get("cy", 0.0))
+                lines.append(
+                    f"{code} X{_num(x)} Y{_num(y)} Z{_num(z)} I{_num(ai)} J{_num(aj)} F{_num(feed, 1)}"
+                )
+            else:
+                lines.append(f"G01 X{_num(x)} Y{_num(y)} Z{_num(z)} F{_num(feed, 1)}")
         if comp_active:
             lines.append("G40")
     lines.append(f"G00 Z{_num(clearance)}")

@@ -50,6 +50,11 @@ PASS_MODES: dict[str, str] = {
     "one_way": "Mão única",
 }
 
+DEPTH_ORDERS: dict[str, str] = {
+    "by_region": "Por cavidade",
+    "by_depth": "Por profundidade",
+}
+
 BOUNDARY_MODES: dict[str, str] = {
     "stock": "Bruto",
     "selection": "Seleção",
@@ -130,6 +135,13 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "stock_to_leave_axial": 0.0,
         "finish_passes": 1,
         "finish_stepover": 0.2,
+        "bottom_finish_passes": 0,
+        "spring_pass": False,
+        "radial_rough_passes": 1,
+        "radial_rough_stepover": 0.0,
+        "depth_order": "by_region",
+        "tolerance": 0.01,
+        "smoothing": 0,
         "pass_direction": "x",
         "pass_mode": "zigzag",
         "drill_cycle": "drill",
@@ -149,6 +161,12 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "helix_diameter": 6.0,
         "every_pass": True,
         "lead_out_same_as_in": False,
+        "lead_in_sweep_angle": 90.0,
+        "lead_out_sweep_angle": 90.0,
+        "lead_vertical": True,
+        "keep_down": False,
+        "keep_down_distance": 50.0,
+        "keep_down_lift": 0.5,
         "entry": {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0},
         "exit": {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0},
     },
@@ -166,6 +184,9 @@ _HEIGHT_KEYS = ("clearance", "retract", "feed", "top", "bottom")
 _INT_FIELDS = {
     ("cutting", "rpm"),
     ("passes", "finish_passes"),
+    ("passes", "bottom_finish_passes"),
+    ("passes", "radial_rough_passes"),
+    ("passes", "smoothing"),
 }
 _FLOAT_FIELDS = {
     ("cutting", "feed_per_tooth"),
@@ -176,7 +197,13 @@ _FLOAT_FIELDS = {
     ("passes", "stock_to_leave_radial"),
     ("passes", "stock_to_leave_axial"),
     ("passes", "finish_stepover"),
+    ("passes", "radial_rough_stepover"),
+    ("passes", "tolerance"),
     ("geometry", "boundary_offset"),
+    ("linking", "lead_in_sweep_angle"),
+    ("linking", "lead_out_sweep_angle"),
+    ("linking", "keep_down_distance"),
+    ("linking", "keep_down_lift"),
     ("passes", "peck_depth"),
     ("passes", "chip_break_retract"),
     ("linking", "lead_in_size"),
@@ -334,6 +361,9 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
         params["linking"][which] = default_point
     params["linking"]["every_pass"] = bool(params["linking"].get("every_pass", True))
     params["linking"]["lead_out_same_as_in"] = bool(params["linking"].get("lead_out_same_as_in", False))
+    params["linking"]["lead_vertical"] = bool(params["linking"].get("lead_vertical", True))
+    params["linking"]["keep_down"] = bool(params["linking"].get("keep_down", False))
+    params["passes"]["spring_pass"] = bool(params["passes"].get("spring_pass", False))
     for group, key in (("geometry", "side"), ("geometry", "direction"), ("geometry", "compensation"),
                        ("geometry", "boundary_mode"), ("geometry", "tool_position"),
                        ("linking", "lead_in_type"), ("linking", "lead_out_type"), ("linking", "ramp_type")):
@@ -342,7 +372,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     if params["linking"]["lead_out_same_as_in"] and params["linking"]["lead_in_type"] in LEAD_TYPES:
         params["linking"]["lead_out_type"] = params["linking"]["lead_in_type"]
     for key, options in (("pass_direction", PASS_DIRECTIONS), ("pass_mode", PASS_MODES),
-                         ("drill_cycle", DRILL_CYCLES)):
+                         ("depth_order", DEPTH_ORDERS), ("drill_cycle", DRILL_CYCLES)):
         if params["passes"].get(key) not in options:
             params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
     return params
@@ -521,6 +551,20 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("Use no máximo 20 passes de acabamento.")
     if float(passes.get("finish_stepover", 0.0)) < 0.0:
         errors.append("O passo de acabamento não pode ser negativo.")
+    if int(passes.get("bottom_finish_passes", 0)) < 0:
+        errors.append("O número de passes de acabamento no fundo não pode ser negativo.")
+    if int(passes.get("bottom_finish_passes", 0)) > 20:
+        errors.append("Use no máximo 20 passes de acabamento no fundo.")
+    if int(passes.get("radial_rough_passes", 1)) < 1:
+        errors.append("A quantidade de passes radiais de desbaste precisa ser pelo menos 1.")
+    if float(passes.get("radial_rough_stepover", 0.0)) < 0.0:
+        errors.append("O passo radial de desbaste não pode ser negativo.")
+    if passes.get("depth_order", "by_region") not in DEPTH_ORDERS:
+        errors.append("Ordem de profundidade inválida.")
+    if float(passes.get("tolerance", 0.01)) < 0.0:
+        errors.append("A tolerância não pode ser negativa.")
+    if int(passes.get("smoothing", 0)) < 0:
+        errors.append("A suavização não pode ser negativa.")
     if passes.get("pass_direction") not in PASS_DIRECTIONS:
         errors.append("Direção do passe inválida.")
     if passes.get("pass_mode") not in PASS_MODES:
@@ -580,6 +624,14 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
             errors.append("O comprimento da rampa não pode ser negativo.")
     if linking.get("ramp_type") == "helix" and float(linking.get("helix_diameter", 0.0)) <= 0.0:
         errors.append("O diâmetro da hélice precisa ser maior que zero.")
+    for key, label in (("lead_in_sweep_angle", "entrada"), ("lead_out_sweep_angle", "saída")):
+        angle = float(linking.get(key, 90.0))
+        if not (1.0 <= angle <= 270.0):
+            errors.append(f"O ângulo de varredura do lead de {label} precisa estar entre 1° e 270°.")
+    if float(linking.get("keep_down_distance", 0.0)) < 0.0:
+        errors.append("A distância máxima para permanecer abaixo não pode ser negativa.")
+    if float(linking.get("keep_down_lift", 0.0)) < 0.0:
+        errors.append("A altura de levantamento (keep tool down) não pode ser negativa.")
     for which, label in (("entry", "entrada"), ("exit", "saída")):
         point = linking.get(which) or {}
         if point.get("mode") not in ("auto", "absolute", "point"):

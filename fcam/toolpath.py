@@ -114,6 +114,104 @@ def _clean_path(points: list[tuple[float, float]], tol: float = 1e-6) -> list[tu
     return out
 
 
+def _simplify_path(points: list[tuple[float, float]], tolerance: float,
+                   closed: bool = False) -> list[tuple[float, float]]:
+    """Simplifica polilinha preservando a forma dentro da tolerância (Douglas-Peucker)."""
+    if tolerance <= 1e-9 or len(points) <= 2:
+        return list(points)
+    tol2 = float(tolerance) ** 2
+
+    def perp_dist2(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L2 = dx * dx + dy * dy
+        if L2 <= 1e-18:
+            return (p[0] - a[0]) ** 2 + (p[1] - a[1]) ** 2
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2))
+        qx, qy = a[0] + t * dx, a[1] + t * dy
+        return (p[0] - qx) ** 2 + (p[1] - qy) ** 2
+
+    def dp(seq: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        if len(seq) <= 2:
+            return list(seq)
+        a, b = seq[0], seq[-1]
+        best_i, best_d = 0, -1.0
+        for i in range(1, len(seq) - 1):
+            d = perp_dist2(seq[i], a, b)
+            if d > best_d:
+                best_d, best_i = d, i
+        if best_d > tol2:
+            left = dp(seq[:best_i + 1])
+            right = dp(seq[best_i:])
+            return left[:-1] + right
+        return [a, b]
+
+    if closed:
+        seq = list(points) + [points[0]]
+        out = dp(seq)
+        if len(out) > 1 and math.hypot(out[0][0] - out[-1][0], out[0][1] - out[-1][1]) <= 1e-7:
+            out.pop()
+        return out if len(out) >= 3 else list(points)
+    return dp(list(points))
+
+
+def _smooth_path(points: list[tuple[float, float]], iterations: int, closed: bool = False) -> list[tuple[float, float]]:
+    """Suavização Chaikin (mantém os vértices extremos em contornos abertos)."""
+    pts = list(points)
+    if iterations <= 0 or len(pts) < 3:
+        return pts
+    for _ in range(int(iterations)):
+        out: list[tuple[float, float]] = []
+        n = len(pts)
+        if closed:
+            for i in range(n):
+                a, b = pts[i], pts[(i + 1) % n]
+                out.append((0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]))
+                out.append((0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]))
+        else:
+            out.append(pts[0])
+            for i in range(n - 1):
+                a, b = pts[i], pts[i + 1]
+                out.append((0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]))
+                out.append((0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]))
+            out.append(pts[-1])
+        pts = out
+    return pts
+
+
+def _apply_smoothing(points: list[tuple[float, float]], tolerance: float,
+                     smoothing: int, closed: bool = False) -> list[tuple[float, float]]:
+    return _simplify_path(_smooth_path(points, smoothing, closed), tolerance, closed)
+
+
+def _lead_arc_data(p0: tuple[float, float], p_prev: tuple[float, float], side: str,
+                   radius: float, sweep_deg: float, orientation_sign: float) -> tuple[float, float, float, float, str]:
+    """Arco tangente de lead (G02/G03): devolve fim x,y, I, J (relativos de p0) e tipo."""
+    tx, ty = _unit(p0[0] - p_prev[0], p0[1] - p_prev[1])
+    right = (ty, -tx)
+    sign = (1.0 if side in ("outside", "center") else -1.0) * orientation_sign
+    nx, ny = right[0] * sign, right[1] * sign
+    cx = p0[0] + nx * radius
+    cy = p0[1] + ny * radius
+    ang = math.radians(max(1.0, min(270.0, float(sweep_deg))))
+    # direção do arco: concordante com o lado/sentido do contorno
+    ccw = sign < 0.0
+    vx, vy = p0[0] - cx, p0[1] - cy
+    if ccw:
+        ex = cx + vx * math.cos(ang) - vy * math.sin(ang)
+        ey = cy + vx * math.sin(ang) + vy * math.cos(ang)
+        kind = "arc_ccw"
+    else:
+        ex = cx + vx * math.cos(-ang) - vy * math.sin(-ang)
+        ey = cy + vx * math.sin(-ang) + vy * math.cos(-ang)
+        kind = "arc_cw"
+    return ex, ey, cx - p0[0], cy - p0[1], kind
+
+
+def _arc_points(cx: float, cy: float, radius: float, a0: float, a1: float, count: int = 8) -> list[tuple[float, float]]:
+    return [(cx + radius * math.cos(a0 + (a1 - a0) * i / max(1, count)),
+             cy + radius * math.sin(a0 + (a1 - a0) * i / max(1, count))) for i in range(count + 1)]
+
+
 def _ccw(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
     return list(reversed(points)) if _signed_area(points) < 0.0 else list(points)
 
@@ -835,7 +933,8 @@ def _quad_bezier(p0: tuple[float, float], ctrl: tuple[float, float], p1: tuple[f
 
 
 def _lead_in_points(p0: tuple[float, float], p1: tuple[float, float], side: str,
-                    lead_type: str, size: float, orientation_sign: float = 1.0) -> list[tuple[float, float]]:
+                    lead_type: str, size: float, orientation_sign: float = 1.0,
+                    sweep_deg: float = 90.0) -> list[tuple[float, float]]:
     if lead_type == "none" or size <= 0.0 or p0 == p1:
         return [p0]
     tx, ty = _unit(p1[0] - p0[0], p1[1] - p0[1])
@@ -847,13 +946,17 @@ def _lead_in_points(p0: tuple[float, float], p1: tuple[float, float], side: str,
     if lead_type == "line":
         start = (p0[0] + nx * size - tx * size * 0.35, p0[1] + ny * size - ty * size * 0.35)
         return [start, p0]
-    start = (p0[0] + nx * size * 0.85 - tx * size, p0[1] + ny * size * 0.85 - ty * size)
-    ctrl = (p0[0] + nx * size * 0.35 - tx * size * 0.15, p0[1] + ny * size * 0.35 - ty * size * 0.15)
-    return _quad_bezier(start, ctrl, p0, 8)
+    cx, cy = p0[0] + nx * size, p0[1] + ny * size
+    a_end = math.atan2(p0[1] - cy, p0[0] - cx)
+    ang = math.radians(max(1.0, min(270.0, float(sweep_deg))))
+    pts = _arc_points(cx, cy, size, a_end - ang, a_end, 10)
+    pts[-1] = p0
+    return pts
 
 
 def _lead_out_points(p0: tuple[float, float], p_prev: tuple[float, float], side: str,
-                     lead_type: str, size: float, orientation_sign: float = 1.0) -> list[tuple[float, float]]:
+                     lead_type: str, size: float, orientation_sign: float = 1.0,
+                     sweep_deg: float = 90.0) -> list[tuple[float, float]]:
     if lead_type == "none" or size <= 0.0 or p0 == p_prev:
         return [p0]
     tx, ty = _unit(p0[0] - p_prev[0], p0[1] - p_prev[1])
@@ -865,9 +968,12 @@ def _lead_out_points(p0: tuple[float, float], p_prev: tuple[float, float], side:
     if lead_type == "line":
         end = (p0[0] + nx * size + tx * size * 0.35, p0[1] + ny * size + ty * size * 0.35)
         return [p0, end]
-    end = (p0[0] + nx * size * 0.85 + tx * size, p0[1] + ny * size * 0.85 + ty * size)
-    ctrl = (p0[0] + nx * size * 0.35 + tx * size * 0.15, p0[1] + ny * size * 0.35 + ty * size * 0.15)
-    return _quad_bezier(p0, ctrl, end, 8)
+    cx, cy = p0[0] + nx * size, p0[1] + ny * size
+    a_start = math.atan2(p0[1] - cy, p0[0] - cx)
+    ang = math.radians(max(1.0, min(270.0, float(sweep_deg))))
+    pts = _arc_points(cx, cy, size, a_start, a_start + ang, 10)
+    pts[0] = p0
+    return pts
 
 
 def _depth_levels(top: float, bottom: float, multiple: bool, max_stepdown: float) -> list[float]:
@@ -1227,6 +1333,18 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
     helix_d = float(linking.get("helix_diameter", 6.0) or 6.0)
     every_pass = bool(linking.get("every_pass", True))
+    bottom_finish_passes = int(passes_cfg.get("bottom_finish_passes", 0) or 0)
+    spring_pass = bool(passes_cfg.get("spring_pass", False))
+    rough_radial_passes = max(1, int(passes_cfg.get("radial_rough_passes", 1) or 1))
+    rough_radial_stepover = float(passes_cfg.get("radial_rough_stepover", 0.0) or 0.0)
+    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
+    lead_in_sweep = float(linking.get("lead_in_sweep_angle", 90.0) or 90.0)
+    lead_out_sweep = float(linking.get("lead_out_sweep_angle", 90.0) or 90.0)
+    lead_vertical = bool(linking.get("lead_vertical", True))
+    keep_down = bool(linking.get("keep_down", False))
+    keep_down_distance = float(linking.get("keep_down_distance", 50.0) or 0.0)
+    keep_down_lift = float(linking.get("keep_down_lift", 0.5) or 0.0)
     entry_cfg = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
     exit_cfg = linking.get("exit") if isinstance(linking.get("exit"), dict) else {}
     try:
@@ -1267,10 +1385,11 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     initialized = False
     last_x = 0.0
     last_y = 0.0
+    last_z = 0.0
 
     def emit_path_pass(path: list[tuple[float, float]], closed: bool, z: float, z_from: float,
                        level_index: int, orientation_sign: float, use_ramp: bool) -> None:
-        nonlocal cut_length, initialized, last_x, last_y
+        nonlocal cut_length, initialized, last_x, last_y, last_z
         if not path:
             return
         p0 = path[0]
@@ -1286,34 +1405,61 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         if entry_target is not None and math.hypot(entry_target[0] - p0[0], entry_target[1] - p0[1]) > 1e-6:
             lead_in = [entry_target, p0]
         else:
-            lead_in = _lead_in_points(p0, p1, side, lead_in_type, lead_in_size, orientation_sign)
+            lead_in = _lead_in_points(p0, p1, side, lead_in_type, lead_in_size, orientation_sign, lead_in_sweep)
         start_xy = lead_in[0]
+        can_keep = (
+            keep_down and initialized
+            and math.hypot(start_xy[0] - last_x, start_xy[1] - last_y) <= keep_down_distance + 1e-9
+        )
         if not initialized:
             _add_rapid(moves, start_xy[0], start_xy[1], clearance)
             initialized = True
-        # rápido de descida só até a retração; abaixo disso, avanço
-        _add_rapid(moves, start_xy[0], start_xy[1], retract)
-        if retract > z_from + 1e-9:
-            _add_move(moves, "plunge", start_xy[0], start_xy[1], z_from)
-        elif z_from > retract + 1e-9:
-            z_from = retract
-        if use_ramp:
-            # lead-in na altura de entrada/rampa
+        if can_keep:
+            lift_z = min(retract, max(last_z, z_from) + keep_down_lift)
+            if abs(lift_z - last_z) > 1e-9:
+                _add_move(moves, "link", last_x, last_y, lift_z)
+            _add_move(moves, "link", start_xy[0], start_xy[1], lift_z)
+            if lift_z > z_from + 1e-9:
+                _add_move(moves, "plunge", start_xy[0], start_xy[1], z_from)
+        else:
+            # rápido de descida só até a retração; abaixo disso, avanço
+            _add_rapid(moves, start_xy[0], start_xy[1], retract)
+            if retract > z_from + 1e-9:
+                _add_move(moves, "plunge", start_xy[0], start_xy[1], z_from)
+            elif z_from > retract + 1e-9:
+                z_from = retract
+        if not lead_vertical and len(lead_in) > 1:
+            # Lead horizontal na altura de retração; mergulho vertical no início do contorno.
+            if not can_keep:
+                _add_rapid(moves, start_xy[0], start_xy[1], retract)
             for k in range(1, len(lead_in)):
                 qx, qy = lead_in[k]
-                _add_move(moves, "lead_in", qx, qy, z_from)
+                _add_move(moves, "lead_in", qx, qy, retract)
+            if retract > z + 1e-9:
+                _add_move(moves, "plunge", p0[0], p0[1], z)
+            lead_in_done = True
+        else:
+            lead_in_done = False
+        if use_ramp:
+            # lead-in na altura de entrada/rampa
+            if not lead_in_done:
+                for k in range(1, len(lead_in)):
+                    qx, qy = lead_in[k]
+                    _add_move(moves, "lead_in", qx, qy, z_from)
             end_x, end_y, prev_x, prev_y, ln, end_dist = _append_path_ramp(
                 moves, path, closed, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
             )
             cut_length += ln
         else:
-            if z_from > z + 1e-9:
-                _add_move(moves, "plunge", start_xy[0], start_xy[1], z)
-            for k in range(1, len(lead_in)):
-                qx, qy = lead_in[k]
-                _add_move(moves, "lead_in", qx, qy, z)
-            if not closed:
-                path = path
+            if not lead_in_done:
+                if z_from > z + 1e-9:
+                    _add_move(moves, "plunge", start_xy[0], start_xy[1], z)
+                for k in range(1, len(lead_in)):
+                    qx, qy = lead_in[k]
+                    _add_move(moves, "lead_in", qx, qy, z)
+            else:
+                if len(lead_in) < 2 and z_from > z + 1e-9:
+                    _add_move(moves, "plunge", start_xy[0], start_xy[1], z)
             end_x, end_y, prev_x, prev_y, ln, end_dist = _append_flat_loop(moves, path, closed, z, 0.0)
             cut_length += ln
         # sobreposição (overlap) opcional ao redor do início/fim
@@ -1329,21 +1475,36 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             end_x, end_y = prev
             prev_x, prev_y = before
         # lead-out / ponto de saída
-        lead_out: list[tuple[float, float]]
-        if exit_target is not None and math.hypot(exit_target[0] - end_x, exit_target[1] - end_y) > 1e-6:
-            lead_out = [(end_x, end_y), exit_target]
+        if (exit_target is None and lead_out_type == "arc" and lead_out_size > 0.0
+                and math.hypot(end_x - prev_x, end_y - prev_y) > 1e-9):
+            ex, ey, ai, aj, arc_kind = _lead_arc_data(
+                (end_x, end_y), (prev_x, prev_y), side, lead_out_size,
+                lead_out_sweep, orientation_sign,
+            )
+            mv = _mv("lead_out", ex, ey, z)
+            mv.update({"arc": arc_kind, "i": round(ai, 4), "j": round(aj, 4)})
+            moves.append(mv)
+            cut_length += abs(math.radians(lead_out_sweep)) * lead_out_size
+            end_x, end_y = ex, ey
         else:
-            lead_out = _lead_out_points((end_x, end_y), (prev_x, prev_y), side,
-                                        lead_out_type, lead_out_size, orientation_sign)
-        if len(lead_out) > 1:
-            prev = (end_x, end_y)
-            for qx, qy in lead_out[1:]:
-                _add_move(moves, "lead_out", qx, qy, z)
-                cut_length += math.hypot(qx - prev[0], qy - prev[1])
-                prev = (qx, qy)
-            end_x, end_y = prev
-        _add_move(moves, "retract", end_x, end_y, retract)
+            lead_out: list[tuple[float, float]]
+            if exit_target is not None and math.hypot(exit_target[0] - end_x, exit_target[1] - end_y) > 1e-6:
+                lead_out = [(end_x, end_y), exit_target]
+            else:
+                lead_out = _lead_out_points((end_x, end_y), (prev_x, prev_y), side,
+                                            lead_out_type, lead_out_size, orientation_sign, lead_out_sweep)
+            if len(lead_out) > 1:
+                prev = (end_x, end_y)
+                for qx, qy in lead_out[1:]:
+                    _add_move(moves, "lead_out", qx, qy, z)
+                    cut_length += math.hypot(qx - prev[0], qy - prev[1])
+                    prev = (qx, qy)
+                end_x, end_y = prev
+        if not keep_down:
+            _add_move(moves, "retract", end_x, end_y, retract)
+            last_z = retract
         last_x, last_y = end_x, end_y
+        last_z = z
 
     for chain in chains:
         raw_points = list(chain.get("points", []))
@@ -1356,6 +1517,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         if not closed and len(pts_model) < 2:
             raise ToolpathError("Contorno aberto selecionado inválido.")
         pts_wcs = [(x - origin_x, y - origin_y) for x, y in pts_model]
+        pts_wcs = _apply_smoothing(pts_wcs, tolerance, smoothing, closed)
         chain_shift = (float(chain.get("z_wcs", base_top)) - ref_z) if len(chains) > 1 else 0.0
         top = base_top + chain_shift
         bottom = base_bottom + chain_shift
@@ -1384,7 +1546,16 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             rough_offset = -(radius_part + stock_radial + tip_offset)
         else:
             rough_offset = 0.0
-        radial_offsets = _finish_offsets(rough_offset, side, finish_passes, finish_stepover) if closed else [rough_offset]
+        if closed:
+            sign = 1.0 if side == "outside" else (-1.0 if side == "inside" else 0.0)
+            radial_step = rough_radial_stepover if rough_radial_stepover > 0.0 else (
+                finish_stepover if finish_stepover > 0.0 else max(tool_radius * 0.5, 0.5)
+            )
+            radial_offsets = [rough_offset + sign * k * radial_step for k in range(rough_radial_passes)]
+            for k in range(1, max(1, finish_passes)):
+                radial_offsets.append(rough_offset + sign * k * finish_stepover)
+        else:
+            radial_offsets = [rough_offset]
         prev_level = feed_z
         pass_index = 0
         for offset in radial_offsets:
@@ -1416,6 +1587,21 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 use_ramp = (ramp_type != "none") and (every_pass or li == 0)
                 emit_path_pass(path if closed else list(path), closed, z, z_from, li, orientation_sign, use_ramp)
                 prev_level = z
+                pass_index += 1
+        # Acabamento no fundo (separado dos passes radiais) + passe de mola.
+        extra_bottom = bottom_finish_passes + (1 if spring_pass else 0)
+        if extra_bottom > 0:
+            final_offset = radial_offsets[-1]
+            try:
+                bottom_path = offset_contour(oriented, final_offset) if closed else list(oriented)
+            except ToolpathError:
+                bottom_path = list(oriented)
+            if closed:
+                bottom_path = list(reversed(_ccw(bottom_path))) if clockwise else _ccw(bottom_path)
+            for _ in range(extra_bottom):
+                emit_path_pass(bottom_path, closed, target_bottom, target_bottom,
+                               len(levels) - 1, orientation_sign, False)
+                prev_level = target_bottom
                 pass_index += 1
 
     if not initialized:
@@ -1908,26 +2094,44 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     clearance_margin = tool_radius + stock_radial
     multiple = bool(passes_cfg.get("multiple_depths", True))
     max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    bottom_finish_passes = int(passes_cfg.get("bottom_finish_passes", 0) or 0)
+    spring_pass = bool(passes_cfg.get("spring_pass", False))
+    depth_order = str(passes_cfg.get("depth_order", "by_region") or "by_region")
+    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
     direction = str(params.get("geometry", {}).get("direction", "climb"))
     linking = params.get("linking", {})
     ramp_type = str(linking.get("ramp_type", "none"))
     ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
     ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
     every_pass = bool(linking.get("every_pass", True))
+    keep_down = bool(linking.get("keep_down", False))
+    keep_down_distance = float(linking.get("keep_down_distance", 50.0) or 0.0)
+    keep_down_lift = float(linking.get("keep_down_lift", 0.5) or 0.0)
+    entry_cfg = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
+    origin_x = float(ctx.get("origin_x", 0.0))
+    origin_y = float(ctx.get("origin_y", 0.0))
+    entry_xy = None
+    if entry_cfg.get("mode") in ("absolute", "point"):
+        try:
+            entry_xy = (float(entry_cfg.get("x", 0.0)) - origin_x, float(entry_cfg.get("y", 0.0)) - origin_y)
+        except (TypeError, ValueError):
+            entry_xy = None
     warnings = list(geom_warnings)
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
-    last_x = last_y = 0.0
+    last_x = last_y = last_z = 0.0
     total_loops = 0
     total_islands = 0
     all_levels: list[float] = []
     boundaries: list[list[list[float]]] = []
+    plans: list[dict[str, Any]] = []
 
     for region_index, region in enumerate(regions):
         prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
-        boundary = list(region["boundary"])
-        islands = [list(isl) for isl in region.get("islands", [])]
+        boundary = _apply_smoothing(list(region["boundary"]), tolerance, smoothing, True)
+        islands = [_apply_smoothing(list(isl), tolerance, smoothing, True) for isl in region.get("islands", [])]
         total_islands += len(islands)
         boundaries.append([[round(x, 4), round(y, 4)] for x, y in boundary])
         for isl in islands:
@@ -2025,51 +2229,109 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             raise ToolpathError(
                 f"{prefix}: a ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (nenhum percurso seguro)."
             )
+        scheduled: list[list[tuple[float, float]]] = []
         for idx in range(len(loops)):
             is_island_loop = idx >= len(boundary_loops)
             cw = (direction != "conventional") if is_island_loop else (direction == "conventional")
-            loops[idx] = _orient_closed(loops[idx], cw)
+            lp = _orient_closed(loops[idx], cw)
+            lp = _apply_smoothing(lp, tolerance, smoothing, True)
+            if entry_xy is not None and lp:
+                best = min(range(len(lp)), key=lambda i: (lp[i][0] - entry_xy[0]) ** 2 + (lp[i][1] - entry_xy[1]) ** 2)
+                if best:
+                    lp = lp[best:] + lp[:best]
+            scheduled.append(lp)
         target_bottom = _effective_bottom(top, floor_z, stock_axial, "cavidade")
         levels = _depth_levels(top, target_bottom, multiple, max_stepdown)
         all_levels.extend(levels)
-        prev_level = feed_z
-        pass_index = 0
+        plans.append({
+            "prefix": prefix, "loops": scheduled, "levels": levels, "top": top,
+            "target_bottom": target_bottom,
+        })
 
-        def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
-            nonlocal cut_length, initialized, last_x, last_y
-            start = loop[0]
-            if not initialized:
-                _add_rapid(moves, start[0], start[1], clearance)
-                initialized = True
+    def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
+        nonlocal cut_length, initialized, last_x, last_y, last_z
+        start = loop[0]
+        if not initialized:
+            _add_rapid(moves, start[0], start[1], clearance)
+            initialized = True
+        can_keep = (
+            keep_down and last_z != 0.0
+            and math.hypot(start[0] - last_x, start[1] - last_y) <= keep_down_distance + 1e-9
+        )
+        if can_keep:
+            lift_z = min(retract, max(last_z, z_from) + keep_down_lift)
+            if abs(lift_z - last_z) > 1e-9:
+                _add_move(moves, "link", last_x, last_y, lift_z)
+            _add_move(moves, "link", start[0], start[1], lift_z)
+            if lift_z > z_from + 1e-9:
+                _add_move(moves, "plunge", start[0], start[1], z_from)
+        else:
             _add_rapid(moves, start[0], start[1], retract)
             if retract > z_from + 1e-9:
                 _add_move(moves, "plunge", start[0], start[1], z_from)
-            if use_ramp:
-                ex, ey, _px, _py, ln, _ed = _append_path_ramp(
-                    moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
-                )
-                cut_length += ln
-            else:
-                if z_from > z + 1e-9:
-                    _add_move(moves, "plunge", start[0], start[1], z)
-                ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, True, z, 0.0)
-                cut_length += ln
+        if use_ramp:
+            ex, ey, _px, _py, ln, _ed = _append_path_ramp(
+                moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+            )
+            cut_length += ln
+        else:
+            if z_from > z + 1e-9:
+                _add_move(moves, "plunge", start[0], start[1], z)
+            ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, True, z, 0.0)
+            cut_length += ln
+        if not keep_down:
             _add_move(moves, "retract", ex, ey, retract)
-            last_x, last_y = ex, ey
+            last_z = retract
+        else:
+            last_z = z
+        last_x, last_y = ex, ey
 
+    # Execução: por cavidade (região → níveis → laços) ou por profundidade (Z → regiões).
+    def run_region(plan: dict[str, Any], li: int, z: float, prev_z: float, force_ramp_first: bool) -> float:
+        nonlocal total_loops
+        z_from = prev_z
+        if z_from > z + 1e-9:
+            z_from = min(z_from, retract)
+        for li2, loop in enumerate(plan["loops"]):
+            first_loop = (li2 == 0)
+            use_ramp = ((ramp_type != "none") and (every_pass or li == 0) and first_loop
+                        and (force_ramp_first or every_pass or li == 0))
+            emit_loop(loop, z, z_from, use_ramp and first_loop)
+            total_loops += 1
+            z_from = z
+        return z
+
+    if depth_order == "by_depth":
+        # Todos os níveis reais em ordem decrescente; em cada nível, todas as cavidades.
+        all_unique = sorted({round(float(z), 6) for p in plans for z in p["levels"]}, reverse=True)
         prev_level = feed_z
-        pass_index = 0
-        for li, z in enumerate(levels):
-            for loop in loops:
-                z_from = feed_z if (pass_index == 0 and li == 0) else prev_level
+        for depth_idx, zr in enumerate(all_unique):
+            for plan in plans:
+                match = [z for z in plan["levels"] if abs(z - zr) < 1e-5]
+                if not match:
+                    continue
+                li = plan["levels"].index(match[0])
+                prev_level = run_region(plan, li, match[0], prev_level, depth_idx == 0)
+    else:
+        for plan in plans:
+            prev_level = feed_z
+            for li, z in enumerate(plan["levels"]):
+                prev_level = run_region(plan, li, z, prev_level, li == 0)
+
+    # Acabamento no fundo / passe de mola: repetem os laços no fundo de cada cavidade.
+    extra_bottom = bottom_finish_passes + (1 if spring_pass else 0)
+    if extra_bottom > 0:
+        for plan in plans:
+            z = plan["target_bottom"]
+            for _ in range(extra_bottom):
+                z_from = last_z if last_z != 0.0 else feed_z
                 if z_from > z + 1e-9:
                     z_from = min(z_from, retract)
-                first_loop_of_level = (loop is loops[0])
-                use_ramp = (ramp_type != "none") and (every_pass or li == 0) and first_loop_of_level
-                emit_loop(loop, z, z_from, use_ramp)
-                prev_level = z
-                pass_index += 1
-                total_loops += 1
+                for loop in plan["loops"]:
+                    emit_loop(loop, z, z_from, False)
+                    total_loops += 1
+                    z_from = z
+
     if not initialized:
         raise ToolpathError("Nenhum percurso de cavidade foi gerado.")
     _add_rapid(moves, last_x, last_y, clearance)
