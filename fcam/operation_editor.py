@@ -30,6 +30,8 @@ from .toolpath import (
 )
 
 MILLING_KINDS = [key for key, spec in operations.OP_TYPES.items() if spec.get("family") == "milling"]
+LATHE_KINDS = [key for key, spec in operations.OP_TYPES.items() if spec.get("family") == "turning"]
+SUPPORTED_KINDS = MILLING_KINDS + LATHE_KINDS
 
 POINT_MODES: dict[str, str] = {
     "auto": "Automático (pela estratégia)",
@@ -572,7 +574,7 @@ class OperationDialog(QtWidgets.QDialog):
         ident.addWidget(self.name_edit, 0, 1)
         ident.addWidget(QtWidgets.QLabel("Tipo"), 0, 2)
         self.kind_combo = QtWidgets.QComboBox()
-        for key in MILLING_KINDS:
+        for key in SUPPORTED_KINDS:
             self.kind_combo.addItem(operations.op_type_label(key), key)
         self.kind_combo.currentIndexChanged.connect(self._on_kind_changed)
         ident.addWidget(self.kind_combo, 0, 3)
@@ -1048,6 +1050,63 @@ class OperationDialog(QtWidgets.QDialog):
         self.adaptive_load_spin = self._spin(1.0, 90.0, 1, 5.0, " %")
         self.adaptive_load_spin.setToolTip("Carga radial constante do Adaptive em % do diâmetro da ferramenta.")
         form.addRow("Carga radial (Adaptive)", self.adaptive_load_spin)
+        # --- Parâmetros 3D e de torneamento (campos próprios por estratégia)
+        self.stock_3d_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
+        self.stock_3d_spin.setToolTip("Sobremetal 3D (mesmo valor em XY e Z).")
+        form.addRow("Sobremetal 3D", self.stock_3d_spin)
+        self.waterline_min_slope_spin = self._spin(0.0, 90.0, 1, 5.0, "°")
+        self.waterline_max_slope_spin = self._spin(0.0, 90.0, 1, 5.0, "°")
+        form.addRow("Inclinação mín. (waterline)", self.waterline_min_slope_spin)
+        form.addRow("Inclinação máx. (waterline)", self.waterline_max_slope_spin)
+        self.rough_stepover_spin = self._spin(1.0, 90.0, 1, 5.0, " %")
+        self.rough_stepover_spin.setToolTip("Passo lateral do desbaste 3D em % do diâmetro da ferramenta.")
+        form.addRow("Passo desbaste 3D", self.rough_stepover_spin)
+        self.scallop_height_spin = self._spin(0.001, 100.0, 3, 0.01, " mm")
+        self.scallop_height_spin.setToolTip("Altura de crista (scallop) para calcular o passo lateral.")
+        form.addRow("Altura de crista", self.scallop_height_spin)
+        self.pencil_min_angle_spin = self._spin(0.0, 180.0, 1, 5.0, "°")
+        self.pencil_min_angle_spin.setToolTip("Ângulo mínimo entre faces para o Pencil seguir a aresta.")
+        form.addRow("Ângulo mín. (Pencil)", self.pencil_min_angle_spin)
+        self.pencil_depth_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
+        form.addRow("Profundidade (Pencil)", self.pencil_depth_spin)
+        self.rest_previous_diameter_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.rest_threshold_spin = self._spin(0.0, 100.0, 2, 0.01, " mm")
+        form.addRow("Ø ferramenta anterior (sobra)", self.rest_previous_diameter_spin)
+        form.addRow("Limiar da sobra 3D", self.rest_threshold_spin)
+        self.lathe_profile_start_ext_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.lathe_profile_end_ext_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        form.addRow("Extensão inicial (torno)", self.lathe_profile_start_ext_spin)
+        form.addRow("Extensão final (torno)", self.lathe_profile_end_ext_spin)
+        self.lathe_hole_depth_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
+        self.lathe_hole_depth_spin.setToolTip("Profundidade do furo axial no torno (0 = até o fundo do modelo).")
+        form.addRow("Profundidade do furo (torno)", self.lathe_hole_depth_spin)
+        self.lathe_groove_z_spin = self._spin(-10000.0, 10000.0, 2, 0.5, " mm")
+        self.lathe_groove_width_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.lathe_groove_depth_spin = self._spin(0.01, 1000.0, 2, 0.25, " mm")
+        self.lathe_groove_overlap_spin = self._spin(0.0, 99.0, 1, 5.0, " %")
+        self.lathe_groove_peck_spin = self._spin(0.0, 100.0, 2, 0.25, " mm")
+        self.lathe_groove_finish_check = QtWidgets.QCheckBox("Acabamento do canal (paredes e fundo)")
+        self.lathe_groove_finish_check.toggled.connect(self._on_changed)
+        form.addRow("Z do canal", self.lathe_groove_z_spin)
+        form.addRow("Largura do canal", self.lathe_groove_width_spin)
+        form.addRow("Profundidade do canal", self.lathe_groove_depth_spin)
+        form.addRow("Sobreposição do canal", self.lathe_groove_overlap_spin)
+        form.addRow("Quebra-cavaco do canal", self.lathe_groove_peck_spin)
+        form.addRow("", self.lathe_groove_finish_check)
+        self.lathe_partoff_z_spin = self._spin(-10000.0, 10000.0, 2, 0.5, " mm")
+        self.lathe_partoff_feed_red_spin = self._spin(5.0, 100.0, 1, 5.0, " %")
+        form.addRow("Z do corte (torno)", self.lathe_partoff_z_spin)
+        form.addRow("Redução de avanço no centro", self.lathe_partoff_feed_red_spin)
+        self.lathe_thread_length_spin = self._spin(0.01, 10000.0, 2, 0.5, " mm")
+        self.lathe_thread_clearance_spin = self._spin(0.0, 100.0, 2, 0.5, " mm")
+        self.lathe_thread_finish_spin = self._int_spin(0, 99, 1)
+        self.lathe_thread_chamfer_spin = self._int_spin(0, 99, 1)
+        self.lathe_thread_spring_spin = self._int_spin(0, 99, 1)
+        form.addRow("Comprimento da rosca (torno)", self.lathe_thread_length_spin)
+        form.addRow("Folga de aceleração da rosca", self.lathe_thread_clearance_spin)
+        form.addRow("Passes de acabamento (rosca)", self.lathe_thread_finish_spin)
+        form.addRow("Chanfro da rosca", self.lathe_thread_chamfer_spin)
+        form.addRow("Passadas vazias (rosca)", self.lathe_thread_spring_spin)
         self.pass_direction_combo = self._combo(op.PASS_DIRECTIONS)
         form.addRow("Direção do passe", self.pass_direction_combo)
         self.pass_mode_combo = self._combo(op.PASS_MODES)
@@ -1506,7 +1565,7 @@ class OperationDialog(QtWidgets.QDialog):
             contour = self._geometry.get("contour")
             if not isinstance(contour, dict) or not isinstance(contour.get("refs"), list):
                 self._geometry["contour"] = {"refs": []}
-            kind = op_obj.Kind if op_obj.Kind in MILLING_KINDS else operations.DEFAULT_OPERATION_KIND
+            kind = op_obj.Kind if op_obj.Kind in SUPPORTED_KINDS else operations.DEFAULT_OPERATION_KIND
             self._populate_setups(getattr(op_obj, "Setup", None))
             tool = getattr(op_obj, "Tool", None)
             self._populate_tools(tool.Name if tool is not None else None)
@@ -1581,6 +1640,31 @@ class OperationDialog(QtWidgets.QDialog):
         self.engrave_passes_spin.setValue(int(params["passes"].get("engrave_passes", 1)))
         self.engrave_width_spin.setValue(float(params["passes"].get("engrave_width", 0.0)))
         self.adaptive_load_spin.setValue(float(params["passes"].get("adaptive_load", 40.0)))
+        self.stock_3d_spin.setValue(float(params["passes"].get("stock_3d", 0.0)))
+        self.waterline_min_slope_spin.setValue(float(params["passes"].get("waterline_min_slope", 0.0)))
+        self.waterline_max_slope_spin.setValue(float(params["passes"].get("waterline_max_slope", 90.0)))
+        self.rough_stepover_spin.setValue(float(params["passes"].get("rough_stepover", 50.0)))
+        self.scallop_height_spin.setValue(float(params["passes"].get("scallop_height", 0.05)))
+        self.pencil_min_angle_spin.setValue(float(params["passes"].get("pencil_min_angle", 30.0)))
+        self.pencil_depth_spin.setValue(float(params["passes"].get("pencil_depth", 0.0)))
+        self.rest_previous_diameter_spin.setValue(float(params["passes"].get("rest_previous_diameter", 0.0)))
+        self.rest_threshold_spin.setValue(float(params["passes"].get("rest_threshold", 0.05)))
+        self.lathe_profile_start_ext_spin.setValue(float(params["passes"].get("lathe_profile_start_ext", 0.0)))
+        self.lathe_profile_end_ext_spin.setValue(float(params["passes"].get("lathe_profile_end_ext", 0.0)))
+        self.lathe_hole_depth_spin.setValue(float(params["passes"].get("lathe_hole_depth", 0.0)))
+        self.lathe_groove_z_spin.setValue(float(params["passes"].get("lathe_groove_z", -10.0)))
+        self.lathe_groove_width_spin.setValue(float(params["passes"].get("lathe_groove_width", 0.0)))
+        self.lathe_groove_depth_spin.setValue(float(params["passes"].get("lathe_groove_depth", 1.0)))
+        self.lathe_groove_overlap_spin.setValue(float(params["passes"].get("lathe_groove_overlap", 0.25)) * 100.0)
+        self.lathe_groove_peck_spin.setValue(float(params["passes"].get("lathe_groove_peck_depth", 0.0)))
+        self.lathe_groove_finish_check.setChecked(bool(params["passes"].get("lathe_groove_finish", True)))
+        self.lathe_partoff_z_spin.setValue(float(params["passes"].get("lathe_partoff_z", -10.0)))
+        self.lathe_partoff_feed_red_spin.setValue(float(params["passes"].get("lathe_partoff_feed_reduction", 0.5)) * 100.0)
+        self.lathe_thread_length_spin.setValue(float(params["passes"].get("lathe_thread_length", 20.0)))
+        self.lathe_thread_clearance_spin.setValue(float(params["passes"].get("lathe_thread_clearance", 2.0)))
+        self.lathe_thread_finish_spin.setValue(int(params["passes"].get("lathe_thread_finish_passes", 1)))
+        self.lathe_thread_chamfer_spin.setValue(int(params["passes"].get("lathe_thread_chamfer", 0)))
+        self.lathe_thread_spring_spin.setValue(int(params["passes"].get("lathe_thread_spring_passes", 0)))
         self._set_combo(self.pass_direction_combo, params["passes"].get("pass_direction", "x"))
         self._set_combo(self.pass_mode_combo, params["passes"].get("pass_mode", "zigzag"))
         self.pass_angle_spin.setValue(float(params["passes"].get("pass_angle", 0.0)))
@@ -1883,6 +1967,31 @@ class OperationDialog(QtWidgets.QDialog):
                 "engrave_passes": int(self.engrave_passes_spin.value()),
                 "engrave_width": float(self.engrave_width_spin.value()),
                 "adaptive_load": float(self.adaptive_load_spin.value()),
+                "stock_3d": float(self.stock_3d_spin.value()),
+                "waterline_min_slope": float(self.waterline_min_slope_spin.value()),
+                "waterline_max_slope": float(self.waterline_max_slope_spin.value()),
+                "rough_stepover": float(self.rough_stepover_spin.value()),
+                "scallop_height": float(self.scallop_height_spin.value()),
+                "pencil_min_angle": float(self.pencil_min_angle_spin.value()),
+                "pencil_depth": float(self.pencil_depth_spin.value()),
+                "rest_previous_diameter": float(self.rest_previous_diameter_spin.value()),
+                "rest_threshold": float(self.rest_threshold_spin.value()),
+                "lathe_profile_start_ext": float(self.lathe_profile_start_ext_spin.value()),
+                "lathe_profile_end_ext": float(self.lathe_profile_end_ext_spin.value()),
+                "lathe_hole_depth": float(self.lathe_hole_depth_spin.value()),
+                "lathe_groove_z": float(self.lathe_groove_z_spin.value()),
+                "lathe_groove_width": float(self.lathe_groove_width_spin.value()),
+                "lathe_groove_depth": float(self.lathe_groove_depth_spin.value()),
+                "lathe_groove_overlap": float(self.lathe_groove_overlap_spin.value()) / 100.0,
+                "lathe_groove_peck_depth": float(self.lathe_groove_peck_spin.value()),
+                "lathe_groove_finish": bool(self.lathe_groove_finish_check.isChecked()),
+                "lathe_partoff_z": float(self.lathe_partoff_z_spin.value()),
+                "lathe_partoff_feed_reduction": float(self.lathe_partoff_feed_red_spin.value()) / 100.0,
+                "lathe_thread_length": float(self.lathe_thread_length_spin.value()),
+                "lathe_thread_clearance": float(self.lathe_thread_clearance_spin.value()),
+                "lathe_thread_finish_passes": int(self.lathe_thread_finish_spin.value()),
+                "lathe_thread_chamfer": int(self.lathe_thread_chamfer_spin.value()),
+                "lathe_thread_spring_passes": int(self.lathe_thread_spring_spin.value()),
                 "pass_direction": str(self.pass_direction_combo.currentData()),
                 "pass_mode": str(self.pass_mode_combo.currentData()),
                 "pass_angle": float(self.pass_angle_spin.value()),
@@ -2477,26 +2586,65 @@ class OperationDialog(QtWidgets.QDialog):
         is_trace = kind == "mill_trace"
         is_engrave = kind == "mill_engrave"
         is_adaptive = kind == "mill_adaptive"
+        is_3d_parallel = kind == "mill_3d_parallel"
+        is_3d_waterline = kind == "mill_3d_waterline"
+        is_3d_roughing = kind == "mill_3d_roughing"
+        is_3d_horizontal = kind == "mill_3d_horizontal"
+        is_3d_scallop = kind == "mill_3d_scallop"
+        is_3d_pencil = kind == "mill_3d_pencil"
+        is_3d_rest = kind == "mill_3d_rest"
+        is_3d = any((is_3d_parallel, is_3d_waterline, is_3d_roughing, is_3d_horizontal,
+                     is_3d_scallop, is_3d_pencil, is_3d_rest))
+        is_lathe = kind.startswith("lathe_")
+        is_lathe_face = kind == "lathe_face"
+        is_lathe_profile = kind == "lathe_profile"
+        is_lathe_bore = kind == "lathe_bore"
+        is_lathe_drill = kind == "lathe_drill"
+        is_lathe_groove = kind == "lathe_groove"
+        is_lathe_partoff = kind == "lathe_partoff"
+        is_lathe_thread = kind == "lathe_thread"
         gform = getattr(self, "_geometry_form", None)
         for attr, visible in (("side_combo", is_contour_like),
-                              ("direction_combo", is_contour_like or is_pocket or is_circle or is_adaptive),
+                              ("direction_combo", is_contour_like or is_pocket or is_circle or is_adaptive
+                               or is_3d_parallel or is_3d_waterline or is_3d_horizontal or is_3d_scallop or is_3d_rest),
                               ("compensation_combo", is_contour_like),
-                              ("boundary_mode_combo", is_face),
-                              ("tool_position_combo", is_face),
-                              ("boundary_offset_spin", is_face)):
+                              ("boundary_mode_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest),
+                              ("tool_position_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest),
+                              ("boundary_offset_spin", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest)):
             field = getattr(self, attr, None)
             self._set_row_visible(gform, field, visible)
             if field is not None:
                 field.setEnabled(visible)
         pform = getattr(self, "_passes_form", None)
         self._set_row_visible(pform, getattr(self, "pass_direction_combo", None), is_face)
-        self._set_row_visible(pform, getattr(self, "pass_mode_combo", None), is_face)
-        self._set_row_visible(pform, getattr(self, "stepover_spin", None), is_face or is_pocket)
+        self._set_row_visible(pform, getattr(self, "pass_mode_combo", None), is_face or is_3d_parallel or is_3d_scallop or is_3d_horizontal or is_3d_rest)
+        self._set_row_visible(pform, getattr(self, "stepover_spin", None), is_face or is_pocket or is_3d_parallel or is_3d_scallop or is_3d_horizontal or is_3d_rest)
         self._set_row_visible(pform, getattr(self, "stepover_min_spin", None), is_pocket)
         self._set_row_visible(pform, getattr(self, "stepover_max_spin", None), is_pocket)
         self._set_row_visible(pform, getattr(self, "pocket_pattern_combo", None), is_pocket)
-        self._set_row_visible(pform, getattr(self, "pass_angle_spin", None), is_face)
+        self._set_row_visible(pform, getattr(self, "pass_angle_spin", None), is_face or is_3d_parallel or is_3d_scallop or is_3d_horizontal or is_3d_rest)
         self._set_row_visible(pform, getattr(self, "stock_extension_spin", None), is_face)
+        for attr in ("stock_3d_spin", "tolerance_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_3d)
+        self._set_row_visible(pform, getattr(self, "rough_stepover_spin", None), is_3d_roughing)
+        for attr in ("waterline_min_slope_spin", "waterline_max_slope_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_3d_waterline)
+        self._set_row_visible(pform, getattr(self, "scallop_height_spin", None), is_3d_scallop)
+        for attr in ("pencil_min_angle_spin", "pencil_depth_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_3d_pencil)
+        for attr in ("rest_previous_diameter_spin", "rest_threshold_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_3d_rest)
+        for attr in ("lathe_profile_start_ext_spin", "lathe_profile_end_ext_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_lathe_profile or is_lathe_bore)
+        self._set_row_visible(pform, getattr(self, "lathe_hole_depth_spin", None), is_lathe_drill)
+        for attr in ("lathe_groove_z_spin", "lathe_groove_width_spin", "lathe_groove_depth_spin",
+                     "lathe_groove_overlap_spin", "lathe_groove_peck_spin", "lathe_groove_finish_check"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_lathe_groove)
+        for attr in ("lathe_partoff_z_spin", "lathe_partoff_feed_red_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_lathe_partoff)
+        for attr in ("lathe_thread_length_spin", "lathe_thread_clearance_spin",
+                     "lathe_thread_finish_spin", "lathe_thread_chamfer_spin", "lathe_thread_spring_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_lathe_thread)
         if hasattr(self, "pocket_boundary_widget"):
             self.pocket_boundary_widget.setVisible(is_pocket)
             refs = self._stock_boundary_refs()
@@ -2505,15 +2653,15 @@ class OperationDialog(QtWidgets.QDialog):
             else:
                 self.pocket_boundary_label.setText("Fronteira do bruto: automática (bruto do setup)")
             self.clear_pocket_boundary_btn.setEnabled(bool(refs))
-        self._set_row_visible(pform, getattr(self, "stock_radial_spin", None), is_contour_like or is_pocket or is_adaptive)
-        self._set_row_visible(pform, getattr(self, "finish_passes_spin", None), is_contour_like)
+        self._set_row_visible(pform, getattr(self, "stock_radial_spin", None), is_contour_like or is_pocket or is_adaptive or is_lathe_profile or is_lathe_bore)
+        self._set_row_visible(pform, getattr(self, "finish_passes_spin", None), is_contour_like or is_lathe_profile or is_lathe_bore)
         self._set_row_visible(pform, getattr(self, "finish_stepover_spin", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "radial_rough_passes_spin", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "radial_rough_stepover_spin", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "bottom_finish_passes_spin", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "spring_pass_check", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "depth_order_combo", None), is_pocket)
-        self._set_row_visible(pform, getattr(self, "tolerance_spin", None), is_contour_like or is_pocket)
+        self._set_row_visible(pform, getattr(self, "tolerance_spin", None), is_contour_like or is_pocket or is_3d)
         self._set_row_visible(pform, getattr(self, "smoothing_spin", None), is_contour_like or is_pocket)
         for attr in ("taper_angle_spin", "tabs_check", "tab_mode_combo", "tab_count_spin",
                      "tab_positions_edit", "tab_width_spin", "tab_height_spin", "tab_angle_spin",
@@ -2524,8 +2672,10 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "drill_tip_through_check", None), is_drill)
-        for attr in ("drill_template_combo", "drill_order_combo", "dwell_spin",
-                     "ream_allowance_spin", "counterbore_diameter_spin", "counterbore_depth_spin"):
+        for attr in ("drill_template_combo", "drill_order_combo"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_drill)
+        self._set_row_visible(pform, getattr(self, "dwell_spin", None), is_drill or is_lathe_drill or is_lathe_groove)
+        for attr in ("ream_allowance_spin", "counterbore_diameter_spin", "counterbore_depth_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_drill)
         if hasattr(self, "peck_depth_spin") and is_drill:
             self._refresh_drill_cycle_widgets()
@@ -2535,7 +2685,7 @@ class OperationDialog(QtWidgets.QDialog):
         for attr in ("circle_mode_combo", "circle_diameter_spin", "circle_offset_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_circle)
         for attr in ("thread_mode_combo", "thread_diameter_spin", "thread_pitch_spin", "thread_starts_spin"):
-            self._set_row_visible(pform, getattr(self, attr, None), is_thread)
+            self._set_row_visible(pform, getattr(self, attr, None), is_thread or is_lathe_thread)
         self._set_row_visible(pform, getattr(self, "trace_offset_spin", None), is_trace)
         for attr in ("engrave_depth_spin", "engrave_passes_spin", "engrave_width_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_engrave)
@@ -2553,16 +2703,25 @@ class OperationDialog(QtWidgets.QDialog):
         if hasattr(self, "_ramp_group"):
             self._ramp_group.setVisible(is_contour_like or is_pocket or is_circle or is_adaptive)
         if hasattr(self, "_keep_down_group"):
-            self._keep_down_group.setVisible(is_contour_like or is_pocket)
+            self._keep_down_group.setVisible(
+                is_contour_like or is_pocket
+                or (is_3d and not is_3d_roughing and not is_3d_pencil)
+            )
         try:
             self.tabs.setTabVisible(4, not is_face)
         except Exception:
             pass
         # Drilling/Bore/Thread/Trace/Engrave não usam profundidades múltiplas nem sobremetal.
-        depth_kinds = is_face or is_pocket or is_contour_like or is_circle or is_adaptive
-        self._set_row_visible(pform, getattr(self, "multiple_depths_check", None), depth_kinds)
-        self._set_row_visible(pform, getattr(self, "max_stepdown_spin", None), depth_kinds)
-        self._set_row_visible(pform, getattr(self, "stock_axial_spin", None), depth_kinds)
+        depth_kinds = (is_face or is_pocket or is_contour_like or is_circle or is_adaptive
+                       or is_3d_waterline or is_3d_roughing or is_lathe_face or is_lathe_profile or is_lathe_bore)
+        self._set_row_visible(pform, getattr(self, "multiple_depths_check", None),
+                              is_face or is_pocket or is_contour_like or is_circle or is_adaptive
+                              or is_3d_waterline or is_3d_roughing or is_lathe_face)
+        self._set_row_visible(pform, getattr(self, "max_stepdown_spin", None),
+                              depth_kinds)
+        self._set_row_visible(pform, getattr(self, "stock_axial_spin", None),
+                              is_face or is_pocket or is_contour_like or is_circle or is_adaptive
+                              or is_lathe_face or is_lathe_profile or is_lathe_bore)
         self._update_arrow_button()
 
     def _update_geometry_info(self, *_args: Any) -> None:
@@ -2884,7 +3043,7 @@ class OperationDialog(QtWidgets.QDialog):
                 if name != operation.Label:
                     operation.Label = camdoc._unique_plain_label(self._doc, name)
             operation.Proxy.set_geometry(operation, self._geometry)
-            if kind in MILLING_KINDS:
+            if kind in SUPPORTED_KINDS:
                 gen_result = generate_operation(operation)
                 if gen_result.get("ok"):
                     viewport_preview.show_toolpath(

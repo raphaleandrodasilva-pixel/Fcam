@@ -97,6 +97,7 @@ class ToolEditorDialog(QtWidgets.QDialog):
         self._build_geometry_tab()
         self._build_holder_tab()
         self._build_cutting_tab()
+        self._build_lathe_tab()
         body.addWidget(self.tabs, 1)
 
         right = QtWidgets.QWidget()
@@ -270,6 +271,72 @@ class ToolEditorDialog(QtWidgets.QDialog):
         layout.addWidget(hint)
         self.tabs.addTab(page, "Dados de corte")
 
+    def _build_lathe_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        form = self._form()
+        self.lathe_insert_combo = QtWidgets.QComboBox()
+        for key, label in (("diamond_80", "Losango 80°"), ("diamond_55", "Losango 55°"),
+                           ("triangle", "Triangular"), ("round", "Redondo"),
+                           ("groove", "Canal/corte"), ("thread", "Rosca")):
+            self.lathe_insert_combo.addItem(label, key)
+        self.lathe_insert_combo.currentIndexChanged.connect(self._on_changed)
+        form.addRow("Forma do inserto", self.lathe_insert_combo)
+        self.lathe_lead_spin = self._spin(0.0, 180.0, 1, 1.0)
+        form.addRow("Ângulo de posição (°)", self.lathe_lead_spin)
+        self.lathe_hand_combo = QtWidgets.QComboBox()
+        for key, label in (("right", "Direita"), ("left", "Esquerda"), ("neutral", "Neutra")):
+            self.lathe_hand_combo.addItem(label, key)
+        self.lathe_hand_combo.currentIndexChanged.connect(self._on_changed)
+        form.addRow("Mão", self.lathe_hand_combo)
+        self.lathe_orientation_spin = QtWidgets.QSpinBox()
+        self.lathe_orientation_spin.setRange(1, 9)
+        self.lathe_orientation_spin.setKeyboardTracking(False)
+        self.lathe_orientation_spin.valueChanged.connect(self._on_changed)
+        form.addRow("Orientação da ponta (1-9)", self.lathe_orientation_spin)
+        self.lathe_width_spin = self._spin(0.0, 1000.0, 2, 0.5)
+        form.addRow("Largura (canal/corte) (mm)", self.lathe_width_spin)
+        self.lathe_min_bore_spin = self._spin(0.0, 1000.0, 2, 0.5)
+        form.addRow("Diâmetro mínimo da barra (mm)", self.lathe_min_bore_spin)
+        self.lathe_offset_spin = QtWidgets.QSpinBox()
+        self.lathe_offset_spin.setRange(0, models.MAX_TOOL_NUMBER)
+        self.lathe_offset_spin.setKeyboardTracking(False)
+        self.lathe_offset_spin.valueChanged.connect(self._on_changed)
+        form.addRow("Corretor (0 = mesmo T)", self.lathe_offset_spin)
+        cut_title = QtWidgets.QLabel("Dados de corte do torno (primeiro material)")
+        cut_title.setObjectName("Section")
+        form.addRow(cut_title)
+        self.lathe_speed_mode_combo = QtWidgets.QComboBox()
+        for key, label in (("css", "Velocidade constante (G96)"), ("rpm", "RPM fixo (G97)")):
+            self.lathe_speed_mode_combo.addItem(label, key)
+        self.lathe_speed_mode_combo.currentIndexChanged.connect(self._on_changed)
+        form.addRow("Modo de velocidade", self.lathe_speed_mode_combo)
+        self.lathe_surface_spin = self._spin(0.0, 1000.0, 1, 5.0)
+        form.addRow("Velocidade de corte (m/min)", self.lathe_surface_spin)
+        self.lathe_feed_rev_spin = self._spin(0.0, 100.0, 3, 0.01)
+        form.addRow("Avanço (mm/rot)", self.lathe_feed_rev_spin)
+        self.lathe_max_rpm_spin = QtWidgets.QSpinBox()
+        self.lathe_max_rpm_spin.setRange(0, 100000)
+        self.lathe_max_rpm_spin.setKeyboardTracking(False)
+        self.lathe_max_rpm_spin.valueChanged.connect(self._on_changed)
+        form.addRow("RPM máximo (G50)", self.lathe_max_rpm_spin)
+        self.lathe_rpm_spin = QtWidgets.QSpinBox()
+        self.lathe_rpm_spin.setRange(0, 100000)
+        self.lathe_rpm_spin.setKeyboardTracking(False)
+        self.lathe_rpm_spin.valueChanged.connect(self._on_changed)
+        form.addRow("RPM fixo (rosca/G97)", self.lathe_rpm_spin)
+        self.lathe_doc_spin = self._spin(0.0, 100.0, 2, 0.25)
+        form.addRow("Profundidade de corte (mm)", self.lathe_doc_spin)
+        page.setLayout(form)
+        self._lathe_tab_index = self.tabs.count()
+        self.tabs.addTab(page, "Torno")
+
+    @staticmethod
+    def _set_combo_data(combo: QtWidgets.QComboBox, value: str) -> None:
+        idx = combo.findData(value)
+        combo.blockSignals(True)
+        combo.setCurrentIndex(max(0, idx))
+        combo.blockSignals(False)
+
     # ============================================================ carga
     def _load_data(self, data: dict[str, Any]) -> None:
         self.name_edit.setText(str(data.get("name", "")))
@@ -295,6 +362,20 @@ class ToolEditorDialog(QtWidgets.QDialog):
         for row in data.get("cutting_data", []):
             self._append_row(row)
         self.cutting_table.blockSignals(False)
+        self._set_combo_data(self.lathe_insert_combo, str(data.get("insert_shape", "diamond_80")))
+        self.lathe_lead_spin.setValue(float(data.get("lead_angle", 90.0) or 90.0))
+        self._set_combo_data(self.lathe_hand_combo, str(data.get("hand", "right")))
+        self.lathe_orientation_spin.setValue(max(1, min(9, int(data.get("tip_orientation", 3) or 3))))
+        self.lathe_width_spin.setValue(float(data.get("width", 0.0) or 0.0))
+        self.lathe_min_bore_spin.setValue(float(data.get("min_bore_diameter", 0.0) or 0.0))
+        self.lathe_offset_spin.setValue(int(data.get("offset_number", 0) or 0))
+        row0 = (data.get("cutting_data") or [{}])[0]
+        self._set_combo_data(self.lathe_speed_mode_combo, str(row0.get("speed_mode", "css") or "css"))
+        self.lathe_surface_spin.setValue(float(row0.get("surface_speed", 180.0) or 180.0))
+        self.lathe_feed_rev_spin.setValue(float(row0.get("feed_per_rev", 0.15) or 0.15))
+        self.lathe_max_rpm_spin.setValue(int(row0.get("max_rpm", 2500) or 2500))
+        self.lathe_rpm_spin.setValue(int(row0.get("rpm", 1200) or 1200))
+        self.lathe_doc_spin.setValue(float(row0.get("depth_of_cut", 2.0) or 2.0))
         self._update_visibility()
 
     def _append_row(self, row_data: dict[str, Any] | None = None) -> None:
@@ -342,6 +423,15 @@ class ToolEditorDialog(QtWidgets.QDialog):
             visible = key in fields or key == "flutes"
             label.setVisible(visible)
             widget.setVisible(visible)
+        is_turning = spec.get("category") == "turning"
+        if hasattr(self, "tabs") and hasattr(self, "_lathe_tab_index"):
+            self.tabs.setTabVisible(self._lathe_tab_index, is_turning)
+        try:
+            lbl, _w = self._geo_rows.get("corner_radius", (None, None))
+            if lbl is not None:
+                lbl.setText("Raio de ponta (mm)" if is_turning else "Raio de canto (mm)")
+        except Exception:
+            pass
         self._geo_widgets["corner_radius"].setEnabled(not spec.get("ball", False))
         if spec.get("ball"):
             diameter = float(self._geo_widgets["diameter"].value())
@@ -356,6 +446,11 @@ class ToolEditorDialog(QtWidgets.QDialog):
             "drill": "Broca: ponta padrão de 118°.",
             "tap": "Macho: informe o passo da rosca.",
             "thread_mill": "Fresa para rosca: informe o passo e o diâmetro.",
+            "lathe_external": "Ferramenta de torno externo: raio de ponta, ângulo, posição e orientação da ponta.",
+            "lathe_internal": "Barra interna: informe o diâmetro mínimo do furo e o comprimento de corte.",
+            "lathe_groove_tool": "Canal/corte: informe a largura do inserto.",
+            "lathe_thread_tool": "Rosca do torno: passo e ângulo de ponta.",
+            "lathe_center_drill": "Broca de centro para furo axial no torno.",
         }
         self.geometry_hint.setText(hints.get(str(self.type_combo.currentData()), ""))
 
@@ -398,6 +493,13 @@ class ToolEditorDialog(QtWidgets.QDialog):
                     "tip_angle", "neck_diameter", "neck_length", "pitch"):
             data[key] = float(self._geo_widgets[key].value())
         data["flutes"] = int(self.flutes_widget.value())
+        data["insert_shape"] = str(self.lathe_insert_combo.currentData())
+        data["lead_angle"] = float(self.lathe_lead_spin.value())
+        data["hand"] = str(self.lathe_hand_combo.currentData())
+        data["tip_orientation"] = int(self.lathe_orientation_spin.value())
+        data["width"] = float(self.lathe_width_spin.value())
+        data["min_bore_diameter"] = float(self.lathe_min_bore_spin.value())
+        data["offset_number"] = int(self.lathe_offset_spin.value())
         rows = []
         for row in range(self.cutting_table.rowCount()):
             material = self.cutting_table.cellWidget(row, 0)
@@ -414,6 +516,7 @@ class ToolEditorDialog(QtWidgets.QDialog):
                 except ValueError:
                     return default
 
+            existing = rows[row] if False else None
             rows.append({
                 "material": str(material.currentData()),
                 "rpm": int(round(number(1))),
@@ -421,6 +524,16 @@ class ToolEditorDialog(QtWidgets.QDialog):
                 "stepdown": number(3),
                 "stepover": number(4),
                 "coolant": str(coolant.currentData()) if coolant is not None else "off",
+            })
+        # Preserva/extensão dos dados de corte do torno na primeira linha.
+        if rows:
+            rows[0].update({
+                "surface_speed": float(self.lathe_surface_spin.value()),
+                "feed_per_rev": float(self.lathe_feed_rev_spin.value()),
+                "max_rpm": int(self.lathe_max_rpm_spin.value()),
+                "depth_of_cut": float(self.lathe_doc_spin.value()),
+                "speed_mode": str(self.lathe_speed_mode_combo.currentData()),
+                "rpm": int(self.lathe_rpm_spin.value()),
             })
         data["cutting_data"] = rows
         return models.normalize_tool(data)

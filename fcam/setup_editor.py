@@ -751,9 +751,13 @@ class SetupDialog(QtWidgets.QDialog):
         turning_form = self._new_form()
         turning_form.setContentsMargins(8, 12, 8, 8)
         self.safe_z_spin = self._spin(-10000.0, 10000.0, 2, 1.0)
+        self.safe_x_spin = self._spin(0.0, 100000.0, 2, 1.0)
         self.chuck_plane_spin = self._spin(-10000.0, 10000.0, 2, 1.0)
+        self.face_offset_spin = self._spin(0.0, 10000.0, 2, 0.5)
         turning_form.addRow("Safe Z (retração)", self.safe_z_spin)
+        turning_form.addRow("Safe X (raio seguro)", self.safe_x_spin)
         turning_form.addRow("Plano do chuck", self.chuck_plane_spin)
+        turning_form.addRow("Sobremetal na face", self.face_offset_spin)
         turning_hint = QtWidgets.QLabel("O eixo Z do WCS é o eixo de rotação e X aponta na direção da ferramenta.")
         turning_hint.setObjectName("Muted")
         turning_hint.setWordWrap(True)
@@ -937,7 +941,7 @@ class SetupDialog(QtWidgets.QDialog):
                 "wcs": (0.0, 0.0, 0.0), "notes": "", "stock_mode": "FixedBox",
                 "length": stock[0], "width": stock[1], "height": stock[2],
                 "diameter": max(stock[0], stock[1]), "round_up": 0.0,
-                "side": 2.0, "top": 1.0, "bottom": 1.0, "safe_z": 10.0, "chuck": 0.0,
+                "side": 2.0, "top": 1.0, "bottom": 1.0, "safe_z": 10.0, "safe_x": 0.0, "face_offset": 0.0, "chuck": 0.0,
                 "program": 1001,
                 "comment": self.name_edit.text(),
             }
@@ -961,6 +965,8 @@ class SetupDialog(QtWidgets.QDialog):
                 "top": float(getattr(setup, "StockTopOffset", 1.0) or 0.0),
                 "bottom": float(getattr(setup, "StockBottomOffset", 1.0) or 0.0),
                 "safe_z": float(getattr(setup, "SafeZ", 10.0) or 0.0),
+                "safe_x": float(getattr(setup, "SafeX", 0.0) or 0.0),
+                "face_offset": float(getattr(setup, "StockFaceOffset", 0.0) or 0.0),
                 "chuck": float(getattr(setup, "ChuckPlane", 0.0) or 0.0),
                 "program": int(getattr(setup, "ProgramNumber", 1001) or 1001),
                 "comment": str(getattr(setup, "ProgramComment", "") or ""),
@@ -979,6 +985,8 @@ class SetupDialog(QtWidgets.QDialog):
         self.wcs_z.setValue(values["wcs"][2])
         self.notes_edit.setPlainText(values["notes"])
         self.safe_z_spin.setValue(values["safe_z"])
+        self.safe_x_spin.setValue(values.get("safe_x", 0.0))
+        self.face_offset_spin.setValue(values.get("face_offset", 0.0))
         self.chuck_plane_spin.setValue(values["chuck"])
         self.stock_mode_combo.setCurrentIndex(max(0, self.stock_mode_combo.findData(values["stock_mode"])))
         self.length_spin.setValue(values["length"])
@@ -1444,6 +1452,8 @@ class SetupDialog(QtWidgets.QDialog):
             setup.StockBottomOffset = float(self.bottom_offset_spin.value())
             setup.StockRoundUp = float(self.round_up_spin.value())
             setup.SafeZ = float(self.safe_z_spin.value())
+            setup.SafeX = float(self.safe_x_spin.value())
+            setup.StockFaceOffset = float(self.face_offset_spin.value())
             setup.ChuckPlane = float(self.chuck_plane_spin.value())
             setup.ProgramNumber = int(self.program_number_spin.value())
             setup.ProgramComment = self.program_comment_edit.text().strip()
