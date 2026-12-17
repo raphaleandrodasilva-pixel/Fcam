@@ -15,6 +15,12 @@ OP_TYPES: dict[str, dict[str, str]] = {
     "mill_drill": {"label": "Furação", "icon": "mill_drill", "family": "milling"},
     "mill_slot": {"label": "Canal", "icon": "mill_slot", "family": "milling"},
     "mill_chamfer_2d": {"label": "Chanfro 2D", "icon": "mill_chamfer", "family": "milling"},
+    "mill_bore": {"label": "Bore (furo)", "icon": "mill_drill", "family": "milling"},
+    "mill_circle": {"label": "Circular", "icon": "mill_contour", "family": "milling"},
+    "mill_thread": {"label": "Roscar (fresamento)", "icon": "mill_drill", "family": "milling"},
+    "mill_trace": {"label": "Trace", "icon": "mill_contour", "family": "milling"},
+    "mill_engrave": {"label": "Engrave", "icon": "mill_chamfer", "family": "milling"},
+    "mill_adaptive": {"label": "Adaptive 2D", "icon": "mill_pocket", "family": "milling"},
     # Torneamento
     "lathe_face": {"label": "Facear (torno)", "icon": "lathe_face", "family": "turning"},
     "lathe_profile": {"label": "Perfil externo", "icon": "lathe_profile", "family": "turning"},

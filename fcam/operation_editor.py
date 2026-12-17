@@ -1005,6 +1005,49 @@ class OperationDialog(QtWidgets.QDialog):
         self.rest_tool_diameter_spin = self._spin(0.0, 1000.0, 2, 1.0, " mm")
         self.rest_tool_diameter_spin.setToolTip("Diâmetro da ferramenta anterior (maior) para calcular a sobra.")
         form.addRow("Ø ferramenta anterior", self.rest_tool_diameter_spin)
+        self.bore_diameter_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.bore_diameter_spin.setToolTip("Diâmetro acabado do Bore (0 = diâmetro do furo detectado).")
+        form.addRow("Ø do Bore", self.bore_diameter_spin)
+        self.bore_pitch_spin = self._spin(0.05, 100.0, 2, 0.1, " mm/volta")
+        self.bore_pitch_spin.setToolTip("Passo helicoidal do Bore (descida por volta).")
+        form.addRow("Passo helicoidal", self.bore_pitch_spin)
+        self.bore_depth_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.bore_depth_spin.setToolTip("Profundidade do Bore a partir do topo (0 = profundidade do furo).")
+        form.addRow("Profundidade do Bore", self.bore_depth_spin)
+        self.circle_mode_combo = self._combo(op.CIRCLE_MODES)
+        form.addRow("Modo do Circular", self.circle_mode_combo)
+        self.circle_diameter_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.circle_diameter_spin.setToolTip("Diâmetro acabado do furo/pino circular (0 = detectado).")
+        form.addRow("Ø do Circular", self.circle_diameter_spin)
+        self.circle_offset_spin = self._spin(-1000.0, 1000.0, 2, 0.25, " mm")
+        self.circle_offset_spin.setToolTip("Offset radial adicional do caminho circular.")
+        form.addRow("Offset radial", self.circle_offset_spin)
+        self.thread_mode_combo = self._combo(op.THREAD_MODES)
+        form.addRow("Modo da rosca", self.thread_mode_combo)
+        self.thread_diameter_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.thread_diameter_spin.setToolTip("Diâmetro nominal da rosca (0 = detectado).")
+        form.addRow("Ø da rosca", self.thread_diameter_spin)
+        self.thread_pitch_spin = self._spin(0.05, 100.0, 3, 0.1, " mm")
+        self.thread_pitch_spin.setToolTip("Passo da rosca em mm por revolução.")
+        form.addRow("Passo da rosca", self.thread_pitch_spin)
+        self.thread_starts_spin = self._int_spin(1, 12, 1)
+        self.thread_starts_spin.setToolTip("Número de entradas/princípios da rosca.")
+        form.addRow("Entradas da rosca", self.thread_starts_spin)
+        self.trace_offset_spin = self._spin(-1000.0, 1000.0, 2, 0.25, " mm")
+        self.trace_offset_spin.setToolTip("Offset vertical aplicado à curva 3D seguida pelo Trace.")
+        form.addRow("Offset Z do Trace", self.trace_offset_spin)
+        self.engrave_depth_spin = self._spin(0.01, 1000.0, 2, 0.05, " mm")
+        self.engrave_depth_spin.setToolTip("Profundidade total de gravação abaixo do topo.")
+        form.addRow("Profundidade do Engrave", self.engrave_depth_spin)
+        self.engrave_passes_spin = self._int_spin(1, 20, 1)
+        self.engrave_passes_spin.setToolTip("Número de passes de profundidade da gravação.")
+        form.addRow("Passes do Engrave", self.engrave_passes_spin)
+        self.engrave_width_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
+        self.engrave_width_spin.setToolTip("Largura da gravação em V (0 = não limita pela ponta da ferramenta).")
+        form.addRow("Largura do Engrave", self.engrave_width_spin)
+        self.adaptive_load_spin = self._spin(1.0, 90.0, 1, 5.0, " %")
+        self.adaptive_load_spin.setToolTip("Carga radial constante do Adaptive em % do diâmetro da ferramenta.")
+        form.addRow("Carga radial (Adaptive)", self.adaptive_load_spin)
         self.pass_direction_combo = self._combo(op.PASS_DIRECTIONS)
         form.addRow("Direção do passe", self.pass_direction_combo)
         self.pass_mode_combo = self._combo(op.PASS_MODES)
@@ -1523,6 +1566,21 @@ class OperationDialog(QtWidgets.QDialog):
         self.open_ext_end_spin.setValue(float(params["passes"].get("open_extension_end", 0.0)))
         self.rest_machining_check.setChecked(bool(params["passes"].get("rest_machining", False)))
         self.rest_tool_diameter_spin.setValue(float(params["passes"].get("rest_tool_diameter", 0.0)))
+        self.bore_diameter_spin.setValue(float(params["passes"].get("bore_diameter", 0.0)))
+        self.bore_pitch_spin.setValue(float(params["passes"].get("bore_pitch", 1.0)))
+        self.bore_depth_spin.setValue(float(params["passes"].get("bore_depth", 0.0)))
+        self._set_combo(self.circle_mode_combo, params["passes"].get("circle_mode", "hole"))
+        self.circle_diameter_spin.setValue(float(params["passes"].get("circle_diameter", 0.0)))
+        self.circle_offset_spin.setValue(float(params["passes"].get("circle_offset", 0.0)))
+        self._set_combo(self.thread_mode_combo, params["passes"].get("thread_mode", "internal"))
+        self.thread_diameter_spin.setValue(float(params["passes"].get("thread_diameter", 0.0)))
+        self.thread_pitch_spin.setValue(float(params["passes"].get("thread_pitch", 1.5)))
+        self.thread_starts_spin.setValue(int(params["passes"].get("thread_starts", 1)))
+        self.trace_offset_spin.setValue(float(params["passes"].get("trace_offset", 0.0)))
+        self.engrave_depth_spin.setValue(float(params["passes"].get("engrave_depth", 0.2)))
+        self.engrave_passes_spin.setValue(int(params["passes"].get("engrave_passes", 1)))
+        self.engrave_width_spin.setValue(float(params["passes"].get("engrave_width", 0.0)))
+        self.adaptive_load_spin.setValue(float(params["passes"].get("adaptive_load", 40.0)))
         self._set_combo(self.pass_direction_combo, params["passes"].get("pass_direction", "x"))
         self._set_combo(self.pass_mode_combo, params["passes"].get("pass_mode", "zigzag"))
         self.pass_angle_spin.setValue(float(params["passes"].get("pass_angle", 0.0)))
@@ -1810,6 +1868,21 @@ class OperationDialog(QtWidgets.QDialog):
                 "open_extension_end": float(self.open_ext_end_spin.value()),
                 "rest_machining": bool(self.rest_machining_check.isChecked()),
                 "rest_tool_diameter": float(self.rest_tool_diameter_spin.value()),
+                "bore_diameter": float(self.bore_diameter_spin.value()),
+                "bore_pitch": float(self.bore_pitch_spin.value()),
+                "bore_depth": float(self.bore_depth_spin.value()),
+                "circle_mode": str(self.circle_mode_combo.currentData()),
+                "circle_diameter": float(self.circle_diameter_spin.value()),
+                "circle_offset": float(self.circle_offset_spin.value()),
+                "thread_mode": str(self.thread_mode_combo.currentData()),
+                "thread_diameter": float(self.thread_diameter_spin.value()),
+                "thread_pitch": float(self.thread_pitch_spin.value()),
+                "thread_starts": int(self.thread_starts_spin.value()),
+                "trace_offset": float(self.trace_offset_spin.value()),
+                "engrave_depth": float(self.engrave_depth_spin.value()),
+                "engrave_passes": int(self.engrave_passes_spin.value()),
+                "engrave_width": float(self.engrave_width_spin.value()),
+                "adaptive_load": float(self.adaptive_load_spin.value()),
                 "pass_direction": str(self.pass_direction_combo.currentData()),
                 "pass_mode": str(self.pass_mode_combo.currentData()),
                 "pass_angle": float(self.pass_angle_spin.value()),
@@ -2398,9 +2471,15 @@ class OperationDialog(QtWidgets.QDialog):
         is_face = kind == "mill_face"
         is_pocket = kind == "mill_pocket_2d"
         is_contour_like = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot")
+        is_bore = kind == "mill_bore"
+        is_circle = kind == "mill_circle"
+        is_thread = kind == "mill_thread"
+        is_trace = kind == "mill_trace"
+        is_engrave = kind == "mill_engrave"
+        is_adaptive = kind == "mill_adaptive"
         gform = getattr(self, "_geometry_form", None)
         for attr, visible in (("side_combo", is_contour_like),
-                              ("direction_combo", is_contour_like or is_pocket),
+                              ("direction_combo", is_contour_like or is_pocket or is_circle or is_adaptive),
                               ("compensation_combo", is_contour_like),
                               ("boundary_mode_combo", is_face),
                               ("tool_position_combo", is_face),
@@ -2426,7 +2505,7 @@ class OperationDialog(QtWidgets.QDialog):
             else:
                 self.pocket_boundary_label.setText("Fronteira do bruto: automática (bruto do setup)")
             self.clear_pocket_boundary_btn.setEnabled(bool(refs))
-        self._set_row_visible(pform, getattr(self, "stock_radial_spin", None), is_contour_like or is_pocket)
+        self._set_row_visible(pform, getattr(self, "stock_radial_spin", None), is_contour_like or is_pocket or is_adaptive)
         self._set_row_visible(pform, getattr(self, "finish_passes_spin", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "finish_stepover_spin", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "radial_rough_passes_spin", None), is_contour_like)
@@ -2451,6 +2530,16 @@ class OperationDialog(QtWidgets.QDialog):
         if hasattr(self, "peck_depth_spin") and is_drill:
             self._refresh_drill_cycle_widgets()
             self.drill_cycle_combo.setEnabled(True)
+        for attr in ("bore_diameter_spin", "bore_pitch_spin", "bore_depth_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_bore)
+        for attr in ("circle_mode_combo", "circle_diameter_spin", "circle_offset_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_circle)
+        for attr in ("thread_mode_combo", "thread_diameter_spin", "thread_pitch_spin", "thread_starts_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_thread)
+        self._set_row_visible(pform, getattr(self, "trace_offset_spin", None), is_trace)
+        for attr in ("engrave_depth_spin", "engrave_passes_spin", "engrave_width_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_engrave)
+        self._set_row_visible(pform, getattr(self, "adaptive_load_spin", None), is_adaptive)
         # Só mostra na aba Ligações os campos que afetam a trajetória da estratégia.
         lead_visible = is_contour_like
         for group in (getattr(self, "_lead_in_group", None), getattr(self, "_lead_out_group", None)):
@@ -2462,17 +2551,18 @@ class OperationDialog(QtWidgets.QDialog):
                 "Pontos de entrada e saída da furação" if is_drill else "Pontos de entrada e saída do contorno"
             )
         if hasattr(self, "_ramp_group"):
-            self._ramp_group.setVisible(is_contour_like or is_pocket)
+            self._ramp_group.setVisible(is_contour_like or is_pocket or is_circle or is_adaptive)
         if hasattr(self, "_keep_down_group"):
             self._keep_down_group.setVisible(is_contour_like or is_pocket)
         try:
             self.tabs.setTabVisible(4, not is_face)
         except Exception:
             pass
-        # Drilling não usa profundidades múltiplas nem sobremetal: oculta esses campos.
-        self._set_row_visible(pform, getattr(self, "multiple_depths_check", None), not is_drill)
-        self._set_row_visible(pform, getattr(self, "max_stepdown_spin", None), not is_drill)
-        self._set_row_visible(pform, getattr(self, "stock_axial_spin", None), not is_drill)
+        # Drilling/Bore/Thread/Trace/Engrave não usam profundidades múltiplas nem sobremetal.
+        depth_kinds = is_face or is_pocket or is_contour_like or is_circle or is_adaptive
+        self._set_row_visible(pform, getattr(self, "multiple_depths_check", None), depth_kinds)
+        self._set_row_visible(pform, getattr(self, "max_stepdown_spin", None), depth_kinds)
+        self._set_row_visible(pform, getattr(self, "stock_axial_spin", None), depth_kinds)
         self._update_arrow_button()
 
     def _update_geometry_info(self, *_args: Any) -> None:
@@ -2752,6 +2842,8 @@ class OperationDialog(QtWidgets.QDialog):
             errors.insert(0, "Com Fronteira = Seleção, selecione faces, arestas ou sketch da fronteira (aba Geometria).")
         if kind == "mill_pocket_2d" and not self._contour_refs():
             errors.insert(0, "Selecione a face do fundo ou o contorno da cavidade (aba Geometria) antes de salvar.")
+        if kind in ("mill_bore", "mill_circle", "mill_thread", "mill_trace", "mill_engrave", "mill_adaptive") and not self._contour_refs():
+            errors.insert(0, "Selecione a geometria da operação (aba Geometria) antes de salvar.")
         if kind == "mill_drill":
             self._geometry["same_diameter"] = bool(self.same_diameter_check.isChecked())
             if not self._selection_refs():

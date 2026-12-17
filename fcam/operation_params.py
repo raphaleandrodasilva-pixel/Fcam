@@ -71,6 +71,16 @@ DRILL_ORDERS: dict[str, str] = {
     "shortest": "Menor caminho",
 }
 
+CIRCLE_MODES: dict[str, str] = {
+    "hole": "Furo (interno)",
+    "boss": "Pino (externo)",
+}
+
+THREAD_MODES: dict[str, str] = {
+    "internal": "Interna",
+    "external": "Externa",
+}
+
 DRILL_TEMPLATES: dict[str, str] = {
     "custom": "Personalizado",
     "spot_drill": "Centro + furo (spot)",
@@ -207,6 +217,21 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "peck_depth": 2.0,
         "chip_break_retract": 1.0,
         "drill_tip_through": False,
+        "bore_diameter": 0.0,
+        "bore_pitch": 1.0,
+        "bore_depth": 0.0,
+        "circle_mode": "hole",
+        "circle_diameter": 0.0,
+        "circle_offset": 0.0,
+        "thread_mode": "internal",
+        "thread_diameter": 0.0,
+        "thread_pitch": 1.5,
+        "thread_starts": 1,
+        "trace_offset": 0.0,
+        "engrave_depth": 0.2,
+        "engrave_passes": 1,
+        "engrave_width": 0.0,
+        "adaptive_load": 40.0,
     },
     "linking": {
         "lead_in_type": "arc",
@@ -247,6 +272,8 @@ _INT_FIELDS = {
     ("passes", "radial_rough_passes"),
     ("passes", "smoothing"),
     ("passes", "tab_count"),
+    ("passes", "thread_starts"),
+    ("passes", "engrave_passes"),
 }
 _FLOAT_FIELDS = {
     ("cutting", "feed_per_tooth"),
@@ -274,6 +301,17 @@ _FLOAT_FIELDS = {
     ("passes", "counterbore_depth"),
     ("passes", "pass_angle"),
     ("passes", "stock_extension"),
+    ("passes", "bore_diameter"),
+    ("passes", "bore_pitch"),
+    ("passes", "bore_depth"),
+    ("passes", "circle_diameter"),
+    ("passes", "circle_offset"),
+    ("passes", "thread_diameter"),
+    ("passes", "thread_pitch"),
+    ("passes", "trace_offset"),
+    ("passes", "engrave_depth"),
+    ("passes", "engrave_width"),
+    ("passes", "adaptive_load"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -453,7 +491,8 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
                          ("depth_order", DEPTH_ORDERS), ("tab_mode", TAB_MODES),
                          ("tab_shape", TAB_SHAPES), ("pocket_pattern", POCKET_PATTERNS),
                          ("drill_cycle", DRILL_CYCLES), ("drill_order", DRILL_ORDERS),
-                         ("drill_template", DRILL_TEMPLATES)):
+                         ("drill_template", DRILL_TEMPLATES), ("circle_mode", CIRCLE_MODES),
+                         ("thread_mode", THREAD_MODES)):
         if params["passes"].get(key) not in options:
             params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
     return params
@@ -652,6 +691,32 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("Forma das abas inválida.")
     if int(passes.get("tab_count", 4)) < 0:
         errors.append("A quantidade de abas não pode ser negativa.")
+    if float(passes.get("bore_diameter", 0.0)) < 0.0:
+        errors.append("O diâmetro do Bore não pode ser negativo.")
+    if float(passes.get("bore_pitch", 1.0)) <= 0.0:
+        errors.append("O passo helicoidal do Bore precisa ser maior que zero.")
+    if float(passes.get("bore_depth", 0.0)) < 0.0:
+        errors.append("A profundidade do Bore não pode ser negativa.")
+    if passes.get("circle_mode", "hole") not in CIRCLE_MODES:
+        errors.append("Modo do Circular inválido.")
+    if float(passes.get("circle_diameter", 0.0)) < 0.0:
+        errors.append("O diâmetro do Circular não pode ser negativo.")
+    if passes.get("thread_mode", "internal") not in THREAD_MODES:
+        errors.append("Modo da rosca inválido.")
+    if float(passes.get("thread_diameter", 0.0)) < 0.0:
+        errors.append("O diâmetro da rosca não pode ser negativo.")
+    if float(passes.get("thread_pitch", 1.5)) <= 0.0:
+        errors.append("O passo da rosca precisa ser maior que zero.")
+    if int(passes.get("thread_starts", 1)) < 1:
+        errors.append("A rosca precisa de pelo menos uma entrada.")
+    if float(passes.get("engrave_depth", 0.2)) <= 0.0:
+        errors.append("A profundidade de gravação precisa ser maior que zero.")
+    if int(passes.get("engrave_passes", 1)) < 1:
+        errors.append("A gravação precisa de pelo menos um passe.")
+    if float(passes.get("engrave_width", 0.0)) < 0.0:
+        errors.append("A largura de gravação não pode ser negativa.")
+    if not (1.0 <= float(passes.get("adaptive_load", 40.0)) <= 90.0):
+        errors.append("A carga radial do Adaptive precisa estar entre 1% e 90%.")
     if float(passes.get("tab_width", 4.0)) < 0.0:
         errors.append("A largura das abas não pode ser negativa.")
     if float(passes.get("tab_height", 2.0)) < 0.0:

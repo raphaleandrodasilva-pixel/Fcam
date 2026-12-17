@@ -1,0 +1,676 @@
+"""Estratégias 2D adicionais do Lote E: Bore, Circular, Thread, Trace, Engrave e Adaptive."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from . import operation_params as op
+from . import toolpath as tpv
+from .toolpath import ToolpathError
+
+
+def _origin(ctx: dict[str, float]) -> list[float]:
+    return tpv._origin(ctx)
+
+
+def _refs(operation: Any) -> list[Any]:
+    geom = operation.Proxy.get_geometry(operation)
+    if not isinstance(geom, dict):
+        return []
+    refs = []
+    for key in ("holes_source", "contour"):
+        block = geom.get(key)
+        if isinstance(block, dict):
+            r = block.get("refs")
+            if isinstance(r, list):
+                refs.extend(r)
+        elif isinstance(block, list):
+            refs.extend(block)
+    clean = []
+    for r in refs:
+        if isinstance(r, (list, tuple)) and len(r) == 2 and [str(r[0]), str(r[1])] not in clean:
+            clean.append([str(r[0]), str(r[1])])
+    return clean
+
+
+def _detect_holes_or_error(operation: Any, doc: Any) -> list[dict[str, Any]]:
+    geom = operation.Proxy.get_geometry(operation)
+    holes = geom.get("holes") if isinstance(geom, dict) else None
+    refs = _refs(operation)
+    if not isinstance(holes, list) or not holes:
+        if not refs:
+            raise ToolpathError("Selecione faces, arestas circulares ou um sketch circular na aba Geometria.")
+        holes = tpv.detect_holes(doc, refs)
+    if not isinstance(holes, list) or not holes:
+        raise ToolpathError(
+            "Nenhum círculo/furo foi detectado na seleção. Selecione uma face cilíndrica, face com furo ou aresta circular."
+        )
+    return holes
+
+
+def _circle_fallback(doc: Any, refs: list[Any], origin_x: float, origin_y: float) -> tuple[float, float, float] | None:
+    try:
+        chains = tpv.resolve_chains(doc, refs, expand=True)
+    except Exception:
+        return None
+    for chain in chains:
+        if not chain.get("closed"):
+            continue
+        pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+        if len(pts) < 3:
+            continue
+        cx = sum(p[0] for p in pts) / len(pts)
+        cy = sum(p[1] for p in pts) / len(pts)
+        rs = [math.hypot(p[0] - cx, p[1] - cy) for p in pts]
+        r = sum(rs) / len(rs)
+        if r > 1e-6:
+            return cx, cy, r * 2.0
+    return None
+
+
+def _hole_bounds(hole: dict[str, Any], ctx: dict[str, float], heights: dict[str, float]) -> tuple[float, float]:
+    origin_z = float(ctx.get("origin_z", 0.0))
+    try:
+        top = float(hole.get("top_z")) - origin_z
+    except Exception:
+        top = float(heights["top"])
+    try:
+        bottom = float(hole.get("bottom_z")) - origin_z
+    except Exception:
+        bottom = float(heights["bottom"])
+    if bottom > top:
+        bottom, top = top, bottom
+    return top, bottom
+
+
+def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    origin_x, origin_y = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    passes_cfg = params.get("passes", {})
+    bore_diameter = float(passes_cfg.get("bore_diameter", 0.0) or 0.0)
+    bore_pitch = float(passes_cfg.get("bore_pitch", 1.0) or 1.0)
+    bore_depth = float(passes_cfg.get("bore_depth", 0.0) or 0.0)
+    if bore_pitch <= 0.0:
+        raise ToolpathError("O passo helicoidal do Bore precisa ser maior que zero.")
+    holes = _detect_holes_or_error(operation, doc)
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    hole_out = []
+    levels: list[float] = []
+    seed = 12.0
+    for hole in holes:
+        cx = float(hole.get("x", 0.0)) - origin_x
+        cy = float(hole.get("y", 0.0)) - origin_y
+        top, bottom = _hole_bounds(hole, ctx, heights)
+        if bore_depth > 0.0:
+            bottom = max(top - bore_depth, top - (top - bottom) if bottom < top else top - bore_depth)
+        if top - bottom <= 1e-9:
+            raise ToolpathError("Profundidade nula para Bore.")
+        hole_dia = float(hole.get("diameter", 0.0))
+        finished_dia = bore_diameter if bore_diameter > 0.0 else hole_dia
+        finished_r = finished_dia / 2.0
+        if finished_dia > 0.0 and finished_r < tool_radius - 1e-9:
+            raise ToolpathError(
+                f"Bore Ø{finished_dia:.2f} mm é menor que a ferramenta Ø{2 * tool_radius:.2f} mm."
+            )
+        path_r = max(0.0, finished_r - tool_radius)
+        _add = tpv._add_move
+        # Posiciona no início do círculo (ou centro quando path_r = 0).
+        sx, sy = cx + path_r, cy
+        tpv._add_rapid(moves, sx, sy, clearance)
+        tpv._add_rapid(moves, sx, sy, retract)
+        if retract > feed_z + 1e-9:
+            _add(moves, "plunge", sx, sy, feed_z)
+        _add(moves, "plunge", sx, sy, top)
+        depth = top - bottom
+        turns = max(1.0, depth / bore_pitch) if path_r > 1e-9 else 0.0
+        if path_r <= 1e-9:
+            _add(moves, "plunge", cx, cy, bottom)
+            cut_length += depth
+        else:
+            segs = max(8, int(math.ceil(turns * 36)))
+            for i in range(1, segs + 1):
+                frac = (i - 1) / segs  # começa no topo e desce até o fundo ao completar turns
+                ang = seed + 2.0 * math.pi * turns * i / segs
+                z = top - depth * (i / segs)
+                x = cx + path_r * math.cos(ang)
+                y = cy + path_r * math.sin(ang)
+                prev_x = cx + path_r * math.cos(seed + 2.0 * math.pi * turns * (i - 1) / segs)
+                prev_y = cy + path_r * math.sin(seed + 2.0 * math.pi * turns * (i - 1) / segs)
+                _add(moves, "cut", x, y, z)
+                cut_length += math.hypot(x - prev_x, y - prev_y) + max(0.0, depth / segs if i == 1 else 0.0)
+        _add(moves, "retract", cx + path_r, cy, retract)
+        levels.append(round(bottom, 4))
+        hole_out.append({
+            "x": round(cx, 4), "y": round(cy, 4), "diameter": round(finished_dia, 4),
+            "top_z": round(top, 4), "bottom_z": round(bottom, 4),
+        })
+    if not moves:
+        raise ToolpathError("Nenhum furo gerou movimentos de Bore.")
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    return {
+        "kind": "mill_bore", "moves": moves, "warnings": list(summary.get("warnings", [])),
+        "levels": sorted(set(levels), reverse=True), "passes": len(set(levels)),
+        "holes": len(hole_out), "bore_diameter": round(float(bore_diameter), 4),
+        "cut_length": round(cut_length, 3), "origin": _origin(ctx), "hole_list": hole_out,
+    }
+
+
+def _target_circle(operation: Any, doc: Any, ctx: dict[str, float], heights: dict[str, float],
+                   diameter_param: float) -> tuple[float, float, float]:
+    origin_x, origin_y = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
+    holes = None
+    try:
+        holes = _detect_holes_or_error(operation, doc)
+    except ToolpathError:
+        holes = None
+    if holes:
+        hole = holes[0]
+        cx = float(hole.get("x", 0.0)) - origin_x
+        cy = float(hole.get("y", 0.0)) - origin_y
+        dia = diameter_param if diameter_param > 0.0 else float(hole.get("diameter", 0.0))
+        return cx, cy, dia
+    refs = _refs(operation)
+    fb = _circle_fallback(doc, refs, origin_x, origin_y)
+    if fb is not None:
+        cx, cy, dia = fb
+        return cx, cy, (diameter_param if diameter_param > 0.0 else dia)
+    if diameter_param > 0.0:
+        return 0.0, 0.0, diameter_param
+    raise ToolpathError("Circular/Thread: selecione um círculo/furo no modelo ou informe o diâmetro.")
+
+
+def generate_circle_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    passes_cfg = params.get("passes", {})
+    geom_cfg = params.get("geometry", {})
+    mode = str(passes_cfg.get("circle_mode", "hole") or "hole")
+    diam_param = float(passes_cfg.get("circle_diameter", 0.0) or 0.0)
+    offset = float(passes_cfg.get("circle_offset", 0.0) or 0.0)
+    cx, cy, dia = _target_circle(operation, doc, ctx, heights, diam_param)
+    if dia <= 0.0:
+        raise ToolpathError("O diâmetro do Circular precisa ser maior que zero.")
+    target_r = dia / 2.0
+    if mode == "boss":
+        path_r = target_r + tool_radius + offset
+    else:
+        path_r = target_r - tool_radius + offset
+        if path_r <= 1e-9:
+            raise ToolpathError(
+                f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe no furo Ø{dia:.2f} mm do Circular."
+            )
+    if path_r <= 1e-9:
+        raise ToolpathError("O raio do caminho do Circular precisa ser maior que zero.")
+    top = float(heights["top"])
+    bottom = float(heights["bottom"])
+    stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
+    target_bottom = tpv._effective_bottom(top, bottom, stock_axial, "operação")
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    levels = tpv._depth_levels(top, target_bottom, multiple, max_stepdown)
+    direction = str(geom_cfg.get("direction", "climb"))
+    cw = (direction == "conventional") if mode != "boss" else (direction != "conventional")
+    pts = tpv._circle_polygon(cx, cy, path_r, 72)
+    loop = tpv._orient_closed(pts, cw)
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    initialized = False
+    last_x = last_y = 0.0
+    prev_level = feed_z
+    ramp_type = str(params.get("linking", {}).get("ramp_type", "none") or "none")
+    ramp_angle = float(params.get("linking", {}).get("ramp_angle", 3.0) or 3.0)
+    ramp_length = float(params.get("linking", {}).get("ramp_length", 5.0) or 5.0)
+    for li, z in enumerate(levels):
+        start = loop[0]
+        if not initialized:
+            tpv._add_rapid(moves, start[0], start[1], clearance)
+            initialized = True
+        tpv._add_rapid(moves, start[0], start[1], retract)
+        z_from = feed_z if li == 0 else prev_level
+        if retract > z_from + 1e-9:
+            tpv._add_move(moves, "plunge", start[0], start[1], z_from)
+        if z_from > z + 1e-9 and ramp_type != "none":
+            ex, ey, _px, _py, ln, _ed = tpv._append_path_ramp(
+                moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+            )
+            cut_length += ln
+        else:
+            if z_from > z + 1e-9:
+                tpv._add_move(moves, "plunge", start[0], start[1], z)
+            ex, ey, _px, _py, ln, _ed = tpv._append_flat_loop(moves, loop, True, z, 0.0)
+            cut_length += ln
+        tpv._add_move(moves, "retract", ex, ey, retract)
+        last_x, last_y = ex, ey
+        prev_level = z
+    tpv._add_rapid(moves, last_x, last_y, clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", []))
+    return {
+        "kind": "mill_circle", "moves": moves, "warnings": warnings,
+        "levels": [round(float(z), 4) for z in levels], "passes": len(levels),
+        "center": [round(cx, 4), round(cy, 4)], "diameter": round(dia, 4),
+        "path_radius": round(path_r, 4), "cut_length": round(cut_length, 3),
+        "boundaries": [[[round(x, 4), round(y, 4)] for x, y in tpv._circle_polygon(cx, cy, target_r, 72)]],
+        "boundary_z": round(top, 4), "origin": _origin(ctx),
+    }
+
+
+def generate_thread_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    passes_cfg = params.get("passes", {})
+    mode = str(passes_cfg.get("thread_mode", "internal") or "internal")
+    diam_param = float(passes_cfg.get("thread_diameter", 0.0) or 0.0)
+    pitch = float(passes_cfg.get("thread_pitch", 1.5) or 1.5)
+    starts = max(1, int(passes_cfg.get("thread_starts", 1) or 1))
+    if pitch <= 0.0:
+        raise ToolpathError("O passo da rosca precisa ser maior que zero.")
+    cx, cy, dia = _target_circle(operation, doc, ctx, heights, diam_param)
+    if dia <= 0.0:
+        raise ToolpathError("O diâmetro da rosca precisa ser maior que zero.")
+    target_r = dia / 2.0
+    if mode == "external":
+        path_r = target_r + tool_radius
+    else:
+        path_r = target_r - tool_radius
+        if path_r <= 1e-9:
+            raise ToolpathError(
+                f"A ferramenta Ø{2 * tool_radius:.2f} mm é grande demais para roscar Ø{dia:.2f} mm."
+            )
+    top = float(heights["top"])
+    bottom = float(heights["bottom"])
+    if top - bottom <= 1e-9:
+        raise ToolpathError("A altura do topo precisa ficar acima do fundo para roscar.")
+    depth = top - bottom
+    turns = max(1.0 / 36.0, depth / pitch)
+    segments_per_turn = 36
+    total_segs = max(8, int(math.ceil(turns * segments_per_turn)))
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    for start_i in range(starts):
+        angle0 = 2.0 * math.pi * start_i / starts
+        sx = cx + path_r * math.cos(angle0)
+        sy = cy + path_r * math.sin(angle0)
+        tpv._add_rapid(moves, sx, sy, clearance)
+        tpv._add_rapid(moves, sx, sy, retract)
+        if retract > feed_z + 1e-9:
+            tpv._add_move(moves, "plunge", sx, sy, feed_z)
+        z_start = top
+        tpv._add_move(moves, "plunge", sx, sy, z_start)
+        prev_x, prev_y, prev_z = sx, sy, z_start
+        for i in range(1, total_segs + 1):
+            frac = i / total_segs
+            ang = angle0 + 2.0 * math.pi * (total_segs / segments_per_turn) * frac
+            z = max(bottom, top - depth * frac)
+            x = cx + path_r * math.cos(ang)
+            y = cy + path_r * math.sin(ang)
+            tpv._add_move(moves, "cut", x, y, z)
+            cut_length += math.hypot(x - prev_x, y - prev_y)
+            prev_x, prev_y, prev_z = x, y, z
+        tpv._add_move(moves, "retract", prev_x, prev_y, retract)
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", []))
+    if str(tool.get("type", "")) not in ("thread_mill", "tap", "flat_end_mill", "ball_end_mill"):
+        warnings.append("Ferramenta não é específica para rosca; verifique o perfil da rosca.")
+    return {
+        "kind": "mill_thread", "moves": moves, "warnings": warnings,
+        "levels": [round(bottom, 4)], "passes": starts, "thread_pitch": round(pitch, 4),
+        "thread_diameter": round(dia, 4), "thread_starts": starts,
+        "center": [round(cx, 4), round(cy, 4)],
+        "cut_length": round(cut_length, 3), "origin": _origin(ctx),
+        "boundaries": [[[round(x, 4), round(y, 4)] for x, y in tpv._circle_polygon(cx, cy, target_r, 72)]],
+        "boundary_z": round(top, 4),
+    }
+
+
+def _curve_chains(operation: Any, doc: Any, ctx: dict[str, float]) -> list[tuple[list[tuple[float, float, float]], bool]]:
+    refs = _refs(operation)
+    if not refs:
+        raise ToolpathError("Selecione arestas, sketch ou face com curvas na aba Geometria.")
+    origin_x, origin_y, origin_z = (float(ctx.get(k, 0.0)) for k in ("origin_x", "origin_y", "origin_z"))
+    edge_items: list[tuple[str, Any]] = []
+    for ref in refs:
+        obj_name, sub = str(ref[0]), str(ref[1])
+        obj = doc.getObject(obj_name) if hasattr(doc, "getObject") else None
+        if obj is None:
+            raise ToolpathError(f"Referência perdida: {obj_name}.")
+        shape = getattr(obj, "Shape", None)
+        if shape is None:
+            raise ToolpathError(f"O objeto '{getattr(obj, 'Label', obj_name)}' não tem geometria.")
+        if str(getattr(obj, "TypeId", "")).startswith("Sketcher::") or sub in ("Sketch", ""):
+            edges = list(getattr(shape, "Edges", []) or [])
+            for idx, edge in enumerate(edges, start=1):
+                edge_items.append((f"sketch:{obj_name}:Edge{idx}", edge))
+            continue
+        if sub.startswith("Edge"):
+            try:
+                edge_items.append((sub, shape.getElement(sub)))
+            except Exception as exc:
+                raise ToolpathError(f"A aresta {obj_name}:{sub} não existe mais.") from exc
+            continue
+        if sub.startswith("Face"):
+            try:
+                face = shape.getElement(sub)
+                wires = list(getattr(face, "Wires", []) or [])
+            except Exception as exc:
+                raise ToolpathError(f"A face {obj_name}:{sub} não existe mais.") from exc
+            for wi, wire in enumerate(wires[:1]):
+                for ei, edge in enumerate(getattr(wire, "Edges", []) or []):
+                    edge_items.append((f"{sub}:w{wi}:e{ei}", edge))
+            continue
+        # objeto com forma sem subelemento: todas as arestas
+        for ei, edge in enumerate(getattr(shape, "Edges", []) or [], start=1):
+            edge_items.append((f"Edge{ei}", edge))
+    if not edge_items:
+        raise ToolpathError("Nenhuma aresta selecionada para Trace/Engrave.")
+    chains = tpv._edges_to_chains(edge_items)
+    out: list[tuple[list[tuple[float, float, float]], bool]] = []
+    for poly, closed, _used in chains:
+        pts = [(p[0] - origin_x, p[1] - origin_y, p[2] - origin_z) for p in poly]
+        if len(pts) >= 2:
+            out.append((pts, closed))
+    if not out:
+        raise ToolpathError("As curvas selecionadas não têm pontos válidos.")
+    return out
+
+
+def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    passes_cfg = params.get("passes", {})
+    offset_z = float(passes_cfg.get("trace_offset", 0.0) or 0.0)
+    chains = _curve_chains(operation, doc, ctx)
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    min_z = None
+    initialized = False
+    for pts, _closed in chains:
+        z0 = max(-100000.0, min(clearance, pts[0][2] + offset_z))
+        sx, sy = pts[0][0], pts[0][1]
+        if not initialized:
+            tpv._add_rapid(moves, sx, sy, clearance)
+            initialized = True
+        tpv._add_rapid(moves, sx, sy, retract)
+        if retract > feed_z + 1e-9:
+            tpv._add_move(moves, "plunge", sx, sy, feed_z)
+        tpv._add_move(moves, "plunge", sx, sy, pts[0][2] + offset_z)
+        prev = pts[0]
+        for p in pts[1:]:
+            x, y, z = p[0], p[1], p[2] + offset_z
+            # nunca rápido abaixo da retração; corte em avanço
+            tpv._add_move(moves, "cut", x, y, z)
+            cut_length += math.dist(prev, (x, y, z))
+            prev = (x, y, z)
+            min_z = z if min_z is None else min(min_z, z)
+        if _closed and math.dist(pts[0], prev) > 1e-6:
+            x, y, z = pts[0][0], pts[0][1], pts[0][2] + offset_z
+            tpv._add_move(moves, "cut", x, y, z)
+            cut_length += math.dist(prev, (x, y, z))
+        tpv._add_move(moves, "retract", prev[0], prev[1], retract)
+    if not moves:
+        raise ToolpathError("Nenhum movimento de Trace foi gerado.")
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", []))
+    flute = float(tool.get("flute_length", 0.0))
+    depth = (max(0.0, heights["top"] - (min_z if min_z is not None else heights["top"])))
+    if flute > 0.0 and depth > flute + 1e-9:
+        warnings.append("A profundidade do Trace passa do comprimento de corte da ferramenta.")
+    return {
+        "kind": "mill_trace", "moves": moves, "warnings": warnings,
+        "levels": [round(min_z, 4)] if min_z is not None else [],
+        "passes": 1, "chains": len(chains), "cut_length": round(cut_length, 3),
+        "origin": _origin(ctx),
+    }
+
+
+def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    passes_cfg = params.get("passes", {})
+    depth_total = float(passes_cfg.get("engrave_depth", 0.2) or 0.2)
+    n_passes = max(1, int(passes_cfg.get("engrave_passes", 1) or 1))
+    width = float(passes_cfg.get("engrave_width", 0.0) or 0.0)
+    warnings: list[str] = []
+    if width > 0.0:
+        try:
+            tip = float(tool.get("tip_angle", 90.0) or 90.0)
+        except Exception:
+            tip = 90.0
+        if tip > 1.0 and tip < 179.0:
+            max_depth = (width / 2.0) / math.tan(math.radians(tip / 2.0))
+            if depth_total > max_depth + 1e-9:
+                warnings.append(
+                    f"Profundidade de gravação {depth_total:.2f} mm limitada a {max_depth:.2f} mm para largura {width:.2f} mm."
+                )
+                depth_total = max_depth
+    if depth_total <= 0.0:
+        raise ToolpathError("A profundidade de gravação precisa ser maior que zero.")
+    chains = _curve_chains(operation, doc, ctx)
+    top = float(heights["top"])
+    bottom = top - depth_total
+    if n_passes > 1:
+        levels = [top - depth_total * (i + 1) / n_passes for i in range(n_passes)]
+    else:
+        levels = [bottom]
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    initialized = False
+    for pts, closed in chains:
+        # projeta as curvas na altura de gravação (texto/sketch plano)
+        flat = [(p[0], p[1]) for p in pts]
+        if closed and len(flat) > 2 and math.hypot(flat[0][0] - flat[-1][0], flat[0][1] - flat[-1][1]) < 1e-6:
+            flat = flat[:-1]
+        if len(flat) < 2:
+            continue
+        for li, z in enumerate(levels):
+            sx, sy = flat[0]
+            if not initialized:
+                tpv._add_rapid(moves, sx, sy, clearance)
+                initialized = True
+            tpv._add_rapid(moves, sx, sy, retract)
+            if retract > feed_z + 1e-9:
+                tpv._add_move(moves, "plunge", sx, sy, feed_z)
+            if feed_z > z + 1e-9 or retract > z + 1e-9:
+                tpv._add_move(moves, "plunge", sx, sy, z)
+            prev = flat[0]
+            for q in flat[1:]:
+                tpv._add_move(moves, "cut", q[0], q[1], z)
+                cut_length += math.hypot(q[0] - prev[0], q[1] - prev[1])
+                prev = q
+            if closed and math.hypot(flat[0][0] - prev[0], flat[0][1] - prev[1]) > 1e-6:
+                tpv._add_move(moves, "cut", flat[0][0], flat[0][1], z)
+                cut_length += math.hypot(flat[0][0] - prev[0], flat[0][1] - prev[1])
+            tpv._add_move(moves, "retract", prev[0], prev[1], retract)
+    if not moves:
+        raise ToolpathError("Nenhum movimento de Engrave foi gerado.")
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", [])) + warnings
+    if str(tool.get("type", "")) not in ("chamfer_mill", "ball_end_mill", "flat_end_mill"):
+        warnings.append("Engrave foi gerado com ferramenta que não é fresa em V/chanfro.")
+    return {
+        "kind": "mill_engrave", "moves": moves, "warnings": warnings,
+        "levels": [round(float(z), 4) for z in levels], "passes": len(levels),
+        "chains": len(chains), "cut_length": round(cut_length, 3),
+        "origin": _origin(ctx),
+    }
+
+
+def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    regions, geom_warnings = tpv._pocket_geometry(operation, doc, params, ctx, heights)
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    tool_dia = 2.0 * tool_radius
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    passes_cfg = params.get("passes", {})
+    load_pct = float(passes_cfg.get("adaptive_load", 40.0) or 40.0)
+    if not (1.0 <= load_pct <= 90.0):
+        raise ToolpathError("A carga radial do Adaptive precisa estar entre 1% e 90% do diâmetro.")
+    spacing = max(0.2, tool_dia * load_pct / 100.0)
+    stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
+    stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
+    clearance_margin = tool_radius + stock_radial
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    direction = str(params.get("geometry", {}).get("direction", "climb"))
+    linking = params.get("linking", {})
+    ramp_type = str(linking.get("ramp_type", "none") or "none")
+    ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
+    ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
+    warnings = list(geom_warnings)
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    initialized = False
+    last_x = last_y = last_z = 0.0
+    total_loops = 0
+    total_islands = 0
+    all_levels: list[float] = []
+    boundaries: list[list[list[float]]] = []
+
+    def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
+        nonlocal cut_length, initialized, last_x, last_y, last_z
+        start = loop[0]
+        if not initialized:
+            tpv._add_rapid(moves, start[0], start[1], clearance)
+            initialized = True
+        can_link = last_z != 0.0 and abs(last_z - z) < 1e-9
+        if not can_link and last_z != 0.0 and last_z < retract - 1e-9:
+            tpv._add_move(moves, "retract", last_x, last_y, retract)
+            last_z = retract
+        if can_link:
+            tpv._add_move(moves, "link", start[0], start[1], z)
+        else:
+            tpv._add_rapid(moves, start[0], start[1], retract)
+            if retract > z_from + 1e-9:
+                tpv._add_move(moves, "plunge", start[0], start[1], z_from)
+        if use_ramp:
+            ex, ey, _px, _py, ln, _ed = tpv._append_path_ramp(
+                moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+            )
+            cut_length += ln
+        else:
+            if z_from > z + 1e-9 and not can_link:
+                tpv._add_move(moves, "plunge", start[0], start[1], z)
+            ex, ey, _px, _py, ln, _ed = tpv._append_flat_loop(moves, loop, True, z, 0.0)
+            cut_length += ln
+        last_x, last_y, last_z = ex, ey, z
+
+    for region_index, region in enumerate(regions):
+        prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
+        boundary = list(region["boundary"])
+        islands = [list(isl) for isl in region.get("islands", [])]
+        total_islands += len(islands)
+        boundaries.append([[round(x, 4), round(y, 4)] for x, y in boundary])
+        for isl in islands:
+            boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl])
+        floor_z = float(region.get("floor_z")) if region.get("floor_z") is not None else float(heights["bottom"])
+        top = float(heights["top"])
+        if top <= floor_z + 1e-9:
+            top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
+        if top <= floor_z + 1e-9:
+            raise ToolpathError(f"{prefix}: a altura do topo precisa ficar acima do fundo da cavidade.")
+        try:
+            inner = tpv.offset_contour(boundary, -clearance_margin)
+        except ToolpathError as exc:
+            raise ToolpathError(f"{prefix}: a ferramenta não cabe na cavidade selecionada.") from exc
+        expanded_islands = []
+        for island in islands:
+            try:
+                exp = tpv.offset_contour(island, clearance_margin)
+            except ToolpathError as exc:
+                raise ToolpathError(f"{prefix}: a ferramenta não cabe ao redor da ilha.") from exc
+            gap = tpv._polygon_edge_distance(boundary, island)
+            if gap < 2.0 * clearance_margin - 1e-3:
+                raise ToolpathError(f"{prefix}: espaço insuficiente entre parede e ilha para a ferramenta.")
+            expanded_islands.append(exp)
+
+        def loop_clear(loop: list[tuple[float, float]]) -> bool:
+            for island, expanded in zip(islands, expanded_islands):
+                if tpv._polyline_edge_distance(loop, True, expanded) < 1e-4:
+                    return False
+                if any(tpv._point_in_polygon(p, expanded) for p in loop):
+                    return False
+                if tpv._polyline_edge_distance(loop, True, island) < clearance_margin - 1e-4:
+                    return False
+            return True
+
+        loops: list[list[tuple[float, float]]] = []
+        distance = clearance_margin
+        guard = 0
+        while guard < 1000:
+            guard += 1
+            try:
+                loop = tpv.offset_contour(boundary, -distance)
+            except ToolpathError:
+                break
+            if abs(tpv._signed_area(loop)) <= 1e-8:
+                break
+            if tpv._polyline_edge_distance(loop, True, boundary) >= clearance_margin - 1e-3 and loop_clear(loop):
+                loops.append(loop)
+            distance += spacing
+        if not loops:
+            raise ToolpathError(f"{prefix}: nenhum laço Adaptive seguro foi encontrado.")
+        for idx in range(len(loops)):
+            cw = direction == "conventional"
+            loops[idx] = tpv._orient_closed(loops[idx], cw)
+        target_bottom = tpv._effective_bottom(top, floor_z, stock_axial, "operação")
+        levels = tpv._depth_levels(top, target_bottom, multiple, max_stepdown)
+        all_levels.extend(levels)
+        for li, z in enumerate(levels):
+            z_from = feed_z if li == 0 else z
+            # mantém ligação contínua entre laços no mesmo nível (carga constante)
+            first_loop = True
+            for loop in loops:
+                use_ramp = ramp_type != "none" and first_loop
+                emit_loop(loop, z, feed_z if li == 0 and first_loop else z_from, use_ramp)
+                total_loops += 1
+                first_loop = False
+                z_from = z
+    if not initialized:
+        raise ToolpathError("Nenhum percurso Adaptive foi gerado.")
+    if last_z < retract - 1e-9:
+        tpv._add_move(moves, "retract", last_x, last_y, retract)
+    tpv._add_rapid(moves, last_x, last_y, clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", [])) + warnings
+    unique_levels = sorted({round(float(z), 4) for z in all_levels}, reverse=True)
+    return {
+        "kind": "mill_adaptive", "moves": moves, "warnings": warnings,
+        "levels": unique_levels, "passes": len(unique_levels), "loops": total_loops,
+        "cavities": len(regions), "islands": total_islands, "adaptive_spacing": round(spacing, 4),
+        "cut_length": round(cut_length, 3), "boundaries": boundaries,
+        "boundary_z": round(float(heights["top"]), 4), "origin": _origin(ctx),
+    }

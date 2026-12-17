@@ -3062,6 +3062,24 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             result = generate_pocket_toolpath(operation, doc)
         elif kind == "mill_drill":
             result = generate_drill_toolpath(operation, doc)
+        elif kind == "mill_bore":
+            from .strategies_extra import generate_bore_toolpath
+            result = generate_bore_toolpath(operation, doc)
+        elif kind == "mill_circle":
+            from .strategies_extra import generate_circle_toolpath
+            result = generate_circle_toolpath(operation, doc)
+        elif kind == "mill_thread":
+            from .strategies_extra import generate_thread_toolpath
+            result = generate_thread_toolpath(operation, doc)
+        elif kind == "mill_trace":
+            from .strategies_extra import generate_trace_toolpath
+            result = generate_trace_toolpath(operation, doc)
+        elif kind == "mill_engrave":
+            from .strategies_extra import generate_engrave_toolpath
+            result = generate_engrave_toolpath(operation, doc)
+        elif kind == "mill_adaptive":
+            from .strategies_extra import generate_adaptive_toolpath
+            result = generate_adaptive_toolpath(operation, doc)
         else:
             from . import operations
             raise ToolpathError(

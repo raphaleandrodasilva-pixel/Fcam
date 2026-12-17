@@ -1064,6 +1064,80 @@ class ToolpathTest(unittest.TestCase):
                     break
         self.assertTrue(slopes and any(0.5 < sl < 2.0 for sl in slopes), slopes[:5])
 
+    def test_loteE_trace_engrave_and_adaptive(self):
+        curve = self.doc.addObject("Part::Feature", "Curva3D")
+        curve.Shape = Part.makePolygon([App.Vector(10.0, 5.0, 5.0), App.Vector(20.0, 8.0, 7.0),
+                                        App.Vector(35.0, 5.0, 5.0)])
+        self.doc.recompute()
+        refs = [["Curva3D", f"Edge{i + 1}"] for i in range(len(curve.Shape.Edges))]
+        base_params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool),
+                                             tpv.stock_context_for_setup(self.setup))
+        # Trace 3D segue a curva com offset em Z.
+        p = opp.merge_parameters(base_params)
+        p["passes"]["trace_offset"] = 1.0
+        ot = camdoc.add_operation(self.doc, "mill_trace", job=self.job, setup=self.setup, tool=self.tool, parameters=p)
+        ot.Proxy.set_geometry(ot, {"contour": {"refs": refs}})
+        rt = tpv.generate_operation(ot)
+        self.assertTrue(rt["ok"], rt.get("error"))
+        cut_zs = sorted({round(m["z"], 2) for m in rt["moves"] if m["type"] == "cut"})
+        # Pontos globais z=5/7 -> WCS -6/-4, + offset 1 => -5/-3.
+        self.assertEqual(cut_zs, [-5.0, -3.0])
+        p["passes"]["trace_offset"] = -1.0
+        ot.Proxy.set_parameters(ot, p)
+        rt2 = tpv.generate_operation(ot)
+        self.assertEqual(sorted({round(m["z"], 2) for m in rt2["moves"] if m["type"] == "cut"}), [-7.0, -5.0])
+
+        # Engrave: profundidade, passes e largura (limite da ponta) afetam Z.
+        pe = opp.merge_parameters(base_params)
+        pe["passes"].update({"engrave_depth": 0.4, "engrave_passes": 2, "engrave_width": 0.0})
+        oe = camdoc.add_operation(self.doc, "mill_engrave", job=self.job, setup=self.setup, tool=self.tool, parameters=pe)
+        oe.Proxy.set_geometry(oe, {"contour": {"refs": refs}})
+        re = tpv.generate_operation(oe)
+        self.assertTrue(re["ok"], re.get("error"))
+        self.assertEqual(len(re["levels"]), 2)
+        # Topo do modelo no WCS = -1; 2 passes => -1.2 e -1.4.
+        self.assertAlmostEqual(re["levels"][0], -1.2, places=3)
+        self.assertAlmostEqual(re["levels"][1], -1.4, places=3)
+        pe["passes"].update({"engrave_depth": 1.0, "engrave_passes": 1, "engrave_width": 0.6})
+        oe.Proxy.set_parameters(oe, pe)
+        rew = tpv.generate_operation(oe)
+        self.assertTrue(rew["ok"], rew.get("error"))
+        # Largura 0.6 com ponta 90° limita a profundidade a 0.3 mm.
+        self.assertAlmostEqual(rew["levels"][0], -1.3, places=3)
+        self.assertTrue(any("limitada" in w for w in rew["warnings"]), rew["warnings"])
+
+        # Adaptive 2D em cavidade: carga radial controla passo/laços e há ligação contínua.
+        base = Part.makeBox(60.0, 40.0, 10.0)
+        pocket = Part.makeBox(30.0, 20.0, 5.0, App.Vector(15.0, 10.0, 5.0))
+        shape = base.cut(pocket)
+        self.box.Shape = shape
+        self.doc.recompute()
+        floor = None
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if abs(c.z - 5.0) < 1e-6 and abs(face.normalAt(0, 0).z - 1.0) < 1e-6:
+                floor = ["Bloco", f"Face{i + 1}"]
+        tool6 = self._make_tool(6.0, "EM-0600 adapt", 50)
+        pa = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))
+        pa["passes"].update({"adaptive_load": 40.0, "multiple_depths": False, "stock_to_leave_radial": 0.0})
+        oa = camdoc.add_operation(self.doc, "mill_adaptive", job=self.job, setup=self.setup, tool=tool6, parameters=pa)
+        oa.Proxy.set_geometry(oa, {"contour": {"refs": [floor]}})
+        ra = tpv.generate_operation(oa)
+        self.assertTrue(ra["ok"], ra.get("error"))
+        self.assertAlmostEqual(ra["adaptive_spacing"], 2.4, places=3)
+        self.assertGreaterEqual(ra["loops"], 2)
+        self.assertTrue(any(m["type"] == "link" for m in ra["moves"]))
+        self.assertTrue(all(m["z"] >= -1e3 for m in ra["moves"]))
+        pa["passes"]["adaptive_load"] = 20.0
+        oa.Proxy.set_parameters(oa, pa)
+        ra2 = tpv.generate_operation(oa)
+        self.assertTrue(ra2["ok"], ra2.get("error"))
+        self.assertAlmostEqual(ra2["adaptive_spacing"], 1.2, places=3)
+        self.assertGreater(ra2["loops"], ra["loops"])
+        pa["passes"]["adaptive_load"] = 95.0
+        oa.Proxy.set_parameters(oa, pa)
+        rb = tpv.generate_operation(oa)
+        self.assertFalse(rb["ok"])
 
 
 class DrillToolpathTest(unittest.TestCase):
@@ -1375,3 +1449,82 @@ class DrillToolpathTest(unittest.TestCase):
         finally:
             if doc2.Name in App.listDocuments():
                 App.closeDocument(doc2.Name)
+
+    def test_loteE_bore_circle_and_thread(self):
+        ctx = tpv.stock_context_for_setup(self.setup)
+        base = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool), ctx)
+        refs = [["Placa", self.top_face]]
+
+        def make(kind, extra, geom=None):
+            pp = opp.merge_parameters(base)
+            pp["passes"].update(extra)
+            o = camdoc.add_operation(self.doc, kind, job=self.job, setup=self.setup, tool=self.tool, parameters=pp)
+            o.Proxy.set_geometry(o, geom or {"contour": {"refs": refs}})
+            return o, tpv.generate_operation(o)
+
+        # Bore helicoidal: diâmetro, passo e profundidade afetam a trajetória.
+        o, r = make("mill_bore", {"bore_diameter": 12.0, "bore_pitch": 1.5, "bore_depth": 4.0})
+        self.assertTrue(r["ok"], r.get("error"))
+        self.assertEqual(r["holes"], 2)
+        self.assertTrue(all(abs(z + 5.0) < 1e-3 for z in r["levels"]), r["levels"])
+        moves1 = len([m for m in r["moves"] if m["type"] == "cut"])
+        _, r2 = make("mill_bore", {"bore_diameter": 12.0, "bore_pitch": 0.75, "bore_depth": 4.0})
+        self.assertGreater(len([m for m in r2["moves"] if m["type"] == "cut"]), moves1)
+        _, r3 = make("mill_bore", {"bore_diameter": 16.0, "bore_pitch": 1.5, "bore_depth": 4.0})
+        maxx3 = max(m["x"] for m in r3["moves"] if m["type"] == "cut")
+        maxx1 = max(m["x"] for m in r["moves"] if m["type"] == "cut")
+        self.assertGreater(maxx3, maxx1 + 1.0)
+        _, bad = make("mill_bore", {"bore_diameter": 4.0, "bore_pitch": 1.0, "bore_depth": 4.0})
+        self.assertFalse(bad["ok"])
+        self.assertIn("menor que a ferramenta", bad["error"])
+
+        # Circular (furo e pino): diâmetro, modo e offset afetam o raio do caminho.
+        _, rc = make("mill_circle", {"circle_mode": "hole", "circle_diameter": 12.0, "circle_offset": 0.0},
+                     geom={"contour": {"refs": [refs[0]]}})
+        self.assertTrue(rc["ok"], rc.get("error"))
+        self.assertAlmostEqual(rc["path_radius"], 3.0, places=3)
+        center = rc["center"]
+        radii = [math.hypot(m["x"] - center[0], m["y"] - center[1])
+                 for m in rc["moves"] if m["type"] == "cut"]
+        self.assertTrue(radii and all(abs(rr - 3.0) < 1e-2 for rr in radii), radii[:4])
+        _, rc2 = make("mill_circle", {"circle_mode": "hole", "circle_diameter": 14.0, "circle_offset": 1.0},
+                      geom={"contour": {"refs": [refs[0]]}})
+        self.assertAlmostEqual(rc2["path_radius"], 5.0, places=3)
+        _, rb = make("mill_circle", {"circle_mode": "boss", "circle_diameter": 12.0, "circle_offset": 0.0},
+                     geom={"contour": {"refs": [refs[0]]}})
+        self.assertAlmostEqual(rb["path_radius"], 9.0, places=3)
+        self.assertNotEqual([m["type"] for m in rc["moves"]], [])
+
+        # Roscar: passo, diâmetro, entradas e modo externo/interno.
+        _, rt = make("mill_thread", {"thread_mode": "internal", "thread_diameter": 10.0,
+                                     "thread_pitch": 1.5, "thread_starts": 1},
+                     geom={"contour": {"refs": [refs[0]]}})
+        self.assertTrue(rt["ok"], rt.get("error"))
+        cuts_t = [m for m in rt["moves"] if m["type"] == "cut"]
+        self.assertTrue(cuts_t)
+        # Em uma volta completa, Z desce aproximadamente o passo.
+        # (verifica monotonicidade e queda total >= profundidade)
+        self.assertTrue(all(cuts_t[i + 1]["z"] <= cuts_t[i]["z"] + 1e-6 for i in range(len(cuts_t) - 1)))
+        self.assertAlmostEqual(min(m["z"] for m in cuts_t), -11.0, places=2)
+        _, rt2 = make("mill_thread", {"thread_mode": "internal", "thread_diameter": 10.0,
+                                      "thread_pitch": 2.0, "thread_starts": 1},
+                      geom={"contour": {"refs": [refs[0]]}})
+        self.assertLess(len([m for m in rt2["moves"] if m["type"] == "cut"]), len(cuts_t))
+        _, rt3 = make("mill_thread", {"thread_mode": "internal", "thread_diameter": 10.0,
+                                      "thread_pitch": 1.5, "thread_starts": 2},
+                      geom={"contour": {"refs": [refs[0]]}})
+        self.assertGreater(len([m for m in rt3["moves"] if m["type"] == "cut"]), len(cuts_t))
+        _, rte = make("mill_thread", {"thread_mode": "external", "thread_diameter": 10.0,
+                                      "thread_pitch": 1.5, "thread_starts": 1},
+                      geom={"contour": {"refs": [refs[0]]}})
+        self.assertTrue(rte["ok"], rte.get("error"))
+        cc = rte["center"]
+        radii_e = [math.hypot(m["x"] - cc[0], m["y"] - cc[1]) for m in rte["moves"] if m["type"] == "cut"]
+        self.assertTrue(radii_e and all(abs(rr - 8.0) < 1e-2 for rr in radii_e), radii_e[:4])
+        # Pós-processa sem erro (rosca como movimentos G1).
+        op_t, _ = make("mill_thread", {"thread_mode": "internal", "thread_diameter": 10.0,
+                                       "thread_pitch": 1.5, "thread_starts": 1},
+                       geom={"contour": {"refs": [refs[0]]}})
+        from fcam import post
+        self.assertIn("G01", post.fanuc_gcode(op_t))
+
