@@ -41,6 +41,26 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### Parte 1 concluída — resumo e capturas
+
+- Todas as 8 etapas da seção C de `docs/OPERACOES_ESTILO_FUSION.md` foram
+  implementadas/registradas em `docs/PROGRESSO_OPERACOES.md`, uma por commit
+  (`P1-1` a `P1-8`), com testes que alteram percurso/G-code. Itens simplificados
+  estão declarados na tabela e nas seções acima (padrão desloca cópias do percurso;
+  Rest/áreas planas/raio mínimo aproximados; estratégias 3D novas herdam geradores
+  existentes; folha de setup HTML sem PDF/vista GL; nomes [geral] do Fusion a partir
+  de conhecimento geral).
+- **Capturas**: 72 PNGs pequenos (480 px, ~2,1 MB) em `docs/capturas/` chamados
+  `op_<kind>_passes.png` e `op_<kind>_ligacoes.png`, gerados offscreen para todas as
+  operações implementadas (fresa, torno e fio).
+- **Testes no fim da Parte 1**: `scripts/test.sh` **168 testes OK** (174 s),
+  `scripts/test_ui.sh` OK, `scripts/test_gui.sh` OK (baseline anterior: 138).
+- **Parte 2 bloqueada**: `docs/CORRECAO_SELECOES_FRONTEIRAS.md` não existe no
+  repositório nem em `origin/main`; nenhum passo F1/F2/F3/F7/F4/F5/F8/F6 pôde ser lido.
+- **Parte 3 (E0–E9)**: já concluída e pushes anteriores (`ec50d27`, `81d99d5`,
+  `1b76847`, `084d040`, `db4f8f5`, `1e6c3a4`, `fe5ed4e`, `8f9b5ed`, `89bf776`,
+  `7173c74`), com testes atuais verdes na suíte de 168.
+
 ### P1-8 — Padrões/pastas, duplicar/modelos e itens da seção B
 
 **Feito**

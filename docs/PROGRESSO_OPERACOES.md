@@ -4,6 +4,18 @@ Base: `f562331` (main sincronizado com `origin/main` antes desta execução).
 Baseline de testes: `scripts/test.sh` **138 testes OK**; `scripts/test_ui.sh` OK;
 `scripts/test_gui.sh` OK.
 
+Após a Parte 1: `scripts/test.sh` **168 testes OK**; `scripts/test_ui.sh` OK;
+`scripts/test_gui.sh` OK. Capturas das abas Passes e Ligações por operação em
+`docs/capturas/op_<kind>_passes.png` e `docs/capturas/op_<kind>_ligacoes.png`
+(72 PNGs 480 px, ~2,1 MB no total).
+
+Parte 2: bloqueada — `docs/CORRECAO_SELECOES_FRONTEIRAS.md` não existe no
+repositório nem em `origin/main` (verificado com `find` e `git log --all`), portanto
+os passos F1/F2/F3/F7/F4/F5/F8/F6 não puderam ser lidos/executados.
+
+Parte 3: E0–E9 já estavam concluídos e enviados em commits anteriores (ver tabela);
+a suíte atual continua verde (168 testes).
+
 | etapa | status | commit | teste que prova |
 |---|---|---|---|
 | P1-1 Estado da operação, suprimir/ativar e diálogo de pós (programa/comentário/WCS/unidade/posição segura) | feita (unidade G20/G21 com escala no fresamento; cabeçalho no torno/fio) | b52311b | `tests/test_p1_operations.py` `test_post_dialog_options_change_gcode`, `test_suppress_operation_state_icon_and_program`; `tests/ui_smoke.py` PostDialog |
