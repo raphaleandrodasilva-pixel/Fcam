@@ -389,15 +389,16 @@ def _flat_z_levels(mesh: base.Mesh, allowance: float) -> list[float]:
     return sorted(levels, reverse=True)
 
 
-def _clip_loop_valid(points: list[tuple[float, float]], valid_fn, step: float) -> list[list[tuple[float, float]]]:
-    """Recorta um laço fechado em trechos contínuos válidos (sem atravessar material)."""
+def _clip_loop_valid(points: list[tuple[float, float]], valid_fn, step: float,
+                     closed: bool = True) -> list[list[tuple[float, float]]]:
+    """Recorta um percurso em trechos contínuos válidos (sem atravessar material)."""
     if len(points) < 2:
         return []
     # amostra o perímetro em passos pequenos
     samples: list[tuple[float, float]] = []
     names: list[bool] = []
     pts = list(points)
-    if math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) > 1e-7:
+    if closed and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) > 1e-7:
         pts.append(pts[0])
     for i in range(len(pts) - 1):
         ax, ay = pts[i]
@@ -409,12 +410,16 @@ def _clip_loop_valid(points: list[tuple[float, float]], valid_fn, step: float) -
             q = (ax + (bx - ax) * t, ay + (by - ay) * t)
             samples.append(q)
             names.append(bool(valid_fn(q[0], q[1])))
+    if not closed and pts:
+        samples.append(pts[-1])
+        names.append(bool(valid_fn(pts[-1][0], pts[-1][1])))
     if not samples:
         return []
     # encontra transições válido/inválido e refina por bisseção nas arestas amostradas
     refined: list[tuple[float, float, bool]] = []
     n = len(samples)
-    for i in range(n):
+    pairs = range(n) if closed else range(n - 1)
+    for i in pairs:
         p = samples[i]
         q = samples[(i + 1) % n]
         vp = names[i]
@@ -433,7 +438,9 @@ def _clip_loop_valid(points: list[tuple[float, float]], valid_fn, step: float) -
                     hi = mid
             b = (p[0] + (q[0] - p[0]) * hi, p[1] + (q[1] - p[1]) * hi)
             refined.append((b[0], b[1], vq))
-    # junta runs válidos circulares
+    if not closed and samples:
+        refined.append((samples[-1][0], samples[-1][1], names[-1]))
+    # junta runs válidos
     runs: list[list[tuple[float, float]]] = []
     cur: list[tuple[float, float]] = []
     for x, y, ok in refined:
@@ -445,8 +452,8 @@ def _clip_loop_valid(points: list[tuple[float, float]], valid_fn, step: float) -
             cur = []
     if len(cur) >= 2:
         runs.append(cur)
-    # se o laço começa e termina válidos, une o primeiro e o último trecho
-    if refined and refined[0][2] and refined[-1][2] and len(runs) >= 2:
+    # no laço fechado, une primeiro e último trecho se ambos válidos
+    if closed and refined and refined[0][2] and refined[-1][2] and len(runs) >= 2:
         first = runs[0]
         last = runs[-1]
         if math.hypot(first[0][0] - refined[0][0], first[0][1] - refined[0][1]) < 1e-6 and \
@@ -499,6 +506,15 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     total_loops = 0
     passes_count = 0
     initialized = False
+    area_backend_levels = 0
+    try:
+        from .. import area_adaptive as _area_mod
+        _area_available = _area_mod.available()
+    except Exception:
+        _area_mod = None
+        _area_available = False
+    _area_warned = False
+    _area_cache: dict[Any, list[list[tuple[float, float]]]] = {}
 
     def drop_real(x: float, y: float) -> float:
         return base.effective_to_real(base.drop_cutter(mesh, cutter, x, y), stock_s)
@@ -574,65 +590,131 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
                             break
                         candidates.append(lp)
                         d += stepover
-        for lp, depth in zip(loops_z, depths_z):
-            if depth % 2 == 1:
-                try:
-                    base_lp = tpv.offset_contour(lp, -(tool_radius + stock_s + 0.05))
-                except ToolpathError:
-                    continue
-                d = 0.0
-                for _k in range(500):
-                    try:
-                        cand = tpv.offset_contour(base_lp, -d) if d > 0.0 else base_lp
-                    except ToolpathError:
-                        break
-                    if len(cand) < 3 or abs(tpv._signed_area(cand)) <= 1e-6:
-                        break
-                    candidates.append(cand)
-                    d += stepover
-            elif depth >= 2:
-                try:
-                    base_lp = tpv.offset_contour(lp, tool_radius + stock_s + 0.05)
-                except ToolpathError:
-                    continue
-                # Limita a expansão ao contorno pai (vazio que contém a ilha).
-                cx = sum(p[0] for p in lp) / len(lp)
-                cy = sum(p[1] for p in lp) / len(lp)
-                parent = None
-                parent_area = float("inf")
-                for lp2, d2 in zip(loops_z, depths_z):
-                    if d2 != depth - 1:
+        # P5: para cavidades (vazios) usa o area.Adaptive2d nativo do FreeCAD.
+        area_level_runs: list[list[tuple[float, float]]] = []
+        if _area_available and _area_mod is not None and has_void:
+            try:
+                for vi, (lp, depth) in enumerate(zip(loops_z, depths_z)):
+                    if depth % 2 != 1:
                         continue
+                    # ilhas filhas diretas do vazio (aninhamento imediatamente interno)
+                    cx_v = sum(p[0] for p in lp) / len(lp)
+                    cy_v = sum(p[1] for p in lp) / len(lp)
+                    isl_children: list[list[tuple[float, float]]] = []
+                    for j, (lp2, d2) in enumerate(zip(loops_z, depths_z)):
+                        if j == vi or d2 != depth + 1:
+                            continue
+                        cx2 = sum(p[0] for p in lp2) / len(lp2)
+                        cy2 = sum(p[1] for p in lp2) / len(lp2)
+                        if tpv._point_in_polygon((cx2, cy2), lp):
+                            isl_children.append(lp2)
+                    # A seção XY se repete em vários níveis Z: calcula uma vez
+                    # por geometria/parâmetros e reaproveita os percursos 2D.
+                    def _loop_key(loop: list[tuple[float, float]]) -> tuple:
+                        return tuple((round(float(q[0]), 4), round(float(q[1]), 4)) for q in loop)
+                    key = (
+                        _loop_key(lp), tuple(_loop_key(isl) for isl in isl_children),
+                        round(float(pct), 4), round(float(stock_s), 4),
+                        round(float(params.get("passes", {}).get("tolerance", 0.01) or 0.01), 4),
+                    )
+                    cached_runs = _area_cache.get(key)
+                    if cached_runs is None:
+                        area_res = _area_mod.compute_adaptive_paths(
+                            lp, isl_children,
+                            tool_diameter=2.0 * tool_radius,
+                            stepover_factor=max(0.01, min(0.95, pct / 100.0)),
+                            tolerance=max(0.001, float(params.get("passes", {}).get("tolerance", 0.01) or 0.01)),
+                            # pequena margem de segurança para não raspar parede/ilha
+                            stock_to_leave=stock_s + 0.05,
+                            helix_diameter=helix_d,
+                            keep_tool_down_ratio=3.0,
+                        )
+                        cached_runs = []
+                        for r in area_res.get("results", []):
+                            for pth in r.get("paths", []):
+                                if pth.get("kind") != "cut":
+                                    continue
+                                pts = [(float(q[0]), float(q[1])) for q in pth.get("points", [])]
+                                if len(pts) >= 2:
+                                    cached_runs.append(pts)
+                        _area_cache[key] = cached_runs
+                    area_level_runs.extend(cached_runs)
+                if area_level_runs:
+                    area_backend_levels += 1
+            except Exception as exc:
+                if not _area_warned:
+                    warnings.append(f"area.Adaptive2d falhou no desbaste 3D ({exc}); usando offsets próprios.")
+                    _area_warned = True
+                area_level_runs = []
+        if area_level_runs:
+            candidates.extend(area_level_runs)
+        else:
+            for lp, depth in zip(loops_z, depths_z):
+                if depth % 2 == 1:
                     try:
-                        a2 = abs(tpv._signed_area(lp2))
-                    except Exception:
-                        continue
-                    if a2 < parent_area and tpv._point_in_polygon((cx, cy), lp2):
-                        parent = lp2
-                        parent_area = a2
-                if parent is not None:
-                    pxs = [q[0] for q in parent]
-                    pys = [q[1] for q in parent]
-                    pxmin, pxmax, pymin, pymax = min(pxs), max(pxs), min(pys), max(pys)
-                else:
-                    pxmin, pxmax, pymin, pymax = min_x, max_x, min_y, max_y
-                d = 0.0
-                for _k in range(200):
-                    try:
-                        cand = tpv.offset_contour(base_lp, d) if d > 0.0 else base_lp
+                        base_lp = tpv.offset_contour(lp, -(tool_radius + stock_s + 0.05))
                     except ToolpathError:
-                        break
-                    if len(cand) < 3:
-                        break
-                    xs = [p[0] for p in cand]
-                    ys = [p[1] for p in cand]
-                    if (min(xs) < pxmin - 0.5 or max(xs) > pxmax + 0.5
-                            or min(ys) < pymin - 0.5 or max(ys) > pymax + 0.5):
-                        break
-                    candidates.append(cand)
-                    d += stepover
-        runs_this_level: list[list[tuple[float, float]]] = []
+                        continue
+                    d = 0.0
+                    for _k in range(500):
+                        try:
+                            cand = tpv.offset_contour(base_lp, -d) if d > 0.0 else base_lp
+                        except ToolpathError:
+                            break
+                        if len(cand) < 3 or abs(tpv._signed_area(cand)) <= 1e-6:
+                            break
+                        candidates.append(cand)
+                        d += stepover
+                elif depth >= 2:
+                    try:
+                        base_lp = tpv.offset_contour(lp, tool_radius + stock_s + 0.05)
+                    except ToolpathError:
+                        continue
+                    # Limita a expansão ao contorno pai (vazio que contém a ilha).
+                    cx = sum(p[0] for p in lp) / len(lp)
+                    cy = sum(p[1] for p in lp) / len(lp)
+                    parent = None
+                    parent_area = float("inf")
+                    for lp2, d2 in zip(loops_z, depths_z):
+                        if d2 != depth - 1:
+                            continue
+                        try:
+                            a2 = abs(tpv._signed_area(lp2))
+                        except Exception:
+                            continue
+                        if a2 < parent_area and tpv._point_in_polygon((cx, cy), lp2):
+                            parent = lp2
+                            parent_area = a2
+                    if parent is not None:
+                        pxs = [q[0] for q in parent]
+                        pys = [q[1] for q in parent]
+                        pxmin, pxmax, pymin, pymax = min(pxs), max(pxs), min(pys), max(pys)
+                    else:
+                        pxmin, pxmax, pymin, pymax = min_x, max_x, min_y, max_y
+                    d = 0.0
+                    for _k in range(200):
+                        try:
+                            cand = tpv.offset_contour(base_lp, d) if d > 0.0 else base_lp
+                        except ToolpathError:
+                            break
+                        if len(cand) < 3:
+                            break
+                        xs = [p[0] for p in cand]
+                        ys = [p[1] for p in cand]
+                        if (min(xs) < pxmin - 0.5 or max(xs) > pxmax + 0.5
+                                or min(ys) < pymin - 0.5 or max(ys) > pymax + 0.5):
+                            break
+                        candidates.append(cand)
+                        d += stepover
+        # Percursos do area.Adaptive2d já respeitam parede/ilha/sobremetal no
+        # nível (não precisam ser reamostrados ponto a ponto pelo drop-cutter).
+        runs_this_level: list[list[tuple[float, float]]] = [
+            run for run in area_level_runs if len(run) >= 2
+        ]
+        area_run_ids = {id(lp) for lp in area_level_runs}
         for lp in candidates:
+            if id(lp) in area_run_ids:
+                continue
             runs = _clip_loop_valid(lp, lambda x, y, zz=z: valid_at(zz, x, y),
                                     step=max(0.1, min(0.8, stepover / 3.0)))
             for run in runs:
@@ -700,6 +782,8 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
         "levels": [round(z, 4) for z in levels], "passes": passes_count, "loops": total_loops,
         "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
         "cutter_kind": cutter.kind, "stock_allowance": stock_s,
+        "roughing_backend": "area" if area_backend_levels else "offsets",
+        "area_levels": area_backend_levels,
     }
 
 

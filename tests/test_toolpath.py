@@ -1140,6 +1140,65 @@ class ToolpathTest(unittest.TestCase):
         self.assertFalse(rb["ok"])
 
 
+    def test_p5_adaptive_area_multiple_regions_islands_and_fallback(self):
+        from fcam import area_adaptive as aa
+        # Duas cavidades, uma delas com ilha no fundo.
+        base = Part.makeBox(80.0, 40.0, 10.0)
+        p1 = Part.makeBox(24.0, 24.0, 5.0, App.Vector(8.0, 8.0, 5.0))
+        p2 = Part.makeBox(24.0, 24.0, 5.0, App.Vector(48.0, 8.0, 5.0))
+        isl = Part.makeBox(6.0, 6.0, 5.0, App.Vector(17.0, 17.0, 5.0))
+        shape = base.cut(p1).cut(p2).fuse(isl)
+        self.box.Shape = shape
+        self.doc.recompute()
+        floors = []
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if abs(c.z - 5.0) < 1e-5 and face.normalAt(0, 0).z > 0.99:
+                floors.append(["Bloco", f"Face{i + 1}"])
+        self.assertGreaterEqual(len(floors), 2, floors)
+        tool6 = self._make_tool(6.0, "EM-0600 area", 60)
+        pa = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))
+        pa["passes"].update({"adaptive_load": 40.0, "multiple_depths": False,
+                             "stock_to_leave_radial": 0.0, "tolerance": 0.05})
+        pa["geometry"]["direction"] = "climb"
+        oa = camdoc.add_operation(self.doc, "mill_adaptive", job=self.job, setup=self.setup,
+                                  tool=tool6, parameters=pa)
+        oa.Proxy.set_geometry(oa, {"contour": {"refs": floors}})
+        ra = tpv.generate_operation(oa)
+        self.assertTrue(ra["ok"], ra.get("error"))
+        self.assertEqual(ra["cavities"], 2, ra)
+        self.assertEqual(ra["islands"], 1, ra)
+        cuts = [m for m in ra["moves"] if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        # Cobre as duas regiões (WCS centrado em x=40, y=20).
+        self.assertLess(min(m["x"] for m in cuts), -12.0)
+        self.assertGreater(max(m["x"] for m in cuts), 12.0)
+        if aa.available():
+            self.assertEqual(ra.get("adaptive_backend"), "area", ra)
+            self.assertGreater(ra.get("links", 0), 0)
+            # Nenhum corte invade a ilha (x global 17..23, y 17..23 -> WCS -23..-17, -3..3)
+            # com o raio da ferramenta (3 mm), tolerância de 0,1 mm.
+            ix0, ix1, iy0, iy1 = -23.0, -17.0, -3.0, 3.0
+            for m in cuts:
+                x, y = m["x"], m["y"]
+                dx = max(ix0 - x, 0.0, x - ix1)
+                dy = max(iy0 - y, 0.0, y - iy1)
+                self.assertGreaterEqual(math.hypot(dx, dy), 2.9, (m, math.hypot(dx, dy)))
+        else:
+            self.assertEqual(ra.get("adaptive_backend"), "offset_fallback")
+            self.assertTrue(any("indisponível" in w for w in ra["warnings"]), ra["warnings"])
+        # Fallback forçado (sem area) avisa e ainda gera percursos.
+        orig = aa.available
+        try:
+            aa.available = lambda: False  # type: ignore
+            rb = tpv.generate_operation(oa)
+            self.assertTrue(rb["ok"], rb.get("error"))
+            self.assertEqual(rb.get("adaptive_backend"), "offset_fallback")
+            self.assertTrue(any("indisponível" in w for w in rb["warnings"]), rb["warnings"])
+        finally:
+            aa.available = orig
+
+
 class DrillToolpathTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

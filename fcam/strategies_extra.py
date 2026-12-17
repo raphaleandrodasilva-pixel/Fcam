@@ -525,7 +525,7 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     }
 
 
-def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
     heights = op.resolved_heights(params, ctx, setup)
     clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
@@ -674,3 +674,247 @@ def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[s
         "cut_length": round(cut_length, 3), "boundaries": boundaries,
         "boundary_z": round(float(heights["top"]), 4), "origin": _origin(ctx),
     }
+
+def _area_emit_level(
+    moves: list[dict[str, Any]],
+    result: dict[str, Any],
+    z: float,
+    z_from: float,
+    *,
+    retract: float,
+    ramp_type: str,
+    ramp_angle: float,
+    ramp_length: float,
+    helix_radius: float,
+    feed_z: float,
+) -> tuple[float, float, float, dict[str, int], float]:
+    """Converte um resultado do area.Adaptive2d em movimentos neutros num nível Z."""
+    stats = {"loops": 0, "links": 0}
+    cut_len = 0.0
+    paths = result.get("paths") or []
+    # ponto inicial: primeiro ponto de corte, senão StartPoint/HelixCenterPoint
+    start = None
+    for pth in paths:
+        if pth.get("kind") == "cut" and pth.get("points"):
+            start = pth["points"][0]
+            break
+    if start is None:
+        st = result.get("start") or result.get("helix_center")
+        if not st:
+            raise ToolpathError("area.Adaptive2d não devolveu ponto inicial.")
+        start = (float(st[0]), float(st[1]))
+    sx, sy = float(start[0]), float(start[1])
+    end_x, end_y, end_z = sx, sy, retract
+    # Estado corrente do movimento
+    if moves:
+        cur_x, cur_y, cur_z = float(moves[-1]["x"]), float(moves[-1]["y"]), float(moves[-1]["z"])
+    else:
+        cur_x, cur_y, cur_z = sx, sy, retract
+    # 1) Posicionamento/entrada no nível
+    if not moves:
+        tpv._add_rapid(moves, sx, sy, retract)
+    else:
+        if cur_z < retract - 1e-9:
+            tpv._add_move(moves, "retract", cur_x, cur_y, retract)
+        tpv._add_rapid(moves, sx, sy, retract)
+    cur_x, cur_y, cur_z = sx, sy, retract
+    # 2) Entrada: rampa helicoidal/linear no ponto seguro ou mergulho
+    center = result.get("helix_center") or result.get("start") or (sx, sy)
+    hx, hy = float(center[0]), float(center[1])
+    # se a hélice ficar fora do contorno inicial, usa o ponto de início
+    if math.hypot(hx - sx, hy - sy) > max(helix_radius * 4.0, 10.0):
+        hx, hy = sx, sy
+    drop = max(0.0, cur_z - z)
+    if ramp_type != "none" and drop > 1e-9 and helix_radius > 1e-6:
+        # Hélice de 1,5 volta em torno do centro seguro, descendo do plano de
+        # retração até z (o rápido fica sempre na altura de retração).
+        tpv._add_rapid(moves, hx + helix_radius, hy, cur_z)
+        cur_x, cur_y = hx + helix_radius, hy
+        turns = 1.5
+        steps = max(12, int(24 * turns))
+        prev_x, prev_y, prev_z = cur_x, cur_y, cur_z
+        for i in range(1, steps + 1):
+            frac = i / steps
+            ang = 2.0 * math.pi * turns * frac
+            px = hx + helix_radius * math.cos(ang)
+            py = hy + helix_radius * math.sin(ang)
+            pz = cur_z + (z - cur_z) * frac
+            moves.append(tpv._mv("ramp", px, py, pz))
+            cut_len += math.hypot(px - prev_x, py - prev_y)
+            prev_x, prev_y, prev_z = px, py, pz
+        cur_x, cur_y, cur_z = prev_x, prev_y, prev_z
+    elif cur_z > z + 1e-9:
+        tpv._add_move(moves, "plunge", cur_x, cur_y, z)
+        cur_z = z
+    # 3) Segmentos devolvidos pelo Adaptive2d, na ordem
+    for pth in paths:
+        kind = str(pth.get("kind", "cut"))
+        pts = pth.get("points") or []
+        if kind == "cut":
+            stats["loops"] += 1
+            for idx, (qx, qy) in enumerate(pts):
+                qx, qy = float(qx), float(qy)
+                if idx == 0 and (abs(cur_z - z) > 1e-9 or abs(cur_x - qx) > 1e-5 or abs(cur_y - qy) > 1e-5):
+                    if cur_z > z + 1e-9:
+                        # se estamos na altura de retração, desce em avanço; se em altura maior, mergulha
+                        tpv._add_move(moves, "plunge", cur_x, cur_y, z) if abs(cur_x - qx) < 1e-4 and abs(cur_y - qy) < 1e-4 else None
+                        if not (abs(cur_x - qx) < 1e-4 and abs(cur_y - qy) < 1e-4):
+                            if cur_z >= retract - 1e-6:
+                                tpv._add_rapid(moves, qx, qy, retract)
+                            else:
+                                tpv._add_move(moves, "link", qx, qy, cur_z)
+                            tpv._add_move(moves, "plunge", qx, qy, z)
+                    else:
+                        tpv._add_move(moves, "plunge", qx, qy, z)
+                    cur_x, cur_y, cur_z = qx, qy, z
+                cut_len += math.hypot(qx - cur_x, qy - cur_y)
+                tpv._add_move(moves, "cut", qx, qy, z)
+                cur_x, cur_y, cur_z = qx, qy, z
+        elif kind == "link_clear":
+            stats["links"] += 1
+            if abs(cur_z - z) > 1e-9:
+                if cur_z < retract - 1e-9:
+                    tpv._add_move(moves, "retract", cur_x, cur_y, retract)
+                tpv._add_rapid(moves, cur_x, cur_y, retract)
+                cur_z = retract
+            for qx, qy in pts:
+                qx, qy = float(qx), float(qy)
+                moves.append(tpv._mv("link", qx, qy, z if abs(cur_z - z) < 1e-9 else retract))
+                cur_x, cur_y = qx, qy
+        elif kind == "link_not_clear":
+            stats["links"] += 1
+            if cur_z < retract - 1e-9:
+                tpv._add_move(moves, "retract", cur_x, cur_y, retract)
+            tpv._add_rapid(moves, cur_x, cur_y, retract)
+            cur_z = retract
+            for qx, qy in pts:
+                qx, qy = float(qx), float(qy)
+                tpv._add_rapid(moves, qx, qy, retract)
+                cur_x, cur_y = qx, qy
+    # 4) Retrai ao fim do nível (o próximo nível/região decide nova entrada)
+    if cur_z < retract - 1e-9:
+        tpv._add_move(moves, "retract", cur_x, cur_y, retract)
+        cur_z = retract
+    elif cur_z > z + 1e-9:
+        tpv._add_move(moves, "retract", cur_x, cur_y, retract)
+    end_x, end_y, end_z = cur_x, cur_y, cur_z
+    return end_x, end_y, end_z, stats, cut_len
+
+
+def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
+                            params: dict[str, Any], ctx: dict[str, float],
+                            heights: dict[str, float]) -> dict[str, Any]:
+    from . import area_adaptive as aa
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    regions, geom_warnings = tpv._pocket_geometry(operation, doc, params, ctx, heights)
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    passes_cfg = params.get("passes", {})
+    load_pct = float(passes_cfg.get("adaptive_load", 40.0) or 40.0)
+    spacing = max(0.2, 2.0 * tool_radius * load_pct / 100.0)
+    stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
+    stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    tolerance = max(0.001, float(passes_cfg.get("tolerance", 0.01) or 0.0))
+    linking = params.get("linking", {})
+    ramp_type = str(linking.get("ramp_type", "none") or "none")
+    ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
+    ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
+    helix_d = float(linking.get("helix_diameter", 6.0) or 6.0)
+    warnings = list(geom_warnings)
+    moves: list[dict[str, Any]] = []
+    all_levels: list[float] = []
+    boundaries: list[list[list[float]]] = []
+    total_loops = 0
+    total_links = 0
+    total_islands = 0
+    cut_length = 0.0
+    helix_radius = max(0.3, min(tool_radius * 0.5, helix_d / 2.0, spacing * 0.45))
+    for region_index, region in enumerate(regions):
+        prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
+        boundary = list(region["boundary"])
+        islands = [list(isl) for isl in region.get("islands", [])]
+        total_islands += len(islands)
+        boundaries.append([[round(x, 4), round(y, 4)] for x, y in boundary])
+        for isl in islands:
+            boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl])
+        floor_z = float(region.get("floor_z")) if region.get("floor_z") is not None else float(heights["bottom"])
+        top = float(heights["top"])
+        if top <= floor_z + 1e-9:
+            top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
+        if top <= floor_z + 1e-9:
+            raise ToolpathError(f"{prefix}: a altura do topo precisa ficar acima do fundo da cavidade.")
+        try:
+            res = aa.compute_adaptive_paths(
+                boundary, islands,
+                tool_diameter=2.0 * tool_radius,
+                stepover_factor=max(0.01, min(0.95, load_pct / 100.0)),
+                tolerance=tolerance,
+                stock_to_leave=stock_radial,
+                helix_diameter=helix_d,
+                helix_min_diameter=max(0.5, helix_d * 0.1),
+                keep_tool_down_ratio=3.0,
+            )
+        except aa.AreaExecutionError as exc:
+            raise ToolpathError(f"{prefix}: {exc}") from exc
+        target_bottom = tpv._effective_bottom(top, floor_z, stock_axial, "operação")
+        levels = tpv._depth_levels(top, target_bottom, multiple, max_stepdown)
+        all_levels.extend(levels)
+        results = [r for r in res.get("results", []) if r.get("paths")]
+        if not results:
+            raise ToolpathError(f"{prefix}: area.Adaptive2d não gerou percursos.")
+        for li, z in enumerate(levels):
+            z_from = feed_z if li == 0 else levels[li - 1]
+            for ri, result in enumerate(results):
+                _ex, _ey, _ez, stats, ln = _area_emit_level(
+                    moves, result, float(z), float(z_from),
+                    retract=float(retract), ramp_type=ramp_type, ramp_angle=ramp_angle,
+                    ramp_length=ramp_length, helix_radius=helix_radius, feed_z=feed_z,
+                )
+                total_loops += stats["loops"]
+                total_links += stats["links"]
+                cut_length += ln
+    if not moves:
+        raise ToolpathError("Nenhum percurso Adaptive foi gerado pelo area.Adaptive2d.")
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", [])) + warnings
+    unique_levels = sorted({round(float(z), 4) for z in all_levels}, reverse=True)
+    return {
+        "kind": "mill_adaptive", "moves": moves, "warnings": warnings,
+        "levels": unique_levels, "passes": len(unique_levels), "loops": max(1, total_loops),
+        "links": total_links, "cavities": len(regions), "islands": total_islands,
+        "adaptive_spacing": round(spacing, 4), "cut_length": round(cut_length, 3),
+        "boundaries": boundaries, "boundary_z": round(float(heights["top"]), 4),
+        "origin": _origin(ctx), "adaptive_backend": "area",
+    }
+
+
+def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    """Adaptive 2D: usa area.Adaptive2d do FreeCAD quando disponível."""
+    doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    from . import area_adaptive as aa
+    if aa.available():
+        try:
+            return _generate_adaptive_area(operation, doc, setup, tool, params, ctx, heights)
+        except aa.AreaExecutionError as exc:
+            result = _generate_adaptive_offsets(operation, doc)
+            result["adaptive_backend"] = "offset_fallback"
+            result["warnings"] = [
+                f"area.Adaptive2d falhou ({exc}); usando offsets próprios (fallback)."
+            ] + list(result.get("warnings", []))
+            result["backend"] = "fallback"
+            return result
+    result = _generate_adaptive_offsets(operation, doc)
+    result["adaptive_backend"] = "offset_fallback"
+    result["warnings"] = [
+        "area.Adaptive2d indisponível neste FreeCAD; usando offsets próprios (fallback)."
+    ] + list(result.get("warnings", []))
+    result["backend"] = "fallback"
+    return result
+

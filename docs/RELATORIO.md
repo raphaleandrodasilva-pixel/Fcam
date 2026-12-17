@@ -32,7 +32,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 3 — P2 | FEITO (simulação do torno coberta pelo V2/V3; resto do perfil/trim/undercut/45° revisto) | Escolha início/fim do perfil no modelo com extensões; detecção de não-revolução (furo transversal/faces radiais); rebaixos removidos do percurso; saída 45° revista. |
 | Parte 3 — P3 | FEITO | Modelos reutilizáveis em JSON: sequência real centro + furo + rosca cria operações na árvore, salva/reabre e persiste no .FCStd; rollback em erro. |
 | Parte 3 — P4 | FEITO (com fallback seguro; OCL real do snap segfaulta neste ambiente) | Drop-cutter/waterline chamam OpenCamLib quando disponível; aviso na tela quando falta/instável; comparação rampa 0,354 / 1,5 testada. |
-| Parte 3 — P5 | NÃO FEITO | — |
+| Parte 3 — P5 | FEITO (parcial em desempenho: area C++ usado com cache por seção; geometrias simples ainda gastam ~4 s por região no snap) | `area.Adaptive2d` real no Adaptive 2D e nas cavidades do desbaste 3D; várias regiões e ilhas; fallback com aviso. |
 | Parte 3 — P6 | NÃO FEITO | — |
 | Parte 4 — W1 | NÃO FEITO | — |
 | Parte 4 — W2/W3/W4 | NÃO FEITO | — |
@@ -414,6 +414,59 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
+
+### Parte 3 — P5: Adaptive 2D real com `area.Adaptive2d` (FEITO, com ressalva de desempenho)
+
+**Feito**
+- Novo `fcam/area_adaptive.py`: monta `STL`/`stock` 2D, chama o
+  `area.Adaptive2d()` nativo do FreeCAD (`setSTL`/polígonos, `setCutter` via
+  `toolDiameter`, `stepOverFactor`, `tolerance`, `stockToLeave`,
+  `helixRamp*Diameter`, `keepToolDownDistRatio`, `opType`), executa
+  `Execute(stock2d, path2d, clearedArea, fn)` e traduz `AdaptivePaths`
+  (`Cutting`, `LinkClear`, `LinkNotClear`) de volta para o formato neutro.
+- `generate_adaptive_toolpath` agora é o caminho principal e usa o
+  `area.Adaptive2d` de verdade; se o módulo não existir ou falhar, cai nos
+  offsets próprios e registra aviso (`adaptive_backend = offset_fallback`,
+  mensagem "indisponível"/"falhou"). Cada região (contorno + ilhas) é passada
+  separadamente; múltiplas cavidades são iteradas e somadas.
+- Desbaste 3D (`generate_roughing_toolpath`): para cada nível Z e cada vazio
+  da seção (paredes ímpares), as ilhas filhas são passadas como keepout ao
+  `area.Adaptive2d` (`ClearingInside`, sobremetal `stock_3d` + margem de
+  0,05 mm). O resultado 2D é reaproveitado entre níveis Z com a mesma seção
+  (cache por geometria/parâmetros) e não é reamostrado pelo drop-cutter.
+  O desbaste externo/bruto maior que a peça continua pelos offsets próprios.
+- Testes: `tests/test_toolpath.py::test_p5_adaptive_area_multiple_regions_islands_and_fallback`
+  (duas cavidades, ilha no fundo; `cavities == 2`, `islands == 1`, cortes nas
+  duas regiões, nenhum corte a menos de 2,9 mm da ilha com fresa Ø6,
+  `adaptive_backend == area` quando disponível; fallback forçado avisa e
+  ainda gera). O teste D4 existente (`test_d4_level_roughing_cavity_with_island`)
+  passa usando `area` (log do teste mostra `roughing_backend=area`); `test_loteE...`
+  passa com `adaptive_backend=area`.
+
+**Parcial / ressalva**
+- **Desempenho**: o `area.Adaptive2d` nativo é usado de fato e o cache evita
+  repetir a mesma seção em vários Z, mas neste snap (FreeCAD 26.3, container)
+  uma cavidade simples de 30x22 mm com Ø6 e passo 40% levou ~4,3 s por seção
+  no C++ (log "Min step size: 10 um"), então o teste D4 (que regenera 4 vezes,
+  inclusive com passo 20%) passou de ~5 s para ~90 s. Em geometrias complexas
+  o algoritmo nativo tende a compensar; para retângulos simples o offset
+  Python próprio ainda é mais rápido. Não foi possível medir ganho de
+  velocidade geral neste ambiente.
+- No desbaste 3D, a ligação entre percursos do area é feita por retração e
+  mergulho (`retract`/`plunge`) em vez de preservar `LinkClear`/`LinkNotClear`
+  do C++; a entrada helicoidal existente é mantida no primeiro trecho.
+- O desbaste externo (bruto maior que a peça / sem vazios) não usa
+  `area.Adaptive2d` (`ClearingOutside`), apenas as cavidades.
+
+**Decisões**
+- Em vez de reimplementar o Adaptive, o Fcam delega ao C++ do FreeCAD e só
+  converte curvas; um fallback próprio garante operação em FreeCAD sem `area`.
+- A margem de 0,05 mm no desbaste 3D evita que a fronteira arredondada do
+  Clipper encoste na parede/ilha (o teste de não-invasão usa drop-cutter real).
+
+**Como testar**
+- `scripts/test.sh` (105 testes, ~133 s), `scripts/test_ui.sh`,
+  `scripts/test_gui.sh`.
 
 ## Limitações conhecidas (herdadas de `fb845a8`)
 
