@@ -1,0 +1,202 @@
+"""Contexto de fresamento 3D: malha no WCS, fronteira do Lote 0 e alturas."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from .. import operation_params as op
+from .. import toolpath as tpv
+from ..toolpath import ToolpathError, stock_context_for_setup
+from . import base
+
+
+def prepare(operation: Any, doc: Any | None = None):
+    doc = doc or operation.Document
+    setup = getattr(operation, "Setup", None)
+    if setup is None:
+        raise ToolpathError("A operação 3D não tem Setup.")
+    model = getattr(setup, "Model", None)
+    if model is None:
+        raise ToolpathError("Selecione um modelo no Setup para gerar a trajetória 3D.")
+    tool_obj = getattr(operation, "Tool", None)
+    if tool_obj is None:
+        raise ToolpathError("A operação 3D não tem ferramenta selecionada.")
+    try:
+        tool = tool_obj.Proxy.get_tool_data(tool_obj)
+    except Exception as exc:
+        raise ToolpathError(f"Não foi possível ler a ferramenta: {exc}") from exc
+    params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    ctx = stock_context_for_setup(setup)
+    errors = op.validate_parameters(params, tool, ctx, setup=setup)
+    if errors:
+        raise ToolpathError("; ".join(errors[:3]))
+    heights = op.resolved_heights(params, ctx, setup)
+    passes_cfg = params.get("passes", {})
+    mesh_tol = max(0.02, min(2.0, float(passes_cfg.get("tolerance", 0.1) or 0.1) * 5.0))
+    origin = [float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0)), float(ctx.get("origin_z", 0.0))]
+    mesh = base.tessellate_shape(model.Shape, origin=origin, tolerance=mesh_tol)
+    return doc, setup, tool, params, ctx, heights, mesh, origin
+
+
+def _rotate(points: list[tuple[float, float]], ang: float) -> list[tuple[float, float]]:
+    c, s = math.cos(ang), math.sin(ang)
+    return [(x * c - y * s, x * s + y * c) for x, y in points]
+
+
+def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: dict[str, Any],
+                     tool_radius: float, doc: Any | None = None) -> list[dict[str, Any]]:
+    """Regiões XY (WCS) segundo a Fronteira do Lote 0: bruto ou seleção, posição e offset."""
+    geom = params.get("geometry", {})
+    mode = str(geom.get("boundary_mode", "stock") or "stock")
+    pos = str(geom.get("tool_position", "inside") or "inside")
+    offset = float(geom.get("boundary_offset", 0.0) or 0.0)
+    delta = {"inside": -tool_radius, "center": 0.0, "outside": tool_radius}.get(pos, -tool_radius) + offset
+    loops: list[list[tuple[float, float]]] = []
+    if mode == "selection":
+        op_geom = operation.Proxy.get_geometry(operation)
+        contour = op_geom.get("contour") if isinstance(op_geom, dict) else None
+        refs = contour.get("refs") if isinstance(contour, dict) else None
+        if not refs:
+            raise ToolpathError("Fronteira = Seleção sem geometria selecionada na aba Geometria.")
+        chains = tpv.resolve_chains(doc or operation.Document, refs, origin_z=float(ctx.get("origin_z", 0.0)), expand=True)
+        ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
+        for ch in chains:
+            if not ch.get("closed"):
+                continue
+            pts = [(x - ox, y - oy) for x, y in ch.get("points", [])]
+            if len(pts) >= 3 and abs(tpv._signed_area(pts)) > 1e-6:
+                loops.append(pts)
+            for isl in ch.get("islands", []) or []:
+                ip = [(x - ox, y - oy) for x, y in isl]
+                if len(ip) >= 3 and abs(tpv._signed_area(ip)) > 1e-6:
+                    loops.append(ip)
+    else:
+        is_cyl = (str(getattr(setup, "StockType", "Box") or "Box") == "Cylinder"
+                  or str(getattr(setup, "StockMode", "FixedBox") or "FixedBox") == "Cylinder")
+        ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
+        if is_cyl:
+            dia = float(getattr(setup, "StockDiameter", 0.0) or 0.0)
+            if dia <= 0.0:
+                dia = 2.0 * max(float(getattr(setup, "StockLength", 0.0) or 0.0),
+                                float(getattr(setup, "StockWidth", 0.0) or 0.0))
+            if dia <= 0.0:
+                raise ToolpathError("Bruto cilíndrico sem diâmetro válido.")
+            loops.append(tpv._circle_polygon(float(ctx.get("center_x", 0.0)), float(ctx.get("center_y", 0.0)), dia / 2.0))
+        else:
+            xmin, xmax, ymin, ymax = tpv._stock_xy_bounds_wcs(setup, ctx)
+            loops.append([(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)])
+    if not loops:
+        raise ToolpathError("Fronteira 3D sem contorno fechado válido.")
+    loops.sort(key=lambda p: -abs(tpv._signed_area(p)))
+    regions: list[dict[str, Any]] = []
+    for area, pts in [(abs(tpv._signed_area(p)), p) for p in loops]:
+        containing = None
+        for reg in regions:
+            if tpv._loops_have_nesting(pts, reg["outer"]):
+                if containing is None or abs(tpv._signed_area(reg["outer"])) < abs(tpv._signed_area(containing["outer"])):
+                    containing = reg
+        if containing is None:
+            regions.append({"outer": pts, "islands": []})
+        else:
+            containing["islands"].append(pts)
+    for reg in regions:
+        try:
+            reg["outer_eff"] = tpv.offset_contour(reg["outer"], delta)
+        except ToolpathError:
+            reg["outer_eff"] = reg["outer"]
+        reg["islands_eff"] = []
+        for isl in reg["islands"]:
+            try:
+                reg["islands_eff"].append(tpv.offset_contour(isl, max(0.0, tool_radius - offset)))
+            except ToolpathError:
+                reg["islands_eff"].append(isl)
+    return regions
+
+
+def regions_bounds(regions: list[dict[str, Any]]) -> tuple[float, float, float, float]:
+    xs = [p[0] for r in regions for p in r["outer_eff"]]
+    ys = [p[1] for r in regions for p in r["outer_eff"]]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def point_in_regions(x: float, y: float, regions: list[dict[str, Any]]) -> bool:
+    for reg in regions:
+        if tpv._point_in_polygon((x, y), reg["outer_eff"]):
+            if not any(tpv._point_in_polygon((x, y), isl) for isl in reg["islands_eff"]):
+                return True
+    return False
+
+
+def clip_line_regions(ax: float, ay: float, bx: float, by: float, regions: list[dict[str, Any]],
+                      step: float = 0.5) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Intervalos de um segmento (em XY) que ficam dentro das regiões (amostragem + refinamento)."""
+    L = math.hypot(bx - ax, by - ay)
+    if L <= 1e-9:
+        return []
+    n = max(2, int(math.ceil(L / max(0.05, step))))
+    segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    cur = None
+    prev_pt = None
+    prev_in = False
+    for i in range(n + 1):
+        t = i / n
+        p = (ax + (bx - ax) * t, ay + (by - ay) * t)
+        inside = point_in_regions(p[0], p[1], regions)
+        if inside and not prev_in:
+            # refina entrada por bisseção
+            lo, hi = 0.0, t
+            if prev_pt is not None:
+                for _ in range(8):
+                    mid = (lo + hi) / 2
+                    q = (ax + (bx - ax) * mid, ay + (by - ay) * mid)
+                    if point_in_regions(q[0], q[1], regions):
+                        hi = mid
+                    else:
+                        lo = mid
+                p = (ax + (bx - ax) * hi, ay + (by - ay) * hi)
+            cur = p
+        elif not inside and prev_in:
+            lo, hi = t - 1.0 / n, t
+            for _ in range(8):
+                mid = (lo + hi) / 2
+                q = (ax + (bx - ax) * mid, ay + (by - ay) * mid)
+                if point_in_regions(q[0], q[1], regions):
+                    lo = mid
+                else:
+                    hi = mid
+            end_p = (ax + (bx - ax) * lo, ay + (by - ay) * lo)
+            if cur is not None:
+                segs.append((cur, end_p))
+            cur = None
+        prev_pt = p
+        prev_in = inside
+    if prev_in and cur is not None:
+        segs.append((cur, (bx, by)))
+    return segs
+
+
+def surface_hit(mesh: base.Mesh, x: float, y: float, radius: float) -> bool:
+    for tri in mesh.triangles:
+        if (max(tri[0][0], tri[1][0], tri[2][0]) < x - radius
+                or min(tri[0][0], tri[1][0], tri[2][0]) > x + radius
+                or max(tri[0][1], tri[1][1], tri[2][1]) < y - radius
+                or min(tri[0][1], tri[1][1], tri[2][1]) > y + radius):
+            continue
+        # teste rápido: vértice ou ponto da projeção dentro do triângulo
+        a, b, c = tri
+        if base._point_in_tri_xy(x, y, a, b, c, eps=0.0):
+            return True
+        for p in (a, b, c):
+            if math.hypot(p[0] - x, p[1] - y) <= radius:
+                return True
+        for p0, p1 in ((a, b), (b, c), (c, a)):
+            dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+            L2 = dx * dx + dy * dy
+            if L2 <= 1e-18:
+                continue
+            t = max(0.0, min(1.0, ((x - p0[0]) * dx + (y - p0[1]) * dy) / L2))
+            qx, qy = p0[0] + t * dx, p0[1] + t * dy
+            if math.hypot(qx - x, qy - y) <= radius:
+                return True
+    return False

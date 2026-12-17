@@ -232,6 +232,10 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "engrave_passes": 1,
         "engrave_width": 0.0,
         "adaptive_load": 40.0,
+        "stock_3d": 0.0,
+        "waterline_min_slope": 0.0,
+        "waterline_max_slope": 90.0,
+        "rough_stepover": 50.0,
     },
     "linking": {
         "lead_in_type": "arc",
@@ -312,6 +316,10 @@ _FLOAT_FIELDS = {
     ("passes", "engrave_depth"),
     ("passes", "engrave_width"),
     ("passes", "adaptive_load"),
+    ("passes", "stock_3d"),
+    ("passes", "waterline_min_slope"),
+    ("passes", "waterline_max_slope"),
+    ("passes", "rough_stepover"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -717,6 +725,14 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A largura de gravação não pode ser negativa.")
     if not (1.0 <= float(passes.get("adaptive_load", 40.0)) <= 90.0):
         errors.append("A carga radial do Adaptive precisa estar entre 1% e 90%.")
+    if float(passes.get("stock_3d", 0.0)) < 0.0:
+        errors.append("O sobremetal 3D não pode ser negativo.")
+    wmin = float(passes.get("waterline_min_slope", 0.0))
+    wmax = float(passes.get("waterline_max_slope", 90.0))
+    if wmin < 0.0 or wmax > 90.0 or wmin > wmax:
+        errors.append("A faixa de inclinação do waterline precisa estar entre 0° e 90° (mín <= máx).")
+    if not (1.0 <= float(passes.get("rough_stepover", 50.0)) <= 90.0):
+        errors.append("O passo do desbaste 3D precisa estar entre 1% e 90% do diâmetro.")
     if float(passes.get("tab_width", 4.0)) < 0.0:
         errors.append("A largura das abas não pode ser negativa.")
     if float(passes.get("tab_height", 2.0)) < 0.0:

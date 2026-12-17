@@ -17,6 +17,7 @@ from fcam import models  # noqa: E402
 from fcam import operation_params as opp  # noqa: E402
 from fcam import toolpath as tpv  # noqa: E402
 from fcam.mill3d import base as m3base  # noqa: E402
+from fcam.mill3d import toolpath as m3tp  # noqa: E402
 
 
 def ramp_mesh(x0=-5.0, x1=5.0, y0=-5.0, y1=5.0, slope=0.5):
@@ -26,6 +27,16 @@ def ramp_mesh(x0=-5.0, x1=5.0, y0=-5.0, y1=5.0, slope=0.5):
     c = (x1, y1, slope * x1)
     d = (x0, y1, slope * x0)
     return m3base.Mesh([(a, b, c), (a, c, d)])
+
+
+
+def pyramid_shape(base=40.0, top=20.0, height=30.0):
+    def wire(size, z):
+        h = size / 2.0
+        pts = [App.Vector(-h, -h, z), App.Vector(h, -h, z), App.Vector(h, h, z),
+               App.Vector(-h, h, z), App.Vector(-h, -h, z)]
+        return Part.makePolygon(pts)
+    return Part.makeLoft([wire(base, -height), wire(top, 0.0)], True)
 
 
 class Mill3DBaseTest(unittest.TestCase):
@@ -97,6 +108,137 @@ class Mill3DBaseTest(unittest.TestCase):
         self.assertAlmostEqual(m3base.drop_cutter(mesh2, cut_flat, 20.0, 15.0), 10.0, places=2)
         self.assertIn("HAS_OCL", dir(__import__("fcam.mill3d", fromlist=["x"])))
 
+
+    def _make_pyramid_setup(self):
+        self.box.Shape = pyramid_shape()
+        self.setup.StockMode = "FixedBox"
+        self.setup.StockLength = 50.0
+        self.setup.StockWidth = 50.0
+        self.setup.StockHeight = 40.0
+        self.doc.recompute()
+        params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool), tpv.stock_context_for_setup(self.setup))
+        return params
+
+    def test_d2_parallel_no_invasion_and_parameters(self):
+        params = self._make_pyramid_setup()
+        params["passes"].update({"stepover": 4.0, "pass_angle": 0.0, "pass_mode": "zigzag",
+                                 "tolerance": 0.05, "stock_3d": 0.0, "multiple_depths": False})
+        params["geometry"].update({"boundary_mode": "stock", "tool_position": "inside"})
+        op = camdoc.add_operation(self.doc, "mill_3d_parallel", job=self.job, setup=self.setup,
+                                  tool=self.tool, parameters=params)
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        moves = res["moves"]
+        cuts = [m for m in moves if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        mesh = m3base.tessellate_shape(self.box.Shape, origin=tpv.stock_context_for_setup(self.setup)["origin"] if False else [
+            tpv.stock_context_for_setup(self.setup).get(k, 0.0) for k in ("origin_x", "origin_y", "origin_z")], tolerance=0.25)
+        cutter = m3base.cutter_from_tool(self.tool.Proxy.get_tool_data(self.tool), 0.0)
+        # Sem invasão: ponta em z >= contato do drop-cutter (com folga numérica).
+        for m in cuts[:120]:
+            z_touch = m3base.drop_cutter(mesh, cutter, m["x"], m["y"])
+            self.assertGreaterEqual(m["z"], z_touch - 2e-3, (m, z_touch))
+        # Parâmetros afetam trajetória: passo, ângulo, modo e tolerância.
+        p2 = opp.merge_parameters(params)
+        p2["passes"]["stepover"] = 5.5
+        op.Proxy.set_parameters(op, p2)
+        r2 = tpv.generate_operation(op)
+        self.assertTrue(r2["ok"], r2.get("error"))
+        self.assertLessEqual(r2["passes"], res["passes"])
+        self.assertNotAlmostEqual(r2["cut_length"], res["cut_length"], places=3)
+        p2 = opp.merge_parameters(params)
+        p2["passes"]["pass_angle"] = 45.0
+        op.Proxy.set_parameters(op, p2)
+        r3 = tpv.generate_operation(op)
+        self.assertTrue(r3["ok"], r3.get("error"))
+        self.assertNotEqual(r3["moves"][:10], res["moves"][:10])
+        p2 = opp.merge_parameters(params)
+        p2["passes"]["pass_mode"] = "one_way"
+        op.Proxy.set_parameters(op, p2)
+        r4 = tpv.generate_operation(op)
+        self.assertTrue(r4["ok"], r4.get("error"))
+        self.assertEqual(r4["passes"], res["passes"])
+        # Setas de direção mudam ordem dos pontos.
+        p2 = opp.merge_parameters(params)
+        p2["geometry"]["direction"] = "conventional"
+        op.Proxy.set_parameters(op, p2)
+        r5 = tpv.generate_operation(op)
+        self.assertTrue(r5["ok"], r5.get("error"))
+        self.assertNotEqual(r5["moves"][:10], res["moves"][:10])
+        # Tolerância maior reduz pontos amostrados.
+        p2 = opp.merge_parameters(params)
+        p2["passes"]["tolerance"] = 0.5
+        op.Proxy.set_parameters(op, p2)
+        r6 = tpv.generate_operation(op)
+        self.assertTrue(r6["ok"], r6.get("error"))
+        self.assertLess(len(r6["moves"]), len(moves))
+        # Permanecer abaixo (keep tool down) cria ligações sem retração quando seguro.
+        p2 = opp.merge_parameters(params)
+        p2["linking"].update({"keep_down": True, "keep_down_distance": 100.0, "keep_down_lift": 2.0})
+        op.Proxy.set_parameters(op, p2)
+        r7 = tpv.generate_operation(op)
+        self.assertTrue(r7["ok"], r7.get("error"))
+        self.assertTrue(any(m["type"] == "link" for m in r7["moves"]), r7["moves"][:15])
+        # Sem biblioteca OCL continua funcionando (fallback próprio).
+        self.assertIn("HAS_OCL", dir(__import__("fcam.mill3d", fromlist=["x"])))
+
+    def test_d3_waterline_pyramid_closed_loops_no_invasion_and_slopes(self):
+        params = self._make_pyramid_setup()
+        params["passes"].update({"max_stepdown": 10.0, "multiple_depths": True,
+                                 "waterline_min_slope": 30.0, "waterline_max_slope": 90.0,
+                                 "stock_3d": 0.0})
+        params["geometry"]["direction"] = "climb"
+        op = camdoc.add_operation(self.doc, "mill_3d_waterline", job=self.job, setup=self.setup,
+                                  tool=self.tool, parameters=params)
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertGreaterEqual(res["loops"], 2)
+        moves = res["moves"]
+        cuts = [m for m in moves if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        # Cada sequência de corte por nível fecha no ponto inicial (laços fechados).
+        sequences = []
+        cur = []
+        for m in moves:
+            if m["type"] == "cut":
+                cur.append((m["x"], m["y"], m["z"]))
+            elif cur:
+                sequences.append(cur)
+                cur = []
+        if cur:
+            sequences.append(cur)
+        self.assertTrue(sequences)
+        for seq in sequences:
+            self.assertGreaterEqual(len(seq), 4)
+            self.assertAlmostEqual(seq[0][0], seq[-1][0], places=3)
+            self.assertAlmostEqual(seq[0][1], seq[-1][1], places=3)
+        # Tronco de pirâmide: sem invasão do sólido; ferramenta deslocada para fora.
+        ctx = tpv.stock_context_for_setup(self.setup)
+        ox, oy, oz = ctx["origin_x"], ctx["origin_y"], ctx["origin_z"]
+        center = (ctx.get("center_x", 0.0), ctx.get("center_y", 0.0))
+        for seq in sequences:
+            z_wcs = seq[0][2]
+            z_global = z_wcs + oz
+            # seção quadrada do tronco no Z global: metade de 20 (base) a 10 (topo)
+            half = 20.0 - (z_global + 30.0) / 30.0 * 10.0
+            for x, y, _z in seq:
+                gx, gy = x + ox - center[0] + center[0], y + oy
+                # no centro do modelo (0,0): checa que o centro da ferramenta fica fora da seção
+                inside = abs(gx) < half - 1e-3 and abs(gy) < half - 1e-3
+                self.assertFalse(inside, (x, y, z_global, half))
+        # Faixa de inclinação limita paredes: acima da inclinação da parede não há laços (erro claro).
+        p2 = opp.merge_parameters(params)
+        p2["passes"]["waterline_min_slope"] = 85.0
+        op.Proxy.set_parameters(op, p2)
+        r_hi = tpv.generate_operation(op)
+        self.assertFalse(r_hi["ok"])
+        # Direção discordante muda a ordem dos laços.
+        p2 = opp.merge_parameters(params)
+        p2["geometry"]["direction"] = "conventional"
+        op.Proxy.set_parameters(op, p2)
+        r_conv = tpv.generate_operation(op)
+        self.assertTrue(r_conv["ok"], r_conv.get("error"))
+        self.assertNotEqual(r_conv["moves"][:8], res["moves"][:8])
 
 if __name__ == "__main__":
     unittest.main()

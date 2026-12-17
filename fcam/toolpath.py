@@ -3080,6 +3080,12 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         elif kind == "mill_adaptive":
             from .strategies_extra import generate_adaptive_toolpath
             result = generate_adaptive_toolpath(operation, doc)
+        elif kind == "mill_3d_parallel":
+            from .mill3d.toolpath import generate_parallel_toolpath
+            result = generate_parallel_toolpath(operation, doc)
+        elif kind == "mill_3d_waterline":
+            from .mill3d.toolpath import generate_waterline_toolpath
+            result = generate_waterline_toolpath(operation, doc)
         elif kind.startswith("lathe_"):
             from .lathe.toolpath import generate_lathe
             result = generate_lathe(operation, doc)
