@@ -1,0 +1,1948 @@
+"""Painel de operação de fresamento no padrão do Fusion.
+
+Abas na ordem do Fusion: Ferramenta, Geometria, Alturas, Passes e Ligações.
+Lead-in, lead-out e rampa ficam em Ligações, dentro da operação, com prévia
+e resumo atualizados a cada alteração.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+try:
+    from PySide6 import QtCore, QtGui, QtWidgets
+except ImportError:  # pragma: no cover
+    from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
+
+from . import document as camdoc
+from . import operation_params as op
+from . import operations
+from . import viewport as viewport_preview
+from .face_picker import pick_face_nonmodal, pick_point_nonmodal
+from .icons import icon_path
+from .library import shared_catalog
+from .models import COOLANTS, MATERIALS, tool_type_label
+from .preview import ToolPreview
+from .tool_manager import ToolManagerDialog, app_style, apply_dark_palette, style_all_combos
+from .toolpath import detect_holes, generate_operation, operation_toolpath, stock_context_for_setup
+
+MILLING_KINDS = [key for key, spec in operations.OP_TYPES.items() if spec.get("family") == "milling"]
+
+POINT_MODES: dict[str, str] = {
+    "auto": "Automático (pela estratégia)",
+    "absolute": "Coordenada absoluta (X, Y, Z)",
+    "point": "Ponto clicado no modelo",
+}
+
+
+class HeightsDiagram(QtWidgets.QWidget):
+    """Diagrama vertical das alturas resolvidas (clearance → fundo)."""
+
+    _ORDER = ("clearance", "retract", "feed", "top", "bottom")
+    _COLORS = {
+        "clearance": "#B77900",
+        "retract": "#2F7FBF",
+        "feed": "#0B84FF",
+        "top": "#1B9E63",
+        "bottom": "#D9690C",
+    }
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None):
+        super().__init__(parent)
+        self._levels: dict[str, float] = {}
+        self._ctx: dict[str, float] = {}
+        self.setMinimumHeight(190)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+
+    def set_levels(self, levels: dict[str, float], ctx: dict[str, float]) -> None:
+        self._levels = dict(levels or {})
+        self._ctx = dict(ctx or {})
+        self.update()
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        rect = QtCore.QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        bg = QtGui.QLinearGradient(rect.topLeft(), rect.bottomRight())
+        bg.setColorAt(0.0, QtGui.QColor("#FFFFFF"))
+        bg.setColorAt(1.0, QtGui.QColor("#F1F5F9"))
+        p.setPen(QtGui.QPen(QtGui.QColor("#D3DCE6"), 1.0))
+        p.setBrush(QtGui.QBrush(bg))
+        p.drawRoundedRect(rect, 8.0, 8.0)
+
+        if not self._levels:
+            p.setPen(QtGui.QColor("#64748B"))
+            p.drawText(rect, QtCore.Qt.AlignCenter, "Sem alturas definidas")
+            p.end()
+            return
+
+        left, right = rect.left() + 78.0, rect.right() - 60.0
+        top, bottom = rect.top() + 12.0, rect.bottom() - 24.0
+        stock_top = float(self._ctx.get("stock_top", 0.0))
+        stock_bottom = float(self._ctx.get("stock_bottom", -10.0))
+        model_top = float(self._ctx.get("model_top", stock_top))
+        model_bottom = float(self._ctx.get("model_bottom", stock_bottom))
+        values = list(self._levels.values()) + [stock_top, stock_bottom, model_top, model_bottom]
+        z_max = max(values) + 1.0
+        z_min = min(values) - 1.0
+        span = max(z_max - z_min, 1e-6)
+
+        def y(z: float) -> float:
+            return bottom - (z - z_min) / span * (bottom - top)
+
+        # Faixa do estoque (azul) e do modelo (verde)
+        stock_rect = QtCore.QRectF(left, y(stock_top), right - left, max(1.0, y(stock_bottom) - y(stock_top)))
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor(11, 132, 255, 20))
+        p.drawRoundedRect(stock_rect, 4, 4)
+        model_rect = QtCore.QRectF(left + 8, y(model_top), right - left - 16, max(1.0, y(model_bottom) - y(model_top)))
+        p.setBrush(QtGui.QColor(27, 158, 99, 22))
+        p.drawRoundedRect(model_rect, 4, 4)
+
+        # Posições dos rótulos: garante espaçamento mínimo de 15 px para
+        # alturas próximas (ex.: entrada 1 mm e topo 0 mm) não se sobreporem.
+        keys = [k for k in self._ORDER if k in self._levels]
+        ordered = sorted(keys, key=lambda k: self._levels[k], reverse=True)
+        label_y: dict[str, float] = {}
+        previous = -1e9
+        for key in ordered:
+            ly = max(y(self._levels[key]), previous + 15.0)
+            label_y[key] = min(ly, bottom + 2.0)
+            previous = label_y[key]
+
+        short_names = {"clearance": "Clearance", "retract": "Retração", "feed": "Entrada", "top": "Topo", "bottom": "Fundo"}
+        for key in keys:
+            z = self._levels[key]
+            color = QtGui.QColor(self._COLORS[key])
+            pen = QtGui.QPen(color, 2.0)
+            if key in ("clearance", "retract", "feed"):
+                pen.setStyle(QtCore.Qt.DashLine)
+            p.setPen(pen)
+            p.drawLine(QtCore.QPointF(left, y(z)), QtCore.QPointF(right, y(z)))
+            ly = label_y[key]
+            if abs(ly - y(z)) > 1.0:
+                leader = QtGui.QPen(QtGui.QColor(color.red(), color.green(), color.blue(), 120), 1.0)
+                p.setPen(leader)
+                p.drawLine(QtCore.QPointF(left - 5, ly), QtCore.QPointF(left, y(z)))
+            p.setPen(color)
+            font = p.font()
+            font.setPointSizeF(7.4)
+            font.setBold(key in ("top", "bottom"))
+            p.setFont(font)
+            p.drawText(QtCore.QRectF(rect.left() + 6, ly - 8, left - rect.left() - 16, 16),
+                       QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, short_names[key])
+            p.setPen(QtGui.QColor("#1F2D3D"))
+            font.setBold(False)
+            font.setPointSizeF(7.2)
+            p.setFont(font)
+            p.drawText(QtCore.QRectF(right + 6, ly - 8, 54, 16), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, f"{z:.2f} mm")
+
+        # Legenda das faixas
+        font = p.font()
+        font.setPointSizeF(6.6)
+        font.setBold(False)
+        p.setFont(font)
+        p.setPen(QtGui.QColor("#77889B"))
+        p.drawText(QtCore.QRectF(rect.left() + 10, rect.bottom() - 20, rect.width() - 20, 16),
+                   QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, "Faixa azul: estoque   ·   faixa verde: modelo")
+        p.end()
+
+
+class ContourSelectionBar(QtWidgets.QDialog):
+    """Barra não modal para escolher as arestas do contorno no viewport."""
+
+    def __init__(self, doc: Any, existing_refs: list[Any], parent: QtWidgets.QWidget | None = None,
+                 freecad_gui: Any | None = None):
+        super().__init__(None, QtCore.Qt.Tool | QtCore.Qt.WindowTitleHint | QtCore.Qt.WindowCloseButtonHint | QtCore.Qt.WindowStaysOnTopHint)
+        self._doc = doc
+        self._gui = freecad_gui
+        self.setWindowTitle("Fcam — Selecionar contorno")
+        self.setStyleSheet(app_style())
+        apply_dark_palette(self)
+        self.resize(620, 150)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setSpacing(8)
+        title = QtWidgets.QLabel("Selecione o contorno no modelo")
+        title.setObjectName("Title")
+        title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        layout.addWidget(title)
+        hint = QtWidgets.QLabel(
+            "Clique em uma face (usa o contorno externo dela), em um sketch fechado, ou selecione arestas (Edge) "
+            "de um laço fechado. Use Ctrl para várias arestas; gire e dê zoom à vontade no FreeCAD. "
+            "Depois clique em “Concluir seleção”."
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        row = QtWidgets.QHBoxLayout()
+        self.count_label = QtWidgets.QLabel("Elementos selecionados: 0")
+        self.count_label.setStyleSheet("font-weight: 600;")
+        row.addWidget(self.count_label)
+        row.addStretch(1)
+        self.done_btn = QtWidgets.QPushButton("Concluir seleção")
+        self.done_btn.setObjectName("Primary")
+        self.done_btn.setIcon(QtGui.QIcon(icon_path("status_ok")))
+        self.done_btn.clicked.connect(self.accept)
+        row.addWidget(self.done_btn)
+        cancel_btn = QtWidgets.QPushButton("Cancelar")
+        cancel_btn.clicked.connect(self.reject)
+        row.addWidget(cancel_btn)
+        layout.addLayout(row)
+        self._preload(existing_refs or [])
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(150)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start()
+        self._poll()
+
+    def _preload(self, refs: list[Any]) -> None:
+        if self._gui is None:
+            return
+        try:
+            self._gui.Selection.clearSelection()
+        except Exception:
+            pass
+        for ref in refs:
+            try:
+                obj = self._doc.getObject(str(ref[0]))
+                if obj is not None:
+                    self._gui.Selection.addSelection(obj, str(ref[1]))
+            except Exception:
+                pass
+
+    def selected_refs(self) -> list[list[str]]:
+        refs: list[list[str]] = []
+        if self._gui is None:
+            return refs
+        try:
+            selection = self._gui.Selection.getSelectionEx()
+        except Exception:
+            return refs
+        for sel in selection:
+            obj = sel.Object
+            if camdoc._is_tool(obj) or camdoc._is_setup(obj) or camdoc._is_operation(obj) or camdoc._is_job(obj):
+                continue
+            if getattr(obj, "Shape", None) is None:
+                continue
+            type_id = str(getattr(obj, "TypeId", ""))
+            subs = [str(s) for s in (getattr(sel, "SubElementNames", []) or [])]
+            if type_id.startswith("Sketcher::"):
+                # Um sketch selecionado (na árvore ou no viewport) entra como contorno inteiro.
+                ref = [obj.Name, "Sketch"]
+                if ref not in refs:
+                    refs.append(ref)
+                continue
+            for sub in subs:
+                if sub.startswith("Edge") or sub.startswith("Face"):
+                    ref = [obj.Name, sub]
+                    if ref not in refs:
+                        refs.append(ref)
+        return refs
+
+    def _poll(self) -> None:
+        refs = self.selected_refs()
+        self.count_label.setText(f"Elementos selecionados: {len(refs)}")
+        self.done_btn.setEnabled(bool(refs))
+
+    def accept(self) -> None:
+        self._timer.stop()
+        super().accept()
+
+    def reject(self) -> None:
+        self._timer.stop()
+        super().reject()
+
+    def closeEvent(self, event: Any) -> None:  # noqa: N802
+        self._timer.stop()
+        super().closeEvent(event)
+
+
+class OperationDialog(QtWidgets.QDialog):
+    """Cria ou edita uma operação de fresamento com prévia e validação ao vivo."""
+
+    def __init__(self, doc: Any, job: Any, operation: Any | None = None, *,
+                 parent: QtWidgets.QWidget | None = None, freecad_gui: Any | None = None):
+        super().__init__(parent)
+        self._doc = doc
+        self._job = job
+        self._op = operation
+        self._gui = freecad_gui
+        self._loading = True
+        self._tool_objects: dict[str, Any] = {}
+        self._setup_objects: dict[str, Any] = {}
+        self._height_widgets: dict[str, dict[str, Any]] = {}
+        self._auto_name = ""
+        self._geometry: dict[str, Any] = {}
+        self._selection_bar: Any | None = None
+        self._pending_select = False
+        self._pending_pick: Any | None = None
+        self._point_widgets: dict[str, dict[str, Any]] = {}
+        self._point_refs: dict[str, dict[str, Any]] = {}
+        self._height_face_data: dict[str, dict[str, Any]] = {}
+        self._height_overrides: dict[str, bool] = {key: False for key in ("clearance", "retract", "feed", "top", "bottom")}
+        self._syncing_heights = False
+        self.created_operation: Any | None = None
+
+        self.setWindowTitle("Fcam — Operação")
+        self.setWindowIcon(QtGui.QIcon(icon_path("mill_contour")))
+        self.setStyleSheet(app_style())
+        apply_dark_palette(self)
+        self.resize(1040, 760)
+        self.setMinimumSize(960, 690)
+
+        self._build_ui()
+        style_all_combos(self)
+        self._load_initial()
+        self._loading = False
+        self._on_changed()
+
+    # ====================================================== ciclo modal + seleção
+    def exec_(self) -> int:
+        """Executa o painel de forma modal, liberando o viewport durante a seleção.
+
+        “Selecionar no modelo” fecha o painel com código 2; o wrapper abre a
+        barra de seleção sem modalidade (o usuário gira/zoom/seleciona no
+        viewport), e só então reabre este painel com a geometria atualizada.
+        """
+        while True:
+            code = super().exec_()
+            if code == 2 and self._pending_select:
+                self._pending_select = False
+                refs = self._run_contour_selection()
+                if refs is not None:
+                    self._apply_selected_contour_refs(refs)
+                continue
+            if code == 2 and self._pending_pick:
+                pick_kind, key = self._pending_pick
+                self._pending_pick = None
+                if pick_kind == "point":
+                    res = pick_point_nonmodal(
+                        self._doc, self._gui, parent=None,
+                        title="Ponto de entrada" if key == "entry" else "Ponto de saída",
+                        hint="Clique no ponto do modelo desejado (o ponto é convertido para coordenadas do WCS) e conclua.",
+                    )
+                    self._apply_point_pick(key, res)
+                else:
+                    res = pick_face_nonmodal(
+                        self._doc, self._gui, parent=None, title="Face para a altura",
+                        hint="Clique na face do modelo que define a altura (o Z da face é usado como referência) e conclua.",
+                    )
+                    self._apply_height_face_pick(key, res)
+                continue
+            return code
+
+    def _apply_height_face_pick(self, key: str, res: dict[str, Any] | None) -> None:
+        """Aplica (ou cancela) a face escolhida para uma altura da operação."""
+        if res is None:
+            self._on_height_reset(key)
+            return
+        self._height_face_data[key] = {
+            "ref": list(res["ref"]), "face_z": float(res["z"]), "label": res.get("label", ""),
+        }
+        self._height_overrides[key] = True
+        widgets = self._height_widgets.get(key)
+        if widgets is not None:
+            self._syncing_heights = True
+            self._set_combo(widgets["from"], "face")
+            self._set_height_face_text(widgets["from"], res.get("label", ""))
+            self._syncing_heights = False
+        self._apply_height_reset_state(key)
+        self._on_changed()
+
+    def _run_contour_selection(self) -> list[Any] | None:
+        window = None
+        if self._gui is not None and hasattr(self._gui, "getMainWindow"):
+            try:
+                window = self._gui.getMainWindow()
+            except Exception:
+                window = None
+        bar = ContourSelectionBar(self._doc, self._selection_refs(), parent=None, freecad_gui=self._gui)
+        loop = QtCore.QEventLoop()
+        bar.finished.connect(loop.exit)
+        bar.show()
+        bar.raise_()
+        bar.activateWindow()
+        if loop.exec_() != int(QtWidgets.QDialog.Accepted) and bar.result() != int(QtWidgets.QDialog.Accepted):
+            bar.deleteLater()
+            return None
+        refs = bar.selected_refs()
+        bar.deleteLater()
+        return refs
+
+    def _apply_selected_contour_refs(self, refs: list[Any]) -> None:
+        """Recebe a seleção do viewport e distribui conforme a estratégia."""
+        kind = self._kind()
+        if not refs:
+            self._set_status("Nenhuma face, sketch ou aresta foi selecionada. Repita a seleção no modelo.", "warn")
+            self._on_changed()
+            return
+        if kind == "mill_drill":
+            holes: list[dict[str, Any]] = []
+            try:
+                holes = detect_holes(self._doc, refs)
+            except Exception as exc:
+                self._set_status(f"Não foi possível detectar furos: {exc}", "warn")
+            self._geometry = {
+                "holes_source": {"refs": [list(r) for r in refs]},
+                "holes": holes,
+                "diameter_min": float(self.diameter_min_spin.value()),
+                "diameter_max": float(self.diameter_max_spin.value()),
+            }
+            self.tabs.setCurrentIndex(1)
+            self._refresh_geometry_list()
+            self._on_changed()
+            if holes:
+                self._set_status(
+                    f"{len(holes)} furo(s) detectado(s) em {len(refs)} referência(s). "
+                    "Ajuste o filtro de diâmetro para escolher a faixa e salve para gerar a furação.",
+                    "info",
+                )
+            else:
+                self._set_status(
+                    "Nenhum furo detectado. Selecione uma face com furos internos (laços circulares) ou arestas circulares (Edge).",
+                    "warn",
+                )
+            return
+        self._set_contour_refs(refs)
+        self.tabs.setCurrentIndex(1)
+        if kind == "mill_contour_2d":
+            self._set_status(
+                f"Contorno: {len(refs)} elemento(s) selecionado(s). Clique em Criar/Salvar para gerar a trajetória.",
+                "info",
+            )
+        else:
+            self._set_status(
+                f"{len(refs)} elemento(s) selecionado(s) para {operations.op_type_label(kind)}. "
+                "A geração desta estratégia entra em etapa posterior.",
+                "info",
+            )
+
+    # ================================================================== UI
+    def _form(self, margins: tuple[int, int, int, int] = (12, 12, 12, 12)) -> QtWidgets.QFormLayout:
+        form = QtWidgets.QFormLayout()
+        form.setContentsMargins(*margins)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(8)
+        form.setLabelAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        return form
+
+    def _spin(self, minimum: float, maximum: float, decimals: int = 2, step: float = 1.0,
+              suffix: str = "") -> QtWidgets.QDoubleSpinBox:
+        spin = QtWidgets.QDoubleSpinBox()
+        spin.setRange(float(minimum), float(maximum))
+        spin.setDecimals(decimals)
+        spin.setSingleStep(float(step))
+        spin.setKeyboardTracking(False)
+        if suffix:
+            spin.setSuffix(suffix)
+        spin.valueChanged.connect(self._on_changed)
+        return spin
+
+    def _int_spin(self, minimum: int, maximum: int, step: int = 1, suffix: str = "") -> QtWidgets.QSpinBox:
+        spin = QtWidgets.QSpinBox()
+        spin.setRange(int(minimum), int(maximum))
+        spin.setSingleStep(int(step))
+        spin.setKeyboardTracking(False)
+        if suffix:
+            spin.setSuffix(suffix)
+        spin.valueChanged.connect(self._on_changed)
+        return spin
+
+    def _combo(self, labels: dict[str, str]) -> QtWidgets.QComboBox:
+        combo = QtWidgets.QComboBox()
+        for key, label in labels.items():
+            combo.addItem(label, key)
+        combo.currentIndexChanged.connect(self._on_changed)
+        return combo
+
+    def _build_ui(self) -> None:
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(12)
+
+        # Cabeçalho
+        header = QtWidgets.QHBoxLayout()
+        titles = QtWidgets.QVBoxLayout()
+        titles.setSpacing(1)
+        self.title_label = QtWidgets.QLabel("Nova operação" if self._op is None else "Editar operação")
+        self.title_label.setObjectName("Title")
+        self.subtitle_label = QtWidgets.QLabel(
+            "Ferramenta, geometria, alturas, passes e ligações (entrada, saída e rampa) no mesmo painel."
+        )
+        self.subtitle_label.setObjectName("Subtitle")
+        titles.addWidget(self.title_label)
+        titles.addWidget(self.subtitle_label)
+        header.addLayout(titles)
+        header.addStretch(1)
+        root.addLayout(header)
+
+        # Identificação: nome, tipo, setup e ferramenta
+        ident = QtWidgets.QGridLayout()
+        ident.setHorizontalSpacing(8)
+        ident.setVerticalSpacing(6)
+        ident.addWidget(QtWidgets.QLabel("Nome"), 0, 0)
+        self.name_edit = QtWidgets.QLineEdit()
+        self.name_edit.textChanged.connect(self._on_name_changed)
+        ident.addWidget(self.name_edit, 0, 1)
+        ident.addWidget(QtWidgets.QLabel("Tipo"), 0, 2)
+        self.kind_combo = QtWidgets.QComboBox()
+        for key in MILLING_KINDS:
+            self.kind_combo.addItem(operations.op_type_label(key), key)
+        self.kind_combo.currentIndexChanged.connect(self._on_kind_changed)
+        ident.addWidget(self.kind_combo, 0, 3)
+        ident.addWidget(QtWidgets.QLabel("Setup"), 0, 4)
+        self.setup_combo = QtWidgets.QComboBox()
+        self.setup_combo.currentIndexChanged.connect(self._on_setup_changed)
+        ident.addWidget(self.setup_combo, 0, 5)
+        ident.setColumnStretch(1, 2)
+        ident.setColumnStretch(3, 2)
+        ident.setColumnStretch(5, 2)
+
+        ident.addWidget(QtWidgets.QLabel("Ferramenta"), 1, 0)
+        self.tool_combo = QtWidgets.QComboBox()
+        self.tool_combo.currentIndexChanged.connect(self._on_tool_changed)
+        ident.addWidget(self.tool_combo, 1, 1, 1, 4)
+        self.tool_manager_btn = QtWidgets.QPushButton("Inserir ferramenta…")
+        self.tool_manager_btn.setIcon(QtGui.QIcon(icon_path("fcam_tool_manager")))
+        self.tool_manager_btn.setToolTip("Abrir o gerenciador de ferramentas e inserir a ferramenta escolhida no documento")
+        self.tool_manager_btn.clicked.connect(self._open_tool_manager)
+        ident.addWidget(self.tool_manager_btn, 1, 5)
+        root.addLayout(ident)
+
+        # Corpo: abas + prévia/resumo
+        body = QtWidgets.QHBoxLayout()
+        body.setSpacing(12)
+        root.addLayout(body, 1)
+
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self._build_tool_tab()
+        self._build_geometry_tab()
+        self._build_heights_tab()
+        self._build_passes_tab()
+        self._build_linking_tab()
+        body.addWidget(self.tabs, 1)
+
+        right = QtWidgets.QWidget()
+        right.setFixedWidth(330)
+        right_layout = QtWidgets.QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(8)
+        self.preview = ToolPreview()
+        right_layout.addWidget(self.preview)
+        self.summary_label = QtWidgets.QLabel("")
+        self.summary_label.setWordWrap(True)
+        self.summary_label.setTextFormat(QtCore.Qt.RichText)
+        self.summary_label.setStyleSheet(
+            "background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; padding:10px; color:#26384B;"
+        )
+        self.summary_label.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        right_layout.addWidget(self.summary_label, 1)
+        self.warning_label = QtWidgets.QLabel("")
+        self.warning_label.setObjectName("StatusWarn")
+        self.warning_label.setWordWrap(True)
+        right_layout.addWidget(self.warning_label)
+        body.addWidget(right)
+
+        # Rodapé
+        footer = QtWidgets.QHBoxLayout()
+        self.status_label = QtWidgets.QLabel("")
+        self.status_label.setObjectName("StatusInfo")
+        self.status_label.setWordWrap(True)
+        footer.addWidget(self.status_label, 1)
+        self.save_btn = QtWidgets.QPushButton("Criar operação" if self._op is None else "Salvar alterações")
+        self.save_btn.setObjectName("Primary")
+        self.save_btn.setIcon(QtGui.QIcon(icon_path("status_ok")))
+        self.save_btn.clicked.connect(self._on_accept)
+        footer.addWidget(self.save_btn)
+        cancel_btn = QtWidgets.QPushButton("Cancelar")
+        cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(cancel_btn)
+        root.addLayout(footer)
+
+    # ---------------------------------------------------------------- abas
+    def _build_tool_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        form = self._form()
+        self.tool_card = QtWidgets.QLabel("")
+        self.tool_card.setObjectName("Muted")
+        self.tool_card.setWordWrap(True)
+        form.addRow("Ferramenta", self.tool_card)
+
+        preset_row = QtWidgets.QHBoxLayout()
+        preset_row.setSpacing(8)
+        self.preset_edit = QtWidgets.QLineEdit()
+        self.preset_edit.setPlaceholderText("Ex.: Alumínio — desbaste")
+        self.preset_edit.textChanged.connect(self._on_changed)
+        preset_row.addWidget(self.preset_edit, 1)
+        self.apply_tool_btn = QtWidgets.QPushButton("Aplicar dados da ferramenta")
+        self.apply_tool_btn.setIcon(QtGui.QIcon(icon_path("fcam_tool")))
+        self.apply_tool_btn.setToolTip("Preencher rotação, avanço e refrigeração com os dados de corte da ferramenta")
+        self.apply_tool_btn.clicked.connect(self._on_apply_tool_data)
+        preset_row.addWidget(self.apply_tool_btn)
+        form.addRow("Preset de corte", preset_row)
+
+        self.rpm_spin = self._int_spin(0, 100000, 100, " rpm")
+        form.addRow("Rotação", self.rpm_spin)
+        self.fz_spin = self._spin(0.0, 10.0, 3, 0.01, " mm/dente")
+        form.addRow("Avanço por dente", self.fz_spin)
+        feeds = QtWidgets.QHBoxLayout()
+        feeds.setSpacing(8)
+        self.plunge_feed_spin = self._spin(0.0, 100000.0, 1, 10.0)
+        self.ramp_feed_spin = self._spin(0.0, 100000.0, 1, 10.0)
+        feeds.addWidget(QtWidgets.QLabel("Mergulho"))
+        feeds.addWidget(self.plunge_feed_spin, 1)
+        feeds.addWidget(QtWidgets.QLabel("Rampa"))
+        feeds.addWidget(self.ramp_feed_spin, 1)
+        form.addRow("Avanços (mm/min)", feeds)
+        self.coolant_combo = self._combo(COOLANTS)
+        form.addRow("Refrigeração", self.coolant_combo)
+        self.feed_rate_label = QtWidgets.QLabel("—")
+        self.feed_rate_label.setStyleSheet("color:#0B6FD6; font-weight:600;")
+        form.addRow("Avanço de corte", self.feed_rate_label)
+        hint = QtWidgets.QLabel(
+            "O preset vem da biblioteca de ferramentas e pode ser ajustado nesta operação. "
+            "A profundidade e o passo lateral ficam na aba Passes."
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        layout.addLayout(form)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "Ferramenta")
+
+    def _build_geometry_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        form = self._form()
+        self.side_combo = self._combo(op.SIDES)
+        self.side_combo.setToolTip("Define se a ferramenta corta por fora, por dentro ou sobre o contorno selecionado.")
+        form.addRow("Lado do contorno", self.side_combo)
+        self.direction_combo = self._combo(op.DIRECTIONS)
+        form.addRow("Sentido de corte", self.direction_combo)
+        self.compensation_combo = self._combo(op.COMPENSATION_TYPES)
+        form.addRow("Compensação", self.compensation_combo)
+        layout.addLayout(form)
+
+        self.diameter_filter_widget = QtWidgets.QWidget()
+        filter_layout = QtWidgets.QHBoxLayout(self.diameter_filter_widget)
+        filter_layout.setContentsMargins(12, 2, 12, 2)
+        filter_layout.setSpacing(6)
+        filter_layout.addWidget(QtWidgets.QLabel("Filtrar furos na faixa:"))
+        filter_layout.addWidget(QtWidgets.QLabel("Ø mín"))
+        self.diameter_min_spin = self._spin(0.0, 1000.0, 2, 0.1)
+        self.diameter_min_spin.setValue(0.0)
+        self.diameter_min_spin.setToolTip("Diâmetro mínimo dos furos a furar nesta operação (mm)")
+        self.diameter_min_spin.valueChanged.connect(self._on_diameter_filter_changed)
+        filter_layout.addWidget(self.diameter_min_spin)
+        filter_layout.addWidget(QtWidgets.QLabel("mm   Ø máx"))
+        self.diameter_max_spin = self._spin(0.0, 1000.0, 2, 0.1)
+        self.diameter_max_spin.setValue(1000.0)
+        self.diameter_max_spin.setToolTip("Diâmetro máximo dos furos a furar nesta operação (mm)")
+        self.diameter_max_spin.valueChanged.connect(self._on_diameter_filter_changed)
+        filter_layout.addWidget(self.diameter_max_spin)
+        filter_layout.addWidget(QtWidgets.QLabel("mm"))
+        filter_layout.addStretch(1)
+        self.diameter_filter_widget.setToolTip(
+            "Ao selecionar uma face, todos os furos (laços internos circulares) daquela face são detectados; "
+            "este filtro mantém apenas os furos cujo diâmetro está na faixa."
+        )
+        layout.addWidget(self.diameter_filter_widget)
+
+        info = QtWidgets.QFrame()
+        info.setStyleSheet("QFrame { background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; }")
+        info_layout = QtWidgets.QVBoxLayout(info)
+        info_layout.setContentsMargins(12, 10, 12, 10)
+        info_layout.setSpacing(6)
+        info_title = QtWidgets.QLabel("CONTORNO SELECIONADO")
+        info_title.setObjectName("Section")
+        info_layout.addWidget(info_title)
+        self.contour_list = QtWidgets.QListWidget()
+        self.contour_list.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        self.contour_list.setMinimumHeight(82)
+        self.contour_list.setMaximumHeight(120)
+        info_layout.addWidget(self.contour_list)
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.setSpacing(8)
+        self.select_contour_btn = QtWidgets.QPushButton("Selecionar no modelo")
+        self.select_contour_btn.setIcon(QtGui.QIcon(icon_path("mill_contour")))
+        self.select_contour_btn.setToolTip("Abre a seleção no viewport 3D do FreeCAD; escolha as arestas de um laço fechado e conclua.")
+        self.select_contour_btn.clicked.connect(self._on_select_contour)
+        buttons.addWidget(self.select_contour_btn)
+        self.clear_contour_btn = QtWidgets.QPushButton("Limpar")
+        self.clear_contour_btn.setToolTip("Remover o contorno selecionado desta operação")
+        self.clear_contour_btn.clicked.connect(self._on_clear_contour)
+        buttons.addWidget(self.clear_contour_btn)
+        buttons.addStretch(1)
+        info_layout.addLayout(buttons)
+        self.geometry_info = QtWidgets.QLabel("")
+        self.geometry_info.setWordWrap(True)
+        self.geometry_info.setStyleSheet("color:#33475E;")
+        info_layout.addWidget(self.geometry_info)
+        layout.addWidget(info)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "Geometria")
+
+    def _build_heights_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        intro = QtWidgets.QLabel(
+            "As alturas seguem o padrão definido no Setup. Alterar um campo nesta aba cria uma exceção "
+            "somente para esta operação; “Do setup” volta a herdar o padrão do setup."
+        )
+        intro.setObjectName("Muted")
+        intro.setWordWrap(True)
+        intro.setContentsMargins(12, 10, 12, 0)
+        layout.addWidget(intro)
+        form = self._form((12, 8, 12, 4))
+        for key in ("clearance", "retract", "feed", "top", "bottom"):
+            row = QtWidgets.QHBoxLayout()
+            row.setSpacing(6)
+            ref_combo = QtWidgets.QComboBox()
+            for ref in op.HEIGHT_REFERENCES[key]:
+                ref_combo.addItem(op.REFERENCE_LABELS[ref], ref)
+            ref_combo.currentIndexChanged.connect(lambda _i, k=key: self._on_height_combo_changed(k))
+            offset_spin = self._spin(-100000.0, 100000.0, 2, 0.5)
+            try:
+                offset_spin.valueChanged.disconnect(self._on_changed)
+            except Exception:
+                pass
+            offset_spin.valueChanged.connect(lambda _v, k=key: self._on_height_field_changed(k))
+            offset_spin.setMinimumWidth(112)
+            z_label = QtWidgets.QLabel("Z = — mm")
+            z_label.setMinimumWidth(90)
+            z_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            z_label.setStyleSheet("color:#0B6FD6; font-weight:600;")
+            reset_btn = QtWidgets.QToolButton()
+            reset_btn.setText("Do setup")
+            reset_btn.setToolTip("Voltar a seguir o padrão de alturas definido no setup")
+            reset_btn.setFixedWidth(68)
+            reset_btn.clicked.connect(lambda _checked=False, k=key: self._on_height_reset(k))
+            row.addWidget(ref_combo, 1)
+            row.addWidget(offset_spin)
+            row.addWidget(z_label)
+            row.addWidget(reset_btn)
+            form.addRow(op.HEIGHT_LABELS[key], row)
+            self._height_widgets[key] = {
+                "from": ref_combo, "offset": offset_spin, "z": z_label, "reset": reset_btn,
+            }
+        layout.addLayout(form)
+        self.heights_diagram = HeightsDiagram()
+        layout.addWidget(self.heights_diagram)
+        hint = QtWidgets.QLabel(
+            "Cada altura é uma referência mais um deslocamento. O plano de clearance é absoluto em Z; "
+            "as demais partem do estoque ou do modelo. O padrão de cada altura é definido no Setup."
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        hint.setContentsMargins(12, 0, 12, 8)
+        layout.addWidget(hint)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "Alturas")
+
+    def _build_passes_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        form = self._form()
+        self.multiple_depths_check = QtWidgets.QCheckBox("Profundidades múltiplas")
+        self.multiple_depths_check.setChecked(True)
+        self.multiple_depths_check.toggled.connect(self._on_changed)
+        form.addRow("", self.multiple_depths_check)
+        self.max_stepdown_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        form.addRow("Profundidade máxima por passe", self.max_stepdown_spin)
+        self.stepover_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        form.addRow("Passo lateral", self.stepover_spin)
+        self.stock_radial_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
+        form.addRow("Sobremetal radial", self.stock_radial_spin)
+        self.stock_axial_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
+        form.addRow("Sobremetal axial", self.stock_axial_spin)
+        self.finish_passes_spin = self._int_spin(0, 20, 1)
+        form.addRow("Passes de acabamento", self.finish_passes_spin)
+        self.finish_stepover_spin = self._spin(0.0, 100.0, 2, 0.05, " mm")
+        form.addRow("Passo de acabamento", self.finish_stepover_spin)
+        self.passes_count_label = QtWidgets.QLabel("—")
+        self.passes_count_label.setStyleSheet("color:#0B6FD6; font-weight:600;")
+        form.addRow("Número de passes", self.passes_count_label)
+        hint = QtWidgets.QLabel(
+            "Com profundidades múltiplas desligadas, o corte é feito em um único passe até a altura do fundo."
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        layout.addLayout(form)
+        layout.addStretch(1)
+        self.tabs.addTab(page, "Passes")
+
+    def _build_point_block(self, which: str, title: str) -> QtWidgets.QWidget:
+        box = QtWidgets.QGroupBox(title)
+        form = self._form((6, 8, 6, 6))
+        form.setVerticalSpacing(5)
+        mode_combo = self._combo(POINT_MODES)
+        mode_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        mode_combo.setMinimumContentsLength(10)
+        mode_combo.currentIndexChanged.connect(lambda _i, w=which: self._on_point_mode_changed(w))
+        form.addRow("Modo do ponto", mode_combo)
+
+        # Uma coordenada por linha: cabe sempre na largura do painel sem
+        # espremer os campos (a aba rola verticalmente quando necessário).
+        spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
+        for axis in ("x", "y", "z"):
+            spin = self._spin(-100000.0, 100000.0, 3, 1.0)
+            spin.setToolTip(
+                f"Coordenada {axis.upper()} do ponto de {'entrada' if which == 'entry' else 'saída'} no WCS (mm)"
+            )
+            spins[axis] = spin
+            form.addRow(f"{axis.upper()} (WCS)", spin)
+
+        pick_row = QtWidgets.QHBoxLayout()
+        pick_row.setSpacing(8)
+        pick_btn = QtWidgets.QPushButton("Escolher no modelo…")
+        pick_btn.setIcon(QtGui.QIcon(icon_path("select")))
+        pick_btn.setToolTip("Clique em um ponto do modelo no viewport para preencher X, Y e Z (modo Ponto clicado).")
+        pick_btn.clicked.connect(lambda _checked=False, w=which: self._on_pick_point(w))
+        pick_row.addWidget(pick_btn)
+        point_label = QtWidgets.QLabel("Automático (gerado pela estratégia)")
+        point_label.setObjectName("Muted")
+        point_label.setWordWrap(True)
+        point_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        pick_row.addWidget(point_label, 1)
+        form.addRow("Ponto no modelo", pick_row)
+        box.setLayout(form)
+
+        # Aliases diretos para testes e código existente.
+        setattr(self, f"{which}_mode_combo", mode_combo)
+        setattr(self, f"{which}_x_spin", spins["x"])
+        setattr(self, f"{which}_y_spin", spins["y"])
+        setattr(self, f"{which}_z_spin", spins["z"])
+        setattr(self, f"{which}_pick_btn", pick_btn)
+        setattr(self, f"{which}_point_label", point_label)
+        self._point_widgets[which] = {
+            "mode": mode_combo, "x": spins["x"], "y": spins["y"], "z": spins["z"],
+            "pick": pick_btn, "label": point_label, "title": title,
+        }
+        self._refresh_point_widget(which)
+        return box
+
+    def _refresh_point_widget(self, which: str) -> None:
+        widgets = self._point_widgets.get(which)
+        if widgets is None:
+            return
+        mode = str(widgets["mode"].currentData() or "auto")
+        enabled = mode in ("absolute", "point")
+        for axis in ("x", "y", "z"):
+            widgets[axis].setEnabled(enabled)
+        info = self._point_refs.get(which)
+        if mode == "auto":
+            widgets["label"].setText("Automático (gerado pela estratégia)")
+        elif mode == "absolute":
+            widgets["label"].setText("Digite X, Y e Z no WCS.")
+        elif isinstance(info, dict) and info.get("ref"):
+            label = info.get("label") or f"{info['ref'][0]} · {info['ref'][1]}"
+            widgets["label"].setText(f"Ponto escolhido: {label}")
+        else:
+            widgets["label"].setText("Clique em “Escolher no modelo…”.")
+        widgets["pick"].setEnabled(mode != "auto" or not info)
+
+    def _on_point_mode_changed(self, which: str) -> None:
+        if self._loading:
+            return
+        widgets = self._point_widgets.get(which)
+        if widgets is None:
+            return
+        if str(widgets["mode"].currentData()) == "auto":
+            self._point_refs.pop(which, None)
+        self._refresh_point_widget(which)
+        self._on_changed()
+
+    def _set_point_widgets(self, which: str, point: dict[str, Any] | None) -> None:
+        widgets = self._point_widgets.get(which)
+        if widgets is None:
+            return
+        point = point if isinstance(point, dict) else {}
+        mode = str(point.get("mode") or "auto")
+        if mode not in POINT_MODES:
+            mode = "auto"
+        self._loading = True
+        try:
+            self._set_combo(widgets["mode"], mode)
+            for axis in ("x", "y", "z"):
+                widgets[axis].blockSignals(True)
+                try:
+                    widgets[axis].setValue(float(point.get(axis, 0.0) or 0.0))
+                except (TypeError, ValueError):
+                    widgets[axis].setValue(0.0)
+                widgets[axis].blockSignals(False)
+        finally:
+            self._loading = False
+        ref = point.get("ref")
+        if mode == "point" and isinstance(ref, (list, tuple)) and len(ref) == 2:
+            self._point_refs[which] = {
+                "ref": [str(ref[0]), str(ref[1])],
+                "label": str(point.get("label") or f"{ref[0]} · {ref[1]}"),
+            }
+        else:
+            self._point_refs.pop(which, None)
+        self._refresh_point_widget(which)
+
+    def _apply_linking_points(self, linking: dict[str, Any]) -> None:
+        for which in ("entry", "exit"):
+            self._set_point_widgets(which, linking.get(which))
+
+    def _on_pick_point(self, which: str) -> None:
+        if self._gui is None or not hasattr(self._gui, "getMainWindow"):
+            self._set_status("A escolha de ponto no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
+            return
+        if self.isModal():
+            self._pending_pick = ("point", which)
+            self.done(2)
+            return
+        res = pick_point_nonmodal(
+            self._doc, self._gui, parent=None,
+            title="Ponto de entrada" if which == "entry" else "Ponto de saída",
+            hint="Clique no ponto do modelo desejado (o ponto é convertido para coordenadas do WCS) e conclua.",
+        )
+        self._apply_point_pick(which, res)
+
+    def _apply_point_pick(self, which: str, res: dict[str, Any] | None) -> None:
+        if res is None:
+            self._refresh_point_widget(which)
+            self._on_changed()
+            return
+        ctx = self._stock_context()
+        try:
+            wx = float(res.get("x", 0.0)) - float(ctx.get("origin_x", 0.0))
+            wy = float(res.get("y", 0.0)) - float(ctx.get("origin_y", 0.0))
+            wz = float(res.get("z", 0.0)) - float(ctx.get("origin_z", 0.0))
+        except (TypeError, ValueError):
+            wx = wy = wz = 0.0
+        widgets = self._point_widgets.get(which)
+        if widgets is None:
+            return
+        self._point_refs[which] = {
+            "ref": list(res.get("ref") or [""]),
+            "label": str(res.get("label") or ""),
+        }
+        self._loading = True
+        try:
+            self._set_combo(widgets["mode"], "point")
+            for axis, value in (("x", wx), ("y", wy), ("z", wz)):
+                widgets[axis].blockSignals(True)
+                widgets[axis].setValue(round(float(value), 4))
+                widgets[axis].blockSignals(False)
+        finally:
+            self._loading = False
+        self._refresh_point_widget(which)
+        self._set_status(
+            f"{'Entrada' if which == 'entry' else 'Saída'} definida em X {wx:.3f} · Y {wy:.3f} · Z {wz:.3f} mm (WCS).",
+            "info",
+        )
+        self._on_changed()
+
+    def _collect_point_params(self, which: str) -> dict[str, Any]:
+        widgets = self._point_widgets.get(which)
+        if widgets is None:
+            return {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0}
+        mode = str(widgets["mode"].currentData() or "auto")
+        point: dict[str, Any] = {
+            "mode": mode,
+            "x": round(float(widgets["x"].value()), 4),
+            "y": round(float(widgets["y"].value()), 4),
+            "z": round(float(widgets["z"].value()), 4),
+        }
+        if mode == "point":
+            info = self._point_refs.get(which)
+            if isinstance(info, dict) and isinstance(info.get("ref"), (list, tuple)) and len(info["ref"]) == 2:
+                point["ref"] = [str(info["ref"][0]), str(info["ref"][1])]
+                if info.get("label"):
+                    point["label"] = str(info["label"])
+        return point
+
+    def _build_linking_tab(self) -> None:
+        # A aba fica em uma área de rolagem vertical (sem rolagem horizontal):
+        # em coluna única os campos cabem na largura do painel e nunca ficam
+        # espremidos/sobrepostos; se faltar altura, rola-se a aba.
+        outer = QtWidgets.QWidget()
+        outer_layout = QtWidgets.QVBoxLayout(outer)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        page = QtWidgets.QWidget()
+        page.setStyleSheet("background: transparent;")
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+
+        lead_group = QtWidgets.QGroupBox("Aproximação (lead-in)")
+        lead_form = self._form((8, 8, 8, 6))
+        lead_form.setVerticalSpacing(5)
+        self.lead_in_combo = self._combo(op.LEAD_TYPES)
+        lead_form.addRow("Tipo de aproximação", self.lead_in_combo)
+        self.lead_in_size_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
+        lead_form.addRow("Raio / comprimento da aproximação", self.lead_in_size_spin)
+        lead_group.setLayout(lead_form)
+        layout.addWidget(lead_group)
+
+        lead_out_group = QtWidgets.QGroupBox("Afastamento (lead-out)")
+        lead_out_form = self._form((8, 8, 8, 6))
+        lead_out_form.setVerticalSpacing(5)
+        self.lead_out_combo = self._combo(op.LEAD_TYPES)
+        lead_out_form.addRow("Tipo de afastamento", self.lead_out_combo)
+        self.lead_out_size_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
+        lead_out_form.addRow("Raio / comprimento do afastamento", self.lead_out_size_spin)
+        self.overlap_spin = self._spin(0.0, 1000.0, 2, 0.1, " mm")
+        lead_out_form.addRow("Sobreposição", self.overlap_spin)
+        lead_out_group.setLayout(lead_out_form)
+        layout.addWidget(lead_out_group)
+
+        points_group = QtWidgets.QGroupBox("Pontos de entrada e saída do contorno")
+        points_layout = QtWidgets.QVBoxLayout(points_group)
+        points_layout.setContentsMargins(8, 8, 8, 8)
+        points_layout.setSpacing(8)
+        points_layout.addWidget(self._build_point_block("entry", "Ponto de entrada do contorno"))
+        points_layout.addWidget(self._build_point_block("exit", "Ponto de saída do contorno"))
+        layout.addWidget(points_group)
+
+        ramp_group = QtWidgets.QGroupBox("Rampa de entrada")
+        ramp_form = self._form((8, 8, 8, 6))
+        ramp_form.setVerticalSpacing(5)
+        self.ramp_combo = self._combo(op.RAMP_TYPES)
+        ramp_form.addRow("Tipo de rampa", self.ramp_combo)
+        self.ramp_angle_spin = self._spin(0.0, 45.0, 2, 0.5, "°")
+        ramp_form.addRow("Ângulo da rampa", self.ramp_angle_spin)
+        self.ramp_length_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        ramp_form.addRow("Comprimento da rampa", self.ramp_length_spin)
+        self.helix_diameter_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        ramp_form.addRow("Diâmetro da hélice", self.helix_diameter_spin)
+        self.every_pass_check = QtWidgets.QCheckBox("Aplicar a rampa em todos os passes")
+        self.every_pass_check.toggled.connect(self._on_changed)
+        ramp_form.addRow("", self.every_pass_check)
+        ramp_group.setLayout(ramp_form)
+        layout.addWidget(ramp_group)
+        layout.addStretch(1)
+
+        scroll.setWidget(page)
+        outer_layout.addWidget(scroll)
+        self.tabs.addTab(outer, "Ligações")
+
+    # ============================================================ carga
+    def _populate_setups(self, selected: Any | None) -> None:
+        self.setup_combo.blockSignals(True)
+        self.setup_combo.clear()
+        self._setup_objects = {}
+        setups = camdoc.job_setups(self._job)
+        if not setups:
+            self.setup_combo.addItem("Criar Setup 1 padrão", "")
+        for setup in setups:
+            self._setup_objects[setup.Name] = setup
+            self.setup_combo.addItem(setup.Label, setup.Name)
+        if selected is not None:
+            idx = self.setup_combo.findData(selected.Name)
+            if idx >= 0:
+                self.setup_combo.setCurrentIndex(idx)
+        elif self._job.ActiveSetup is not None:
+            idx = self.setup_combo.findData(self._job.ActiveSetup.Name)
+            if idx >= 0:
+                self.setup_combo.setCurrentIndex(idx)
+        self.setup_combo.blockSignals(False)
+
+    def _populate_tools(self, selected_name: str | None = None) -> None:
+        self.tool_combo.blockSignals(True)
+        self.tool_combo.clear()
+        self._tool_objects = {}
+        tools = sorted(camdoc.job_tools(self._job), key=lambda o: int(getattr(o, "Number", 0)))
+        if not tools:
+            self.tool_combo.addItem("— Nenhuma ferramenta no documento —", "")
+        for tool in tools:
+            self._tool_objects[tool.Name] = tool
+            self.tool_combo.addItem(f"T{int(tool.Number):02d}  ·  {tool.ToolName}", tool.Name)
+        if selected_name:
+            idx = self.tool_combo.findData(selected_name)
+            if idx >= 0:
+                self.tool_combo.setCurrentIndex(idx)
+        elif tools and self.tool_combo.currentIndex() < 0:
+            self.tool_combo.setCurrentIndex(len(tools) - 1)
+        self.tool_combo.blockSignals(False)
+
+    def _load_initial(self) -> None:
+        job = self._job
+        op_obj = self._op
+        if op_obj is None:
+            self._geometry = {"contour": {"refs": []}}
+            kind = operations.DEFAULT_OPERATION_KIND
+            setups = camdoc.job_setups(job)
+            tools = sorted(camdoc.job_tools(job), key=lambda o: int(getattr(o, "Number", 0)))
+            selected_setup = job.ActiveSetup if job.ActiveSetup is not None else (setups[0] if setups else None)
+            selected_tool = tools[-1] if tools else None
+            self._populate_setups(selected_setup)
+            self._populate_tools(selected_tool.Name if selected_tool is not None else None)
+            self.kind_combo.blockSignals(True)
+            self.kind_combo.setCurrentIndex(max(0, self.kind_combo.findData(kind)))
+            self.kind_combo.blockSignals(False)
+            self._auto_name = camdoc._unique_numbered_label(self._doc, operations.op_type_label(kind))
+            self.name_edit.blockSignals(True)
+            self.name_edit.setText(self._auto_name)
+            self.name_edit.blockSignals(False)
+            tool_data = self._get_tool_data()
+            params = op.default_parameters(tool_data, self._stock_context())
+        else:
+            loaded_geometry = op_obj.Proxy.get_geometry(op_obj)
+            self._geometry = loaded_geometry if isinstance(loaded_geometry, dict) else {}
+            contour = self._geometry.get("contour")
+            if not isinstance(contour, dict) or not isinstance(contour.get("refs"), list):
+                self._geometry["contour"] = {"refs": []}
+            kind = op_obj.Kind if op_obj.Kind in MILLING_KINDS else operations.DEFAULT_OPERATION_KIND
+            self._populate_setups(getattr(op_obj, "Setup", None))
+            tool = getattr(op_obj, "Tool", None)
+            self._populate_tools(tool.Name if tool is not None else None)
+            self.kind_combo.blockSignals(True)
+            self.kind_combo.setCurrentIndex(max(0, self.kind_combo.findData(kind)))
+            self.kind_combo.blockSignals(False)
+            self.kind_combo.setEnabled(False)
+            self.name_edit.blockSignals(True)
+            self.name_edit.setText(op_obj.Label)
+            self.name_edit.blockSignals(False)
+            params = op.merge_parameters(op_obj.Proxy.get_parameters(op_obj))
+
+        # Preencher campos
+        self.preset_edit.setText(params["cutting"]["preset"])
+        self.rpm_spin.setValue(int(params["cutting"]["rpm"]))
+        self.fz_spin.setValue(float(params["cutting"]["feed_per_tooth"]))
+        self.plunge_feed_spin.setValue(float(params["cutting"]["plunge_feed"]))
+        self.ramp_feed_spin.setValue(float(params["cutting"]["ramp_feed"]))
+        self._set_combo(self.coolant_combo, params["cutting"]["coolant"])
+        self._set_combo(self.side_combo, params["geometry"]["side"])
+        self._set_combo(self.direction_combo, params["geometry"]["direction"])
+        self._set_combo(self.compensation_combo, params["geometry"]["compensation"])
+        for key in self._height_widgets:
+            spec = params["heights"].get(key, {})
+            self._height_overrides[key] = bool(spec.get("override", True)) if isinstance(spec, dict) else True
+        self._apply_height_widgets(params)
+        self.multiple_depths_check.setChecked(bool(params["passes"]["multiple_depths"]))
+        self.max_stepdown_spin.setValue(float(params["passes"]["max_stepdown"]))
+        self.stepover_spin.setValue(float(params["passes"]["stepover"]))
+        self.stock_radial_spin.setValue(float(params["passes"]["stock_to_leave_radial"]))
+        self.stock_axial_spin.setValue(float(params["passes"]["stock_to_leave_axial"]))
+        self.finish_passes_spin.setValue(int(params["passes"]["finish_passes"]))
+        self.finish_stepover_spin.setValue(float(params["passes"]["finish_stepover"]))
+        linking = params["linking"]
+        self._set_combo(self.lead_in_combo, linking["lead_in_type"])
+        self.lead_in_size_spin.setValue(float(linking["lead_in_size"]))
+        self._set_combo(self.lead_out_combo, linking["lead_out_type"])
+        self.lead_out_size_spin.setValue(float(linking["lead_out_size"]))
+        self.overlap_spin.setValue(float(linking["overlap"]))
+        self._set_combo(self.ramp_combo, linking["ramp_type"])
+        self.ramp_angle_spin.setValue(float(linking["ramp_angle"]))
+        self.ramp_length_spin.setValue(float(linking["ramp_length"]))
+        self.helix_diameter_spin.setValue(float(linking["helix_diameter"]))
+        self.every_pass_check.setChecked(bool(linking["every_pass"]))
+        self._apply_linking_points(linking)
+        if hasattr(self, "diameter_min_spin"):
+            try:
+                dmin = float(self._geometry.get("diameter_min", 0.0) or 0.0)
+                dmax = float(self._geometry.get("diameter_max", 1000.0) or 1000.0)
+                self.diameter_min_spin.blockSignals(True)
+                self.diameter_max_spin.blockSignals(True)
+                self.diameter_min_spin.setValue(max(0.0, min(1000.0, dmin)))
+                self.diameter_max_spin.setValue(max(0.0, min(1000.0, dmax)))
+                self.diameter_min_spin.blockSignals(False)
+                self.diameter_max_spin.blockSignals(False)
+            except Exception:
+                pass
+        self._refresh_geometry_list()
+        if self._op is not None and self._gui is not None:
+            try:
+                if operation_toolpath(self._op).get("moves"):
+                    viewport_preview.show_operation_toolpath(self._op)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _set_combo(combo: QtWidgets.QComboBox, value: Any) -> None:
+        idx = combo.findData(value)
+        if idx >= 0:
+            index = idx
+        else:
+            index = 0
+        combo.blockSignals(True)
+        combo.setCurrentIndex(index)
+        combo.blockSignals(False)
+
+    # ============================================================ consultas
+    def _get_tool(self) -> Any | None:
+        return self._tool_objects.get(str(self.tool_combo.currentData() or ""))
+
+    def _get_tool_data(self) -> dict[str, Any] | None:
+        tool = self._get_tool()
+        if tool is None:
+            return None
+        try:
+            return tool.Proxy.get_tool_data(tool)
+        except Exception:
+            return None
+
+    def _get_setup(self) -> Any | None:
+        return self._setup_objects.get(str(self.setup_combo.currentData() or ""))
+
+    def _stock_context(self) -> dict[str, float]:
+        setup = self._get_setup()
+        if setup is None:
+            return op.default_stock_context(20.0)
+        return stock_context_for_setup(setup)
+
+    # ------------------------------------------------- alturas: setup/override
+    def _setup_height_defaults(self) -> dict[str, dict[str, Any]]:
+        return op.heights_from_setup(self._get_setup())
+
+    def _apply_height_widgets(self, params: dict[str, Any] | None = None) -> None:
+        """Mostra nas linhas o valor próprio (override) ou o padrão do setup."""
+        defaults = self._setup_height_defaults()
+        self._syncing_heights = True
+        try:
+            for key, widgets in self._height_widgets.items():
+                override = bool(self._height_overrides.get(key, False))
+                spec = None
+                if override:
+                    raw = params.get("heights", {}).get(key) if isinstance(params, dict) else None
+                    if isinstance(raw, dict):
+                        spec = {"from": raw.get("from"), "offset": raw.get("offset", 0.0),
+                                "face_ref": raw.get("face_ref"), "face_z": raw.get("face_z", 0.0)}
+                    else:
+                        spec = {"from": str(widgets["from"].currentData()),
+                                "offset": float(widgets["offset"].value())}
+                        if spec["from"] == "face" and key in self._height_face_data:
+                            spec.update(self._height_face_data[key])
+                if spec is None:
+                    spec = defaults[key]
+                ref_value = str(spec.get("from") or "model_top")
+                self._set_combo(widgets["from"], ref_value)
+                widgets["offset"].blockSignals(True)
+                widgets["offset"].setValue(float(spec.get("offset", 0.0) or 0.0))
+                widgets["offset"].blockSignals(False)
+                if ref_value == "face" and isinstance(spec.get("face_ref"), (list, tuple)) and len(spec["face_ref"]) == 2:
+                    ref = [str(spec["face_ref"][0]), str(spec["face_ref"][1])]
+                    obj = self._doc.getObject(ref[0]) if hasattr(self._doc, "getObject") else None
+                    label = f"{getattr(obj, 'Label', ref[0])} · {ref[1]}"
+                    self._height_face_data[key] = {"ref": ref, "face_z": float(spec.get("face_z", 0.0) or 0.0), "label": label}
+                    self._set_height_face_text(widgets["from"], label)
+                elif ref_value != "face":
+                    self._height_face_data.pop(key, None)
+                    self._set_height_face_text(widgets["from"], None)
+                widgets["reset"].setEnabled(override)
+                widgets["reset"].setToolTip(
+                    "Esta altura é uma exceção da operação. Clique para voltar ao padrão do setup."
+                    if override else "Seguindo o padrão definido no Setup."
+                )
+        finally:
+            self._syncing_heights = False
+        self._update_heights_source_labels()
+
+    def _update_heights_source_labels(self) -> None:
+        for key, widgets in self._height_widgets.items():
+            override = bool(self._height_overrides.get(key, False))
+            label = widgets["z"].text()
+            widgets["z"].setToolTip(
+                f"{op.HEIGHT_LABELS[key]}: valor próprio desta operação (não segue o setup)."
+                if override else f"{op.HEIGHT_LABELS[key]}: usando o padrão do Setup."
+            )
+
+    @staticmethod
+    def _set_height_face_text(combo: Any, label: str | None) -> None:
+        idx = combo.findData("face")
+        if idx >= 0:
+            combo.setItemText(idx, f"Face: {label}" if label else "Face selecionada…")
+            combo.setItemData(idx, "Clique no modelo para escolher/trocar a face" if label else "Clique no modelo para escolher uma face", QtCore.Qt.ToolTipRole)
+
+    def _on_height_combo_changed(self, key: str) -> None:
+        if self._loading or self._syncing_heights:
+            return
+        widgets = self._height_widgets.get(key)
+        if widgets is None:
+            return
+        if str(widgets["from"].currentData()) != "face":
+            self._height_face_data.pop(key, None)
+            self._set_height_face_text(widgets["from"], None)
+            self._on_height_field_changed(key)
+            return
+        # Escolher/trocar a face: fecha o painel modal e abre o seletor no viewport.
+        if self.isModal() and self._gui is not None and hasattr(self._gui, "getMainWindow"):
+            self._pending_pick = ("op_height", key)
+            self.done(2)
+            return
+        self._set_status("Escolha uma face no viewport (disponível na interface gráfica do FreeCAD).", "warn")
+        self._on_height_reset(key)
+
+    def _on_height_field_changed(self, key: str) -> None:
+        if self._loading or self._syncing_heights:
+            return
+        if not self._height_overrides.get(key, False):
+            self._height_overrides[key] = True
+            self._apply_height_reset_state(key)
+        self._on_changed()
+
+    def _apply_height_reset_state(self, key: str) -> None:
+        widgets = self._height_widgets.get(key)
+        if widgets is None:
+            return
+        override = bool(self._height_overrides.get(key, False))
+        widgets["reset"].setEnabled(override)
+        widgets["reset"].setToolTip(
+            "Esta altura é uma exceção da operação. Clique para voltar ao padrão do setup."
+            if override else "Seguindo o padrão definido no Setup."
+        )
+
+    def _on_height_reset(self, key: str) -> None:
+        if self._loading or self._syncing_heights:
+            return
+        self._height_overrides[key] = False
+        self._height_face_data.pop(key, None)
+        spec = self._setup_height_defaults()[key]
+        widgets = self._height_widgets[key]
+        self._syncing_heights = True
+        try:
+            self._set_combo(widgets["from"], spec["from"])
+            widgets["offset"].blockSignals(True)
+            widgets["offset"].setValue(float(spec.get("offset", 0.0)))
+            widgets["offset"].blockSignals(False)
+            if spec.get("from") == "face" and isinstance(spec.get("face_ref"), (list, tuple)) and len(spec["face_ref"]) == 2:
+                ref = [str(spec["face_ref"][0]), str(spec["face_ref"][1])]
+                obj = self._doc.getObject(ref[0]) if hasattr(self._doc, "getObject") else None
+                label = f"{getattr(obj, 'Label', ref[0])} · {ref[1]}"
+                self._height_face_data[key] = {"ref": ref, "face_z": float(spec.get("face_z", 0.0) or 0.0), "label": label}
+                self._set_height_face_text(widgets["from"], label)
+            else:
+                self._set_height_face_text(widgets["from"], None)
+        finally:
+            self._syncing_heights = False
+        self._apply_height_reset_state(key)
+        self._on_changed()
+
+    def _collect_params(self) -> dict[str, Any]:
+        heights = {}
+        for key, widgets in self._height_widgets.items():
+            entry = {
+                "from": str(widgets["from"].currentData()),
+                "offset": float(widgets["offset"].value()),
+                "override": bool(self._height_overrides.get(key, False)),
+            }
+            if entry["from"] == "face":
+                face = self._height_face_data.get(key)
+                if face is not None:
+                    entry["face_ref"] = list(face["ref"])
+                    entry["face_z"] = float(face["face_z"])
+            heights[key] = entry
+        params = {
+            "geometry": {
+                "side": str(self.side_combo.currentData()),
+                "direction": str(self.direction_combo.currentData()),
+                "compensation": str(self.compensation_combo.currentData()),
+            },
+            "cutting": {
+                "preset": self.preset_edit.text().strip() or "Padrão",
+                "rpm": int(self.rpm_spin.value()),
+                "feed_per_tooth": float(self.fz_spin.value()),
+                "plunge_feed": float(self.plunge_feed_spin.value()),
+                "ramp_feed": float(self.ramp_feed_spin.value()),
+                "coolant": str(self.coolant_combo.currentData()),
+            },
+            "heights": heights,
+            "passes": {
+                "multiple_depths": bool(self.multiple_depths_check.isChecked()),
+                "max_stepdown": float(self.max_stepdown_spin.value()),
+                "stepover": float(self.stepover_spin.value()),
+                "stock_to_leave_radial": float(self.stock_radial_spin.value()),
+                "stock_to_leave_axial": float(self.stock_axial_spin.value()),
+                "finish_passes": int(self.finish_passes_spin.value()),
+                "finish_stepover": float(self.finish_stepover_spin.value()),
+            },
+            "linking": {
+                "lead_in_type": str(self.lead_in_combo.currentData()),
+                "lead_in_size": float(self.lead_in_size_spin.value()),
+                "lead_out_type": str(self.lead_out_combo.currentData()),
+                "lead_out_size": float(self.lead_out_size_spin.value()),
+                "overlap": float(self.overlap_spin.value()),
+                "ramp_type": str(self.ramp_combo.currentData()),
+                "ramp_angle": float(self.ramp_angle_spin.value()),
+                "ramp_length": float(self.ramp_length_spin.value()),
+                "helix_diameter": float(self.helix_diameter_spin.value()),
+                "every_pass": bool(self.every_pass_check.isChecked()),
+                "entry": self._collect_point_params("entry"),
+                "exit": self._collect_point_params("exit"),
+            },
+        }
+        return op.merge_parameters(params)
+
+    # ============================================================ eventos
+    def _on_name_changed(self, *_args: Any) -> None:
+        if not self._loading:
+            self._on_changed()
+
+    def _on_kind_changed(self, *_args: Any) -> None:
+        if self._loading or self._op is not None:
+            return
+        kind = str(self.kind_combo.currentData())
+        if self.name_edit.text().strip() == self._auto_name:
+            self._auto_name = camdoc._unique_numbered_label(self._doc, operations.op_type_label(kind))
+            self.name_edit.blockSignals(True)
+            self.name_edit.setText(self._auto_name)
+            self.name_edit.blockSignals(False)
+        self._on_changed()
+
+    def _on_tool_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        self._on_changed()
+
+    def _on_setup_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        # Alturas herdadas passam a mostrar o padrão do novo setup; overrides ficam.
+        self._apply_height_widgets(self._collect_params())
+        self._on_changed()
+
+    def _on_apply_tool_data(self) -> None:
+        tool = self._get_tool()
+        if tool is None:
+            self._set_status("Selecione uma ferramenta primeiro.", "error")
+            return
+        data = self._get_tool_data() or {}
+        rows = data.get("cutting_data") or []
+        if not rows:
+            self._set_status("A ferramenta selecionada não tem dados de corte cadastrados.", "warn")
+            return
+        row = rows[0]
+        flutes = max(1, int(data.get("flutes", 1)))
+        rpm = int(row.get("rpm", 0))
+        fz = float(row.get("feed_per_tooth", 0.0))
+        base_feed = max(50.0, rpm * flutes * fz) if rpm and fz else 0.0
+        self.preset_edit.setText(str(row.get("name") or MATERIALS.get(str(row.get("material")), "Padrão")))
+        self.rpm_spin.setValue(rpm)
+        self.fz_spin.setValue(fz)
+        if float(row.get("plunge_feed", 0.0)) > 0.0:
+            self.plunge_feed_spin.setValue(float(row["plunge_feed"]))
+        else:
+            self.plunge_feed_spin.setValue(round(base_feed * 0.5, 1))
+        if float(row.get("ramp_feed", 0.0)) > 0.0:
+            self.ramp_feed_spin.setValue(float(row["ramp_feed"]))
+        else:
+            self.ramp_feed_spin.setValue(round(base_feed * 0.6, 1))
+        self._set_combo(self.coolant_combo, row.get("coolant", "flood"))
+        if float(row.get("stepover", 0.0)) > 0.0:
+            self.stepover_spin.setValue(float(row["stepover"]))
+        if float(row.get("stepdown", 0.0)) > 0.0:
+            self.max_stepdown_spin.setValue(float(row["stepdown"]))
+        self._on_changed()
+        self._set_status("Dados de corte da ferramenta aplicados à operação.", "info")
+
+    def _open_tool_manager(self) -> None:
+        before = {tool.Name for tool in camdoc.job_tools(self._job)}
+        dialog = ToolManagerDialog(shared_catalog(), parent=None, freecad_gui=self._gui)
+        dialog.exec_()
+        after_tools = sorted(camdoc.job_tools(self._job), key=lambda o: int(getattr(o, "Number", 0)))
+        new_tools = [tool for tool in after_tools if tool.Name not in before]
+        self._populate_tools(new_tools[0].Name if new_tools else str(self.tool_combo.currentData() or ""))
+        if new_tools:
+            self._on_tool_changed()
+            self._set_status(f'Ferramenta "{new_tools[0].ToolName}" inserida e selecionada.', "info")
+        else:
+            self._on_changed()
+
+    def _update_enabled_states(self) -> None:
+        multiple = self.multiple_depths_check.isChecked()
+        self.max_stepdown_spin.setEnabled(multiple)
+        lead_in = str(self.lead_in_combo.currentData())
+        self.lead_in_size_spin.setEnabled(lead_in != "none")
+        lead_out = str(self.lead_out_combo.currentData())
+        self.lead_out_size_spin.setEnabled(lead_out != "none")
+        self.overlap_spin.setEnabled(lead_out != "none" or lead_in != "none")
+        ramp = str(self.ramp_combo.currentData())
+        self.ramp_angle_spin.setEnabled(ramp != "none")
+        self.ramp_length_spin.setEnabled(ramp in ("linear", "zigzag"))
+        self.helix_diameter_spin.setEnabled(ramp == "helix")
+        self.every_pass_check.setEnabled(ramp != "none")
+
+    def _set_status(self, text: str, kind: str = "info") -> None:
+        object_name = {"info": "StatusInfo", "warn": "StatusWarn", "error": "StatusError"}.get(kind, "StatusInfo")
+        self.status_label.setObjectName(object_name)
+        self.status_label.setText(text)
+        self.status_label.style().unpolish(self.status_label)
+        self.status_label.style().polish(self.status_label)
+
+    def _on_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        self._update_enabled_states()
+        params = self._collect_params()
+        tool_data = self._get_tool_data()
+        ctx = self._stock_context()
+        setup_obj = self._get_setup()
+        summary = op.computed_summary(params, tool_data, ctx, setup=setup_obj)
+        errors = op.validate_parameters(params, tool_data, ctx, setup=setup_obj)
+        for key, widgets in self._height_widgets.items():
+            widgets["z"].setToolTip(
+                f"{op.HEIGHT_LABELS[key]}: valor próprio desta operação (não segue o setup)."
+                if self._height_overrides.get(key, False)
+                else f"{op.HEIGHT_LABELS[key]}: usando o padrão do Setup."
+            )
+        warnings = summary["warnings"]
+
+        # Alturas resolvidas e diagrama
+        for key, z in summary["heights"].items():
+            widgets = self._height_widgets[key]
+            widgets["z"].setText(f"Z = {z:.2f} mm")
+            spec = params["heights"][key]
+            widgets["z"].setToolTip(
+                f"{op.REFERENCE_LABELS.get(spec['from'], spec['from'])} {'+' if spec['offset'] >= 0 else '−'} "
+                f"{abs(spec['offset']):.2f} mm = Z {z:.2f} mm"
+            )
+        self.heights_diagram.set_levels(summary["heights"], ctx)
+
+        # Ferramenta / prévia
+        tool = self._get_tool()
+        if tool_data:
+            self.preview.set_tool(tool_data)
+            self.tool_card.setText(
+                f"T{int(tool_data.get('number', 0)):02d} · {tool_data.get('name', '')} — "
+                f"{tool_type_label(tool_data)} Ø{float(tool_data.get('diameter', 0.0)):.2f} mm, "
+                f"{int(tool_data.get('flutes', 0))} canais, corte {float(tool_data.get('flute_length', 0.0)):.1f} mm"
+            )
+            self.apply_tool_btn.setEnabled(True)
+        else:
+            self.preview.set_tool(None)
+            self.tool_card.setText("Nenhuma ferramenta selecionada. Use “Inserir ferramenta…” para abrir o gerenciador.")
+            self.apply_tool_btn.setEnabled(False)
+
+        self.feed_rate_label.setText(
+            f"{summary['feed_rate']:.0f} mm/min" if summary["feed_rate"] > 0 else "— (informe rotação, canais e avanço)"
+        )
+        self.passes_count_label.setText(
+            f"{summary['passes']} passe(s) · profundidade total {summary['total_depth']:.2f} mm"
+            if summary["passes"] > 0 else f"0 passes · profundidade total {summary['total_depth']:.2f} mm"
+        )
+
+        # Resumo lateral
+        linking = params["linking"]
+        passes_cfg = params["passes"]
+        lines = [
+            f"<b>{self.name_edit.text().strip() or operations.op_type_label(str(self.kind_combo.currentData()))}</b>",
+            f"<span style='color:#64748B'>{operations.op_type_label(str(self.kind_combo.currentData()))}</span>",
+            "",
+            f"<b>Avanço:</b> {summary['feed_rate']:.0f} mm/min",
+            f"<b>Profundidade:</b> {summary['total_depth']:.2f} mm em {summary['passes']} passe(s)",
+            f"<b>Topo / fundo:</b> {summary['heights']['top']:.2f} / {summary['heights']['bottom']:.2f} mm",
+            f"<b>Passo lateral:</b> {float(passes_cfg['stepover']):.2f} mm · sobremetal {float(passes_cfg['stock_to_leave_radial']):.2f} radial",
+            f"<b>Entrada:</b> {op.LEAD_TYPES.get(linking['lead_in_type'], '?')}"
+            + (f" {float(linking['lead_in_size']):.2f} mm" if linking["lead_in_type"] != "none" else ""),
+            f"<b>Saída:</b> {op.LEAD_TYPES.get(linking['lead_out_type'], '?')}"
+            + (f" {float(linking['lead_out_size']):.2f} mm" if linking["lead_out_type"] != "none" else ""),
+            f"<b>Rampa:</b> {op.RAMP_TYPES.get(linking['ramp_type'], '?')}"
+            + (
+                f" {float(linking['ramp_angle']):.2f}° · {float(linking['ramp_length']):.2f} mm"
+                if linking["ramp_type"] in ("linear", "zigzag")
+                else (f" Ø{float(linking['helix_diameter']):.2f} mm" if linking["ramp_type"] == "helix" else "")
+            ),
+        ]
+        for which, label in (("entry", "Ponto de entrada do contorno"), ("exit", "Ponto de saída do contorno")):
+            point = linking.get(which) if isinstance(linking.get(which), dict) else {}
+            mode = str(point.get("mode") or "auto")
+            if mode == "auto":
+                text = "Automático"
+            else:
+                kind_label = "absoluto" if mode == "absolute" else "clicado"
+                text = (
+                    f"{kind_label}: X {float(point.get('x', 0.0)):.2f} · "
+                    f"Y {float(point.get('y', 0.0)):.2f} · Z {float(point.get('z', 0.0)):.2f} mm"
+                )
+            lines.append(f"<b>{label}:</b> {text}")
+        self.summary_label.setText("<br>".join(lines))
+
+        self._update_geometry_info()
+        if errors:
+            self.warning_label.setObjectName("StatusError")
+            self.warning_label.setText("Erro: " + errors[0] + (f" (+{len(errors) - 1})" if len(errors) > 1 else ""))
+            self.warning_label.setToolTip("\n".join(errors))
+        elif warnings:
+            self.warning_label.setObjectName("StatusWarn")
+            self.warning_label.setText("Aviso: " + warnings[0])
+            self.warning_label.setToolTip("\n".join(warnings))
+        else:
+            self.warning_label.setObjectName("StatusWarn")
+            self.warning_label.setText("")
+            self.warning_label.setToolTip("")
+        self.warning_label.setVisible(bool(errors or warnings))
+        self.warning_label.style().unpolish(self.warning_label)
+        self.warning_label.style().polish(self.warning_label)
+        if errors:
+            if self.status_label.text() != "Corrija os campos indicados antes de salvar.":
+                self._set_status("Corrija os campos indicados antes de salvar.", "error")
+        elif self.status_label.objectName() == "StatusError" or not self.status_label.text():
+            self._set_status("Pronto para salvar.", "info")
+
+    # ------------------------------------------------- seleção de geometria
+    def _kind(self) -> str:
+        return str(self.kind_combo.currentData() or "")
+
+    def _contour_refs(self) -> list[list[str]]:
+        contour = self._geometry.get("contour") if isinstance(self._geometry, dict) else None
+        refs = contour.get("refs") if isinstance(contour, dict) else []
+        out: list[list[str]] = []
+        for ref in refs or []:
+            if isinstance(ref, (list, tuple)) and len(ref) == 2:
+                out.append([str(ref[0]), str(ref[1])])
+        return out
+
+    def _selection_refs(self) -> list[list[str]]:
+        if self._kind() == "mill_drill":
+            source = self._geometry.get("holes_source") if isinstance(self._geometry, dict) else None
+            refs = source.get("refs") if isinstance(source, dict) else []
+            out: list[list[str]] = []
+            for ref in refs or []:
+                if isinstance(ref, (list, tuple)) and len(ref) == 2:
+                    out.append([str(ref[0]), str(ref[1])])
+            return out
+        return self._contour_refs()
+
+    def _filtered_holes(self) -> tuple[list[dict[str, Any]], float, float, list[dict[str, Any]]]:
+        holes = self._geometry.get("holes") if isinstance(self._geometry, dict) else []
+        if not isinstance(holes, list):
+            holes = []
+        valid = [h for h in holes if isinstance(h, dict)]
+        try:
+            d_min = float(self.diameter_min_spin.value())
+            d_max = float(self.diameter_max_spin.value())
+        except Exception:
+            d_min, d_max = 0.0, 1000.0
+        if d_max < d_min:
+            d_min, d_max = d_max, d_min
+        selected = []
+        for hole in valid:
+            try:
+                diameter = float(hole.get("diameter", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if d_min - 1e-6 <= diameter <= d_max + 1e-6:
+                selected.append(hole)
+        return selected, d_min, d_max, valid
+
+    def _refresh_geometry_list(self) -> None:
+        if not hasattr(self, "contour_list"):
+            return
+        self.contour_list.clear()
+        kind = self._kind()
+        if kind == "mill_drill":
+            refs = self._selection_refs()
+            selected, d_min, d_max, all_holes = self._filtered_holes()
+            if not refs:
+                item = QtWidgets.QListWidgetItem("Nenhuma face ou aresta selecionada para furação")
+                item.setForeground(QtGui.QColor("#77889B"))
+                self.contour_list.addItem(item)
+            elif not all_holes:
+                item = QtWidgets.QListWidgetItem("Nenhum furo detectado na seleção (use face com furos internos ou aresta circular)")
+                item.setForeground(QtGui.QColor("#A15C00"))
+                self.contour_list.addItem(item)
+            elif not selected:
+                item = QtWidgets.QListWidgetItem(
+                    f"Nenhum furo na faixa Ø {d_min:.2f}–Ø {d_max:.2f} mm ({len(all_holes)} detectado(s))"
+                )
+                item.setForeground(QtGui.QColor("#A15C00"))
+                self.contour_list.addItem(item)
+            else:
+                ctx = self._stock_context()
+                ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
+                for hole in selected:
+                    try:
+                        text = (
+                            f"Ø {float(hole.get('diameter', 0.0)):.2f} mm  ·  "
+                            f"X {float(hole.get('x', 0.0)) - ox:.2f}  Y {float(hole.get('y', 0.0)) - oy:.2f}"
+                        )
+                        if hole.get("label"):
+                            text += f"   ({hole.get('label')})"
+                    except (TypeError, ValueError):
+                        text = str(hole)
+                    self.contour_list.addItem(QtWidgets.QListWidgetItem(text))
+            self._update_geometry_info()
+            return
+
+        refs = self._contour_refs()
+        if not refs:
+            item = QtWidgets.QListWidgetItem("Nenhuma geometria selecionada")
+            item.setForeground(QtGui.QColor("#77889B"))
+            self.contour_list.addItem(item)
+        else:
+            for obj_name, sub in refs:
+                obj = self._doc.getObject(obj_name) if hasattr(self._doc, "getObject") else None
+                if obj is None:
+                    item = QtWidgets.QListWidgetItem(f"{obj_name}  ·  {sub}  (referência perdida)")
+                    item.setForeground(QtGui.QColor("#C0273A"))
+                else:
+                    item = QtWidgets.QListWidgetItem(f"{obj.Label}  ·  {sub}")
+                self.contour_list.addItem(item)
+        self._update_geometry_info()
+
+    def _geometry_info_text(self) -> str:
+        kind = self._kind()
+        if kind == "mill_drill":
+            refs = self._selection_refs()
+            if not refs:
+                return (
+                    "Clique em “Selecionar no modelo” e escolha no viewport uma face (os furos internos circulares dela "
+                    "são detectados) ou arestas circulares (Edge) dos furos. Combine com o filtro de diâmetro acima para "
+                    "pegar todos os furos na faixa. Depois salve para gerar a furação."
+                )
+            selected, d_min, d_max, all_holes = self._filtered_holes()
+            if not all_holes:
+                return (
+                    "A seleção não tem furos circulares detectáveis. Selecione a face onde os furos abrem (os laços "
+                    "internos circulares viram furos) ou arestas circulares."
+                )
+            if not selected:
+                return (
+                    f"{len(all_holes)} furo(s) detectado(s), mas nenhum na faixa Ø {d_min:.2f}–Ø {d_max:.2f} mm. "
+                    "Ajuste o filtro de diâmetro."
+                )
+            ctx = self._stock_context()
+            ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
+            parts = []
+            for hole in selected[:6]:
+                parts.append(
+                    f"Ø {float(hole.get('diameter', 0.0)):.2f} @ ({float(hole.get('x', 0.0)) - ox:.2f}, {float(hole.get('y', 0.0)) - oy:.2f})"
+                )
+            more = "…" if len(selected) > 6 else ""
+            return (
+                f"{len(selected)} de {len(all_holes)} furo(s) na faixa Ø {d_min:.2f}–Ø {d_max:.2f} mm: "
+                + ", ".join(parts) + more + ". Ao salvar, a furação é gerada."
+            )
+        if kind == "mill_contour_2d":
+            refs = self._contour_refs()
+            if not refs:
+                return (
+                    "Clique em “Selecionar no modelo” e escolha no viewport: uma face (usa o contorno externo dela), "
+                    "um sketch fechado, ou arestas (Edge) de um laço fechado. Depois clique em “Concluir seleção”. "
+                    "O corte é feito no plano XY; topo e fundo vêm da aba Alturas."
+                )
+            names = ", ".join(f"{obj}:{sub}" for obj, sub in refs[:6])
+            more = "…" if len(refs) > 6 else ""
+            return (
+                f"{len(refs)} elemento(s) selecionado(s): {names}{more}. O contorno precisa estar fechado; "
+                "ao salvar, a trajetória é gerada e mostrada no viewport."
+            )
+        hints = {
+            "mill_chamfer_2d": "Selecione uma face, um sketch fechado ou arestas do contorno a chanfrar (a mesma seleção do Contorno 2D).",
+            "mill_pocket_2d": "Selecione a face de fundo da cavidade, um sketch fechado ou o contorno da cavidade.",
+            "mill_face": "Selecione a(s) face(s) planas a facear ou um sketch que limite a região.",
+            "mill_slot": "Selecione as arestas do canal (abertas ou fechadas) ou um sketch do canal.",
+        }
+        refs = self._contour_refs()
+        intro = hints.get(kind, "Selecione a geometria da operação no modelo.")
+        if not refs:
+            return intro + " A seleção no viewport já está habilitada; a geração de trajetória desta estratégia entra em etapa posterior."
+        names = ", ".join(f"{obj}:{sub}" for obj, sub in refs[:6])
+        more = "…" if len(refs) > 6 else ""
+        return (
+            f"{len(refs)} elemento(s) selecionado(s): {names}{more}. A geração de trajetória desta estratégia "
+            "ainda não foi implementada (disponível nesta etapa: Contorno 2D e Furação); a seleção fica guardada na operação."
+        )
+
+    def _update_geometry_info(self, *_args: Any) -> None:
+        kind = self._kind()
+        is_drill = kind == "mill_drill"
+        has_geometry = bool(self._selection_refs()) or (is_drill and bool(self._geometry.get("holes")))
+        if hasattr(self, "geometry_info"):
+            self.geometry_info.setText(self._geometry_info_text())
+        if hasattr(self, "select_contour_btn"):
+            self.select_contour_btn.setEnabled(kind in MILLING_KINDS)
+            self.select_contour_btn.setText("Selecionar faces / furos…" if is_drill else "Selecionar no modelo")
+            self.clear_contour_btn.setEnabled(bool(has_geometry))
+            self.contour_list.setEnabled(True)
+        if hasattr(self, "diameter_filter_widget"):
+            self.diameter_filter_widget.setVisible(is_drill)
+        is_2d_contour_like = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot")
+        for attr in ("side_combo", "direction_combo", "compensation_combo"):
+            combo = getattr(self, attr, None)
+            if combo is not None:
+                combo.setEnabled(is_2d_contour_like)
+
+    def _on_diameter_filter_changed(self, *_args: Any) -> None:
+        if self._loading or self._kind() != "mill_drill":
+            return
+        if not isinstance(self._geometry, dict):
+            self._geometry = {}
+        self._geometry["diameter_min"] = float(self.diameter_min_spin.value())
+        self._geometry["diameter_max"] = float(self.diameter_max_spin.value())
+        self._refresh_geometry_list()
+        self._on_changed()
+
+    def _set_contour_refs(self, refs: list[Any]) -> None:
+        clean = []
+        for ref in refs or []:
+            if isinstance(ref, (list, tuple)) and len(ref) == 2:
+                pair = [str(ref[0]), str(ref[1])]
+                if pair not in clean:
+                    clean.append(pair)
+        if not isinstance(self._geometry, dict):
+            self._geometry = {}
+        self._geometry["contour"] = {"refs": clean}
+        self._refresh_geometry_list()
+        self._on_changed()
+
+    def _on_clear_contour(self) -> None:
+        if not self._selection_refs() and not self._geometry.get("holes"):
+            return
+        if self._kind() == "mill_drill":
+            self._geometry = {}
+            self._refresh_geometry_list()
+            self._on_changed()
+        else:
+            self._set_contour_refs([])
+        if self._op is not None:
+            try:
+                viewport_preview.clear_toolpath(self._op)
+            except Exception:
+                pass
+        self._set_status("Geometria removida da operação.", "info")
+
+    def _on_select_contour(self) -> None:
+        if self._gui is None or not hasattr(self._gui, "getMainWindow"):
+            self._set_status("A seleção no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
+            return
+        if self.isModal():
+            self._pending_select = True
+            self.done(2)
+            return
+        try:
+            window = self._gui.getMainWindow()
+        except Exception:
+            window = None
+        self._was_modal = False
+        self.hide()
+        bar = ContourSelectionBar(self._doc, self._selection_refs(), parent=None, freecad_gui=self._gui)
+        self._selection_bar = bar
+        bar.finished.connect(lambda result, b=bar: self._on_contour_selection_finished(result, b))
+        bar.show()
+        bar.raise_()
+        bar.activateWindow()
+
+    def _on_contour_selection_finished(self, result: int, bar: Any) -> None:
+        refs = []
+        try:
+            if result == QtWidgets.QDialog.Accepted:
+                refs = bar.selected_refs()
+        except Exception:
+            refs = []
+        self._selection_bar = None
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if result == QtWidgets.QDialog.Accepted:
+            self._apply_selected_contour_refs(refs)
+        else:
+            self._on_changed()
+
+    # ============================================================ salvar
+    def _on_accept(self) -> None:
+        params = self._collect_params()
+        tool_data = self._get_tool_data()
+        ctx = self._stock_context()
+        errors = op.validate_parameters(params, tool_data, ctx, setup=self._get_setup())
+        name = self.name_edit.text().strip()
+        if not name:
+            errors.insert(0, "Informe um nome para a operação.")
+        kind = str(self.kind_combo.currentData())
+        if kind == "mill_contour_2d" and not self._contour_refs():
+            errors.insert(0, "Selecione o contorno no modelo (aba Geometria) antes de salvar.")
+        if kind == "mill_drill":
+            if not self._selection_refs():
+                errors.insert(0, "Selecione faces com furos ou arestas circulares (aba Geometria) antes de salvar.")
+            elif not self._filtered_holes()[0]:
+                all_holes = self._filtered_holes()[3]
+                if all_holes:
+                    errors.insert(0, "Nenhum furo na faixa de diâmetro selecionada. Ajuste o filtro de diâmetro.")
+                else:
+                    errors.insert(0, "Nenhum furo foi detectado na seleção. Escolha uma face com furos internos ou arestas circulares.")
+            else:
+                self._geometry["diameter_min"] = float(self.diameter_min_spin.value())
+                self._geometry["diameter_max"] = float(self.diameter_max_spin.value())
+        if errors:
+            self._set_status("Corrija os erros antes de salvar.", "error")
+            QtWidgets.QMessageBox.warning(
+                self, "Não foi possível salvar a operação",
+                "Corrija os pontos abaixo:\n\n" + "\n".join(f"• {msg}" for msg in errors),
+            )
+            return
+        tool_obj = self._get_tool()
+        setup_obj = self._get_setup()
+        gen_result: dict[str, Any] | None = None
+        try:
+            if setup_obj is None:
+                setup_obj = camdoc.add_setup(self._doc, self._job)
+            if self._op is None:
+                operation = camdoc.add_operation(
+                    self._doc, kind, job=self._job, setup=setup_obj, tool=tool_obj,
+                    label=name, parameters=params,
+                )
+                self.created_operation = operation
+            else:
+                operation = self._op
+                operation.Setup = setup_obj
+                operation.Tool = tool_obj
+                operation.Proxy.set_parameters(operation, params)
+                if name != operation.Label:
+                    operation.Label = camdoc._unique_plain_label(self._doc, name)
+            operation.Proxy.set_geometry(operation, self._geometry)
+            if kind in ("mill_contour_2d", "mill_drill"):
+                gen_result = generate_operation(operation)
+                if gen_result.get("ok"):
+                    viewport_preview.show_toolpath(
+                        operation, gen_result.get("moves", []), origin=gen_result.get("origin")
+                    )
+                else:
+                    viewport_preview.clear_toolpath(operation)
+            else:
+                operation.ToolpathJson = "[]"
+                operation.Status = "Rascunho"
+                operation.StatusMessage = (
+                    "Seleção guardada. Geração desta estratégia ainda não implementada; "
+                    "disponível nesta etapa: Contorno 2D e Furação."
+                )
+            self._doc.recompute()
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Não foi possível salvar a operação", str(exc))
+            return
+        if gen_result is not None and not gen_result.get("ok"):
+            QtWidgets.QMessageBox.warning(
+                self, "Operação salva, mas a trajetória não foi gerada",
+                str(gen_result.get("error", "Falha ao gerar a trajetória."))
+                + "\n\nA operação ficou com estado Erro na árvore; edite-a para corrigir.",
+            )
+        self.accept()
+
+    def reject(self) -> None:
+        super().reject()
+
+
+def new_operation_dialog(doc: Any, job: Any, *, parent: Any | None = None,
+                         freecad_gui: Any | None = None) -> OperationDialog:
+    return OperationDialog(doc, job, None, parent=parent, freecad_gui=freecad_gui)
+
+
+def edit_operation(operation: Any) -> bool:
+    """Abre o painel para uma operação existente (usado no duplo clique)."""
+    import FreeCADGui as Gui  # type: ignore
+
+    doc = operation.Document
+    job = next((o for o in getattr(operation, "InList", []) if hasattr(o, "ActiveSetup")), None) or camdoc.ensure_job(doc)
+    dialog = OperationDialog(doc, job, operation, parent=None, freecad_gui=Gui)
+    dialog.exec_()
+    return True

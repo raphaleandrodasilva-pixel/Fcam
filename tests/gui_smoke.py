@@ -1,0 +1,293 @@
+"""Teste de fumaça da workbench no FreeCAD com interface gráfica.
+
+Roda com QT_QPA_PLATFORM=offscreen via scripts/test_gui.sh. Verifica se o
+addon é carregado pelo FreeCAD, se a workbench aparece, se os comandos são
+registrados e se a árvore CAM e o gerenciador de ferramentas funcionam.
+"""
+
+import os
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+ROOT = os.environ.get("FCAM_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+STATUS = 0
+try:
+    import FreeCAD
+    import FreeCADGui as Gui
+    from PySide6 import QtWidgets
+
+    def process_events(rounds=8):
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+
+    workbenches = Gui.listWorkbenches()
+    assert "FcamWorkbench" in workbenches, "Workbench FcamWorkbench não registrada"
+    Gui.activateWorkbench("FcamWorkbench")
+    commands = sorted(c for c in Gui.listCommands() if c.startswith("Fcam_"))
+    for name in ("Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager"):
+        assert name in commands, f"Comando ausente: {name}"
+
+    window = Gui.getMainWindow()
+    window.resize(1280, 800)
+    process_events()
+
+    # A barra da workbench precisa ter os quatro comandos com ícones carregados.
+    toolbars = [tb for tb in window.findChildren(QtWidgets.QToolBar) if tb.windowTitle() == "Fcam CAM"]
+    assert toolbars, "Barra de ferramentas Fcam CAM não encontrada"
+    action_icons = {a.text(): a.icon() for a in toolbars[0].actions() if a.text()}
+    assert len(action_icons) == 4, sorted(action_icons)
+    for label, icon in action_icons.items():
+        assert not icon.isNull(), f"Ícone ausente na barra para: {label}"
+
+    Gui.runCommand("Fcam_NewJob")
+    process_events()
+
+    doc = FreeCAD.ActiveDocument
+    assert doc is not None
+    from fcam import document as camdoc
+
+    job = camdoc.find_job(doc)
+    assert job is not None and job.Label == "Trabalho CAM", job.Label if job else None
+    # "Novo setup" e "Nova operação" abrem painéis modais; aqui a árvore é
+    # criada pela mesma API de documento para testar a workbench sem bloquear.
+    camdoc.add_setup(doc, job)
+    from fcam.library import ToolCatalog
+    from fcam.paths import STARTER_LIBRARY
+
+    starter_tools = ToolCatalog(user_path=os.path.join(tempfile.gettempdir(), "fcam_gui_user.fctools")).all_tools()
+    tool = camdoc.add_tool(doc, starter_tools[1], job)
+    camdoc.add_operation(doc, "mill_contour_2d", job=job, tool=tool)
+    process_events()
+    setups = camdoc.job_setups(job)
+    tools = camdoc.job_tools(job)
+    ops = camdoc.job_operations(job)
+    assert len(setups) == 1 and setups[0].Label == "Setup 1"
+    assert len(tools) == 1 and len(ops) == 1 and ops[0].Kind == "mill_contour_2d"
+
+    # Pasta Ferramentas dentro do Setup e visibilidade em cascata.
+    tools_group = setups[0].ToolsGroup
+    assert tools_group is not None and tools_group.Label == "Ferramentas"
+    assert tools_group in job.Group and tool in tools_group.Group
+    job_provider = job.ViewObject.Proxy
+    children = job_provider.claimChildren()
+    assert setups[0] in children and ops[0] in children and tools_group not in children
+    setup_children = setups[0].ViewObject.Proxy.claimChildren()
+    assert setup_children == [tools_group], setup_children
+    assert tools_group.ViewObject.Proxy.claimChildren() == [tool]
+    assert tools_group.ViewObject.Proxy.getIcon().endswith("fcam_tools_folder.svg")
+    job.ViewObject.Visibility = False
+    process_events()
+    assert not job.ViewObject.Visibility
+    assert not setups[0].ViewObject.Visibility and not tools_group.ViewObject.Visibility
+    assert not tool.ViewObject.Visibility and not ops[0].ViewObject.Visibility
+    job.ViewObject.Visibility = True
+    process_events()
+    assert setups[0].ViewObject.Visibility and tools_group.ViewObject.Visibility
+    assert tool.ViewObject.Visibility and ops[0].ViewObject.Visibility
+
+    # ViewProviders e ícones personalizados na árvore.
+    for obj, expected_suffix in ((job, "fcam_job.svg"), (setups[0], "fcam_setup.svg"), (ops[0], "mill_contour.svg")):
+        provider = obj.ViewObject.Proxy
+        icon = provider.getIcon()
+        assert icon.endswith(expected_suffix), f"{obj.Name}: {icon}"
+        assert not obj.ViewObject.Icon.isNull(), f"ícone não carregou em {obj.Name}"
+
+    # Duplo clique (setEdit) precisa abrir o editor do setup e o painel da operação.
+    import fcam.operation_editor as operation_editor
+    import fcam.setup_editor as setup_editor
+
+    opened = []
+    original_edit_setup = setup_editor.edit_setup
+    original_edit_operation = operation_editor.edit_operation
+    try:
+        setup_editor.edit_setup = lambda obj: opened.append(("setup", obj.Label)) or True
+        operation_editor.edit_operation = lambda obj: opened.append(("operation", obj.Label)) or True
+        # FreeCAD 26.x usa doubleClicked(); versões anteriores usam setEdit().
+        assert setups[0].ViewObject.Proxy.doubleClicked(setups[0].ViewObject) is True
+        assert setups[0].ViewObject.Proxy.setEdit(setups[0].ViewObject, 0) is True
+        assert ops[0].ViewObject.Proxy.doubleClicked(ops[0].ViewObject) is True
+        assert ops[0].ViewObject.Proxy.setEdit(ops[0].ViewObject, 0) is True
+        assert opened == [("setup", "Setup 1"), ("setup", "Setup 1"), ("operation", "Contorno 2D 1"), ("operation", "Contorno 2D 1")], opened
+    finally:
+        setup_editor.edit_setup = original_edit_setup
+        operation_editor.edit_operation = original_edit_operation
+
+    import fcam.tool_editor as tool_editor
+
+    opened_tools = []
+    original_edit_tool = tool_editor.edit_tool
+    try:
+        tool_editor.edit_tool = lambda obj: opened_tools.append(obj.Label) or True
+        assert tool.ViewObject.Proxy.doubleClicked(tool.ViewObject) is True
+        assert tool.ViewObject.Proxy.setEdit(tool.ViewObject, 0) is True
+        assert opened_tools == [tool.Label, tool.Label], opened_tools
+    finally:
+        tool_editor.edit_tool = original_edit_tool
+
+    # Popup de combo no tema real do FreeCAD: fundo escuro e itens legíveis.
+    from fcam.setup_editor import SetupDialog
+    from fcam.tool_manager import FcamComboDelegate
+
+    b1 = doc.addObject("PartDesign::Body", "Body")
+    p1 = doc.addObject("PartDesign::AdditiveBox", "Pad")
+    b1.addObject(p1)
+    p1.Length, p1.Width, p1.Height = 60.0, 40.0, 10.0
+    b2 = doc.addObject("PartDesign::Body", "corpo2")
+    p2 = doc.addObject("PartDesign::AdditiveBox", "Pad001")
+    b2.addObject(p2)
+    p2.Length, p2.Width, p2.Height = 30.0, 20.0, 10.0
+    doc.recompute()
+    setup_dialog = SetupDialog(doc, job, None, parent=window, freecad_gui=Gui)
+    setup_dialog.show()
+    process_events()
+    combo_items = [setup_dialog.model_combo.itemText(i) for i in range(setup_dialog.model_combo.count())]
+    assert combo_items == ["Nenhum", "Body", "corpo2"], combo_items
+    assert isinstance(setup_dialog.model_combo.view().itemDelegate(), FcamComboDelegate)
+    setup_dialog.model_combo.showPopup()
+    process_events()
+    popup = setup_dialog.model_combo.view().window()
+    image = popup.grab().toImage()
+    sample = image.pixelColor(image.width() - 12, image.height() - 8)
+    assert sample.red() > 200 and sample.green() > 200 and sample.blue() > 200, (
+        f"fundo do popup deveria ser claro, veio {sample.name()}"
+    )
+    # O texto dos itens não pode ter a mesma cor do fundo: há pixels escuros no popup.
+    dark_pixels = 0
+    for px in range(0, image.width()):
+        for py in range(0, image.height()):
+            color = image.pixelColor(px, py)
+            if color.red() < 140 and color.green() < 150 and color.blue() < 180:
+                dark_pixels += 1
+    assert dark_pixels > 40, f"texto do popup sem contraste (pixels escuros={dark_pixels})"
+    setup_dialog.model_combo.hidePopup()
+    process_events()
+    setup_dialog._dirty = False
+    setup_dialog.reject()
+    process_events()
+
+    # Gerenciador de ferramentas aberto como janela não modal, no contexto da GUI.
+    from fcam.library import ToolCatalog
+    from fcam.tool_manager import ToolManagerDialog
+
+    with tempfile.TemporaryDirectory() as tmp:
+        catalog = ToolCatalog(user_path=Path(tmp) / "user.fctools")
+        dialog = ToolManagerDialog(catalog, parent=window, freecad_gui=Gui)
+        dialog.show()
+        process_events()
+        assert dialog.table.rowCount() == 15, dialog.table.rowCount()
+        assert not dialog.insert_btn.isEnabled()
+        dialog._set_checked_ids([dialog._current_id])
+        process_events()
+        assert dialog.insert_btn.isEnabled(), "Inserir no documento deveria estar habilitado com ferramenta marcada"
+        shot = os.environ.get("FCAM_GUI_SHOT")
+        if shot:
+            dialog.grab().save(shot)
+            process_events()
+        dialog._dirty = False
+        dialog.close()
+        process_events()
+
+    # Prévia nativa da trajetória (objetos Part::Feature temporários no viewport).
+    from fcam import viewport as viewport_preview
+
+    sample_moves = [
+        {"type": "rapid", "x": 0.0, "y": 0.0, "z": 10.0},
+        {"type": "cut", "x": 10.0, "y": 0.0, "z": 0.0},
+        {"type": "cut", "x": 10.0, "y": 10.0, "z": 0.0},
+        {"type": "retract", "x": 10.0, "y": 10.0, "z": 5.0},
+    ]
+    assert viewport_preview.show_toolpath(ops[0], sample_moves) is True
+    assert viewport_preview.has_overlay(ops[0])
+    entry = viewport_preview._OVERLAYS[(doc.Name, ops[0].Name)]
+    preview_group = entry["group"]
+    assert "Trajetória" in preview_group.Label and len(entry["objects"]) >= 2
+    assert all(not o.Shape.isNull() and len(o.Shape.Edges) >= 1 for o in entry["objects"])
+    # A pasta Trajetória pertence à operação (aninhada via claimChildren), não à
+    # raiz do trabalho: não entra no Group do trabalho para não duplicar na árvore.
+    assert ops[0].PreviewGroup == preview_group
+    assert preview_group not in job.Group
+    assert doc.getObject(preview_group.Name) is preview_group
+    assert ops[0].ViewObject.Proxy.claimChildren() == [preview_group]
+    assert preview_group not in job.ViewObject.Proxy.claimChildren()
+    # Em offscreen sem contexto GL, processar eventos com geometria visível no
+    # viewport trava a renderização 3D; os eventos são processados após limpar.
+    # Mostrar de novo (como ao reabrir/editar/salvar) substitui a prévia: nunca acumula pastas.
+    first_group_name = preview_group.Name
+    first_group = preview_group
+    assert viewport_preview.show_toolpath(ops[0], sample_moves) is True
+    preview_groups = [
+        o for o in doc.Objects
+        if str(getattr(o, "TypeId", "")) == "App::DocumentObjectGroup" and str(o.Label).startswith("Trajetória")
+    ]
+    assert len(preview_groups) == 1, [g.Label for g in preview_groups]
+    # O grupo antigo foi removido (se o nome interno foi reutilizado, é outro objeto).
+    stale_name = None
+    try:
+        stale_name = first_group.Name
+    except Exception:
+        stale_name = None
+    if stale_name is not None:
+        assert doc.getObject(first_group_name) is not first_group
+    preview_parts = [
+        o for o in doc.Objects
+        if str(getattr(o, "TypeId", "")) == "Part::Feature" and str(o.Name).startswith("FcamPreviewPart")
+    ]
+    assert len(preview_parts) >= 1 and len(set(p.Name for p in preview_parts)) == len(preview_parts)
+    assert ops[0].PreviewGroup == preview_groups[0]
+    assert job.ViewObject.Proxy.claimChildren().count(preview_groups[0]) == 0
+    preview_group = preview_groups[0]
+    # Simula duplicatas órfãs antigas: a próxima geração deve limpar as sobras.
+    orphan = doc.addObject("App::DocumentObjectGroup", "FcamOrphan")
+    orphan.Label = "Trajetória (antiga)"
+    job.addObject(orphan)
+    orphan_name = orphan.Name
+    old_preview_group = preview_group
+    assert viewport_preview.show_toolpath(ops[0], sample_moves) is True
+    assert doc.getObject(orphan_name) is None
+    old_preview_deleted = False
+    try:
+        old_preview_group.Name
+    except Exception:
+        old_preview_deleted = True
+    assert old_preview_deleted
+    preview_groups = [
+        o for o in doc.Objects
+        if str(getattr(o, "TypeId", "")) == "App::DocumentObjectGroup" and str(o.Label).startswith("Trajetória")
+    ]
+    assert len(preview_groups) == 1, [g.Label for g in preview_groups]
+    cleared_name = preview_groups[0].Name
+    viewport_preview.clear_toolpath(ops[0])
+    assert not viewport_preview.has_overlay(ops[0])
+    assert ops[0].PreviewGroup is None
+    assert ops[0].ViewObject.Proxy.claimChildren() == []
+    assert doc.getObject(cleared_name) is None
+    # A origem do WCS desloca a prévia para ficar junto do modelo no espaço global.
+    offset_moves = [
+        {"type": "cut", "x": 0.0, "y": 0.0, "z": 0.0},
+        {"type": "cut", "x": 10.0, "y": 5.0, "z": -2.0},
+    ]
+    assert viewport_preview.show_toolpath(ops[0], offset_moves, origin=[100.0, 200.0, 300.0]) is True
+    entry = viewport_preview._OVERLAYS[(doc.Name, ops[0].Name)]
+    box = entry["objects"][0].Shape.BoundBox
+    assert abs(box.XMin - 100.0) < 1e-6 and abs(box.XMax - 110.0) < 1e-6, (box.XMin, box.XMax)
+    assert abs(box.YMin - 200.0) < 1e-6 and abs(box.YMax - 205.0) < 1e-6
+    assert abs(box.ZMin - 298.0) < 1e-6 and abs(box.ZMax - 300.0) < 1e-6
+    viewport_preview.clear_toolpath(ops[0])
+
+    if os.environ.get("FCAM_GUI_SHOT"):
+        window.grab().save(os.environ["FCAM_GUI_SHOT"].replace(".png", "_main.png"))
+    os.write(2, b"GUI SMOKE OK\n")
+except Exception:
+    os.write(2, traceback.format_exc().encode("utf-8", "replace"))
+    STATUS = 1
+finally:
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        os._exit(STATUS)

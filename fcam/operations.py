@@ -1,0 +1,43 @@
+"""Registro das operações CAM.
+
+Nesta fase o registro guarda só identidade (rótulo, ícone e família). Os
+esquemas de parâmetros e os geradores entram nas próximas fases, mas os
+tipos já ficam estáveis para a árvore, o documento e os ícones.
+"""
+
+from __future__ import annotations
+
+OP_TYPES: dict[str, dict[str, str]] = {
+    # Fresamento
+    "mill_face": {"label": "Facear", "icon": "mill_face", "family": "milling"},
+    "mill_contour_2d": {"label": "Contorno 2D", "icon": "mill_contour", "family": "milling"},
+    "mill_pocket_2d": {"label": "Cavidade 2D", "icon": "mill_pocket", "family": "milling"},
+    "mill_drill": {"label": "Furação", "icon": "mill_drill", "family": "milling"},
+    "mill_slot": {"label": "Canal", "icon": "mill_slot", "family": "milling"},
+    "mill_chamfer_2d": {"label": "Chanfro 2D", "icon": "mill_chamfer", "family": "milling"},
+    # Torneamento
+    "lathe_face": {"label": "Facear (torno)", "icon": "lathe_face", "family": "turning"},
+    "lathe_profile": {"label": "Perfil externo", "icon": "lathe_profile", "family": "turning"},
+    "lathe_groove": {"label": "Canal (torno)", "icon": "lathe_groove", "family": "turning"},
+    "lathe_thread": {"label": "Rosca (torno)", "icon": "lathe_thread", "family": "turning"},
+    # Fio
+    "wire_contour": {"label": "Contorno (fio)", "icon": "wire_contour", "family": "wire"},
+}
+
+DEFAULT_OPERATION_KIND = "mill_contour_2d"
+
+
+def op_type_label(kind: str) -> str:
+    return OP_TYPES.get(kind, {}).get("label", kind or "Operação")
+
+
+def op_icon_name(kind: str) -> str:
+    return OP_TYPES.get(kind, {}).get("icon", "fcam_operation")
+
+
+def op_family(kind: str) -> str:
+    return OP_TYPES.get(kind, {}).get("family", "milling")
+
+
+def is_valid_kind(kind: str) -> bool:
+    return kind in OP_TYPES

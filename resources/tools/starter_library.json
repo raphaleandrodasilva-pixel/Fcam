@@ -1,0 +1,699 @@
+{
+  "format": "fcam-tools",
+  "version": 1,
+  "name": "Biblioteca padrão Fcam",
+  "description": "Ferramentas iniciais de fresamento, furação e rosqueamento. Cópia somente leitura; duplique para editar.",
+  "tools": [
+    {
+      "id": "builtin-em-1200-4f",
+      "name": "EM-1200-4F",
+      "number": 1,
+      "type": "flat_end_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa de topo reta Ø12 mm, 4 canais, para desbaste e acabamento.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 12.0,
+      "corner_radius": 0.0,
+      "flute_length": 30.0,
+      "overall_length": 80.0,
+      "shank_diameter": 12.0,
+      "flutes": 4,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT40 ER32",
+        "diameter": 50.0,
+        "length": 75.0,
+        "gauge_length": 60.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 7200,
+          "feed_per_tooth": 0.06,
+          "stepdown": 6.0,
+          "stepover": 6.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 3200,
+          "feed_per_tooth": 0.035,
+          "stepdown": 3.0,
+          "stepover": 4.8,
+          "coolant": "flood"
+        },
+        {
+          "material": "stainless_304",
+          "rpm": 2200,
+          "feed_per_tooth": 0.025,
+          "stepdown": 2.0,
+          "stepover": 3.6,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-em-1000-4f",
+      "name": "EM-1000-4F",
+      "number": 2,
+      "type": "flat_end_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa de topo reta Ø10 mm, 4 canais, uso geral.",
+      "notes": "",
+      "favorite": true,
+      "diameter": 10.0,
+      "corner_radius": 0.0,
+      "flute_length": 25.0,
+      "overall_length": 75.0,
+      "shank_diameter": 10.0,
+      "flutes": 4,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER32",
+        "diameter": 46.0,
+        "length": 70.0,
+        "gauge_length": 55.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 8000,
+          "feed_per_tooth": 0.05,
+          "stepdown": 5.0,
+          "stepover": 5.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 3500,
+          "feed_per_tooth": 0.03,
+          "stepdown": 2.5,
+          "stepover": 4.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "stainless_304",
+          "rpm": 2400,
+          "feed_per_tooth": 0.022,
+          "stepdown": 1.8,
+          "stepover": 3.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-em-0800-3f-alu",
+      "name": "EM-0800-3F-ALU",
+      "number": 3,
+      "type": "flat_end_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa de 3 canais para alumínio, grande saída de cavaco.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 8.0,
+      "corner_radius": 0.0,
+      "flute_length": 20.0,
+      "overall_length": 60.0,
+      "shank_diameter": 8.0,
+      "flutes": 3,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 10000,
+          "feed_per_tooth": 0.05,
+          "stepdown": 4.0,
+          "stepover": 4.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-em-0600-4f",
+      "name": "EM-0600-4F",
+      "number": 4,
+      "type": "flat_end_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa de topo reta Ø6 mm, 4 canais.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 6.0,
+      "corner_radius": 0.0,
+      "flute_length": 16.0,
+      "overall_length": 55.0,
+      "shank_diameter": 6.0,
+      "flutes": 4,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 10000,
+          "feed_per_tooth": 0.04,
+          "stepdown": 3.0,
+          "stepover": 3.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 4500,
+          "feed_per_tooth": 0.025,
+          "stepdown": 1.5,
+          "stepover": 2.4,
+          "coolant": "flood"
+        },
+        {
+          "material": "stainless_304",
+          "rpm": 3000,
+          "feed_per_tooth": 0.018,
+          "stepdown": 1.0,
+          "stepover": 1.8,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-em-0400-4f",
+      "name": "EM-0400-4F",
+      "number": 5,
+      "type": "flat_end_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa de topo reta Ø4 mm, 4 canais, para detalhes.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 4.0,
+      "corner_radius": 0.0,
+      "flute_length": 12.0,
+      "overall_length": 50.0,
+      "shank_diameter": 4.0,
+      "flutes": 4,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 12000,
+          "feed_per_tooth": 0.03,
+          "stepdown": 2.0,
+          "stepover": 2.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 5500,
+          "feed_per_tooth": 0.02,
+          "stepdown": 1.0,
+          "stepover": 1.6,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-bem-0600-2f",
+      "name": "BEM-0600-2F",
+      "number": 6,
+      "type": "ball_end_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa esférica Ø6 mm, 2 canais, para acabamento 3D.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 6.0,
+      "corner_radius": 3.0,
+      "flute_length": 18.0,
+      "overall_length": 55.0,
+      "shank_diameter": 6.0,
+      "flutes": 2,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 10000,
+          "feed_per_tooth": 0.035,
+          "stepdown": 1.5,
+          "stepover": 1.5,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 5000,
+          "feed_per_tooth": 0.02,
+          "stepdown": 0.8,
+          "stepover": 0.8,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-bem-0300-2f",
+      "name": "BEM-0300-2F",
+      "number": 7,
+      "type": "ball_end_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa esférica Ø3 mm, 2 canais.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 3.0,
+      "corner_radius": 1.5,
+      "flute_length": 10.0,
+      "overall_length": 50.0,
+      "shank_diameter": 3.0,
+      "flutes": 2,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 14000,
+          "feed_per_tooth": 0.025,
+          "stepdown": 1.0,
+          "stepover": 1.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 6500,
+          "feed_per_tooth": 0.015,
+          "stepdown": 0.5,
+          "stepover": 0.5,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-bnem-1000-r1",
+      "name": "BNEM-1000-R1",
+      "number": 8,
+      "type": "bull_nose_end_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa de canto arredondado Ø10 mm, R1, para paredes e cantos.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 10.0,
+      "corner_radius": 1.0,
+      "flute_length": 25.0,
+      "overall_length": 75.0,
+      "shank_diameter": 10.0,
+      "flutes": 4,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER32",
+        "diameter": 46.0,
+        "length": 70.0,
+        "gauge_length": 55.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 8000,
+          "feed_per_tooth": 0.05,
+          "stepdown": 4.0,
+          "stepover": 4.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 3600,
+          "feed_per_tooth": 0.03,
+          "stepdown": 2.0,
+          "stepover": 3.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-chm-0600-90",
+      "name": "CHM-0600-90",
+      "number": 9,
+      "type": "chamfer_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa de chanfro Ø6 mm, ponta 90°.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 6.0,
+      "corner_radius": 0.0,
+      "flute_length": 12.0,
+      "overall_length": 50.0,
+      "shank_diameter": 6.0,
+      "flutes": 4,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 10000,
+          "feed_per_tooth": 0.04,
+          "stepdown": 1.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 4500,
+          "feed_per_tooth": 0.025,
+          "stepdown": 0.6,
+          "stepover": 0.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-dr-0850",
+      "name": "DR-0850",
+      "number": 10,
+      "type": "drill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Broca Ø8,5 mm para furo de passagem M10.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 8.5,
+      "corner_radius": 0.0,
+      "flute_length": 55.0,
+      "overall_length": 110.0,
+      "shank_diameter": 8.5,
+      "flutes": 2,
+      "tip_angle": 118.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER32",
+        "diameter": 46.0,
+        "length": 70.0,
+        "gauge_length": 55.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 3500,
+          "feed_per_tooth": 0.08,
+          "stepdown": 4.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 1800,
+          "feed_per_tooth": 0.05,
+          "stepdown": 2.5,
+          "stepover": 0.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-dr-0600",
+      "name": "DR-0600",
+      "number": 11,
+      "type": "drill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Broca Ø6 mm para furo de passagem M6.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 6.0,
+      "corner_radius": 0.0,
+      "flute_length": 45.0,
+      "overall_length": 90.0,
+      "shank_diameter": 6.0,
+      "flutes": 2,
+      "tip_angle": 118.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 4500,
+          "feed_per_tooth": 0.07,
+          "stepdown": 3.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 2200,
+          "feed_per_tooth": 0.045,
+          "stepdown": 2.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-dr-0500",
+      "name": "DR-0500",
+      "number": 12,
+      "type": "drill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Broca Ø5 mm para furo de passagem M6 (rosca com folga).",
+      "notes": "",
+      "favorite": false,
+      "diameter": 5.0,
+      "corner_radius": 0.0,
+      "flute_length": 40.0,
+      "overall_length": 80.0,
+      "shank_diameter": 5.0,
+      "flutes": 2,
+      "tip_angle": 118.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 5000,
+          "feed_per_tooth": 0.065,
+          "stepdown": 3.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 2500,
+          "feed_per_tooth": 0.04,
+          "stepdown": 2.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-dr-0330",
+      "name": "DR-0330",
+      "number": 13,
+      "type": "drill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Broca Ø3,3 mm para furo de passagem M4.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 3.3,
+      "corner_radius": 0.0,
+      "flute_length": 30.0,
+      "overall_length": 65.0,
+      "shank_diameter": 3.3,
+      "flutes": 2,
+      "tip_angle": 118.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 6000,
+          "feed_per_tooth": 0.055,
+          "stepdown": 2.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 3000,
+          "feed_per_tooth": 0.035,
+          "stepdown": 1.2,
+          "stepover": 0.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-tap-m0601",
+      "name": "TAP-M0601",
+      "number": 14,
+      "type": "tap",
+      "vendor": "",
+      "product_code": "",
+      "description": "Macho M6 × 1,0 mm.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 6.0,
+      "corner_radius": 0.0,
+      "flute_length": 20.0,
+      "overall_length": 70.0,
+      "shank_diameter": 6.0,
+      "flutes": 3,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 800,
+          "feed_per_tooth": 0.0,
+          "stepdown": 0.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 500,
+          "feed_per_tooth": 0.0,
+          "stepdown": 0.0,
+          "stepover": 0.0,
+          "coolant": "flood"
+        }
+      ]
+    },
+    {
+      "id": "builtin-tm-0600-p10",
+      "name": "TM-0600-P10",
+      "number": 15,
+      "type": "thread_mill",
+      "vendor": "",
+      "product_code": "",
+      "description": "Fresa para rosca M6 × 1,0 mm.",
+      "notes": "",
+      "favorite": false,
+      "diameter": 6.0,
+      "corner_radius": 0.0,
+      "flute_length": 20.0,
+      "overall_length": 60.0,
+      "shank_diameter": 6.0,
+      "flutes": 4,
+      "tip_angle": 90.0,
+      "neck_diameter": 0.0,
+      "neck_length": 0.0,
+      "pitch": 1.0,
+      "holder": {
+        "name": "BT30 ER16",
+        "diameter": 34.0,
+        "length": 60.0,
+        "gauge_length": 45.0
+      },
+      "cutting_data": [
+        {
+          "material": "aluminium_6061",
+          "rpm": 6000,
+          "feed_per_tooth": 0.03,
+          "stepdown": 1.0,
+          "stepover": 0.5,
+          "coolant": "flood"
+        },
+        {
+          "material": "mild_steel",
+          "rpm": 3000,
+          "feed_per_tooth": 0.02,
+          "stepdown": 0.6,
+          "stepover": 0.3,
+          "coolant": "flood"
+        }
+      ]
+    }
+  ]
+}

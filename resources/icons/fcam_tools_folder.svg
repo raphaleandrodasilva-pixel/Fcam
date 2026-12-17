@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="pt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8FB2D6"/>
+      <stop offset="1" stop-color="#7093BA"/>
+    </linearGradient>
+    <linearGradient id="pl" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#547AA3"/>
+      <stop offset="1" stop-color="#42648B"/>
+    </linearGradient>
+    <linearGradient id="pr" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2E4A6B"/>
+      <stop offset="1" stop-color="#1D334C"/>
+    </linearGradient>
+    <linearGradient id="org" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFB45E"/>
+      <stop offset="1" stop-color="#FF8A1F"/>
+    </linearGradient>
+    <linearGradient id="stl" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#B9CBE0"/>
+      <stop offset="0.5" stop-color="#F0F6FC"/>
+      <stop offset="1" stop-color="#9BB2CB"/>
+    </linearGradient>
+    <linearGradient id="blu" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#63B8FF"/>
+      <stop offset="1" stop-color="#1677E8"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+
+  <path d="M6 17 H24 L30 24 H58 V51 H6 Z" fill="#DCE9F7" stroke="#22374F" stroke-width="2.4"/>
+  <path d="M6 27 H58" stroke="#22374F" stroke-width="2" opacity="0.5"/>
+  <rect x="37.7" y="15.0" width="8.6" height="9" rx="1.5" fill="url(#stl)" stroke="#22374F" stroke-width="2"/><rect x="36.0" y="22.0" width="12.0" height="29.0" rx="1.8" fill="url(#org)" stroke="#22374F" stroke-width="2.1"/><path d="M37.2,26.0 L46.8,28.6" stroke="#FFFFFF" stroke-width="1.3" opacity="0.8"/><path d="M37.2,33.7 L46.8,36.3" stroke="#FFFFFF" stroke-width="1.3" opacity="0.8"/><path d="M37.2,41.3 L46.8,43.9" stroke="#FFFFFF" stroke-width="1.3" opacity="0.8"/><path d="M37.6,24.2 V48.6" stroke="#FFFFFF" stroke-width="1.1" opacity="0.45"/>
+
+  </g>
+</svg>

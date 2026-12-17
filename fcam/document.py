@@ -1,0 +1,869 @@
+"""Objetos CAM persistentes dentro do documento do FreeCAD.
+
+A árvore fica no próprio .FCStd:
+
+    FcamJob (grupo)
+      ├── FcamSetup
+      ├── FcamTool
+      └── FcamOperation
+
+Cada objeto é um FeaturePython com Proxy e propriedades nativas. As funções
+create_*/add_* no fim do módulo funcionam sem interface gráfica (FreeCADCmd)
+e criam também os ViewProviders quando o FreeCAD está com GUI.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import FreeCAD as App
+
+from . import models, operation_params, operations
+from .icons import icon_path
+from .library import LibraryError
+
+
+# ---------------------------------------------------------------------------
+# Utilitários
+# ---------------------------------------------------------------------------
+
+def _unique_numbered_label(doc: Any, base: str) -> str:
+    used = {obj.Label for obj in doc.Objects}
+    index = 1
+    while f"{base} {index}" in used:
+        index += 1
+    return f"{base} {index}"
+
+
+def _unique_plain_label(doc: Any, base: str, *, separator: str = " (") -> str:
+    used = {obj.Label for obj in doc.Objects}
+    base = base.strip() or "Ferramenta"
+    if base not in used:
+        return base
+    index = 2
+    while f"{base}{separator}{index})" in used:
+        index += 1
+    return f"{base}{separator}{index})"
+
+
+def _jsonable(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _loads(text: str, default: Any) -> Any:
+    try:
+        return json.loads(text) if text else default
+    except Exception:
+        return default
+
+
+def _attach_view_provider(obj: Any, provider: Any) -> None:
+    if App.GuiUp and getattr(obj, "ViewObject", None) is not None:
+        obj.ViewObject.Proxy = provider
+        if hasattr(provider, "attach"):
+            # O FreeCAD chama attach() ao definir o Proxy, mas chamar de novo
+            # mantém o comportamento igual em versões antigas e novas.
+            try:
+                provider.attach(obj.ViewObject)
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Proxy dos objetos
+# ---------------------------------------------------------------------------
+
+class FcamJob:
+    """Grupo raiz de um trabalho CAM (setups, ferramentas e operações)."""
+
+    Type = "Fcam::Job"
+
+    def __init__(self, obj: Any):
+        obj.Proxy = self
+        self._ensure_props(obj)
+
+    @staticmethod
+    def _ensure_props(obj: Any) -> None:
+        if not hasattr(obj, "ActiveSetup"):
+            obj.addProperty("App::PropertyLink", "ActiveSetup", "Fcam", "Setup ativo do trabalho")
+        if not hasattr(obj, "Post"):
+            obj.addProperty("App::PropertyString", "Post", "Fcam", "Pós-processador (fase posterior)")
+            obj.Post = ""
+        if not hasattr(obj, "Notes"):
+            obj.addProperty("App::PropertyString", "Notes", "Fcam", "Observações do trabalho")
+            obj.Notes = ""
+
+    def execute(self, obj: Any) -> None:
+        return None
+
+    def onDocumentRestored(self, obj: Any) -> None:
+        obj.Proxy = self
+        self._ensure_props(obj)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        return None
+
+
+class FcamTool:
+    """Ferramenta embutida no documento.
+
+    A definição completa (incluindo dados de corte e suporte) fica em
+    Definition, em JSON; as propriedades nativas expõem os campos principais
+    para a árvore, relatórios e futuras operações.
+    """
+
+    Type = "Fcam::Tool"
+
+    def __init__(self, obj: Any, tool_data: dict[str, Any] | None = None):
+        obj.Proxy = self
+        self._ensure_props(obj)
+        if tool_data is not None:
+            self.apply_tool_data(obj, tool_data)
+
+    @staticmethod
+    def _ensure_props(obj: Any) -> None:
+        if hasattr(obj, "Definition"):
+            return
+        obj.addProperty("App::PropertyString", "Definition", "Fcam", "Definição completa da ferramenta (JSON)")
+        obj.addProperty("App::PropertyString", "ToolName", "Fcam", "Nome da ferramenta")
+        obj.addProperty("App::PropertyInteger", "Number", "Fcam", "Número da ferramenta")
+        obj.addProperty("App::PropertyString", "ToolType", "Fcam", "Tipo da ferramenta")
+        obj.addProperty("App::PropertyFloat", "Diameter", "Fcam", "Diâmetro de corte (mm)")
+        obj.addProperty("App::PropertyFloat", "CornerRadius", "Fcam", "Raio de canto (mm)")
+        obj.addProperty("App::PropertyFloat", "FluteLength", "Fcam", "Comprimento de corte (mm)")
+        obj.addProperty("App::PropertyFloat", "OverallLength", "Fcam", "Comprimento total (mm)")
+        obj.addProperty("App::PropertyFloat", "ShankDiameter", "Fcam", "Diâmetro da haste (mm)")
+        obj.addProperty("App::PropertyInteger", "Flutes", "Fcam", "Número de canais")
+        obj.addProperty("App::PropertyFloat", "TipAngle", "Fcam", "Ângulo da ponta (graus)")
+        obj.addProperty("App::PropertyFloat", "Pitch", "Fcam", "Passo (mm)")
+        obj.addProperty("App::PropertyString", "HolderName", "Fcam", "Nome do suporte")
+        obj.addProperty("App::PropertyFloat", "HolderDiameter", "Fcam", "Diâmetro do suporte (mm)")
+        obj.addProperty("App::PropertyFloat", "HolderLength", "Fcam", "Comprimento do suporte (mm)")
+        obj.addProperty("App::PropertyFloat", "GaugeLength", "Fcam", "Projeção do suporte (mm)")
+        obj.addProperty("App::PropertyString", "SourceLibrary", "Fcam", "Origem da ferramenta")
+        obj.addProperty("App::PropertyString", "Vendor", "Fcam", "Fornecedor")
+        obj.addProperty("App::PropertyString", "ProductCode", "Fcam", "Código do produto")
+        obj.addProperty("App::PropertyString", "Description", "Fcam", "Descrição")
+        obj.addProperty("App::PropertyString", "Notes", "Fcam", "Notas")
+        obj.addProperty("App::PropertyBool", "Favorite", "Fcam", "Favorita")
+        obj.addProperty("App::PropertyStringList", "CuttingMaterials", "Fcam", "Materiais com dados de corte")
+
+    def apply_tool_data(self, obj: Any, tool_data: dict[str, Any], *, source: str | None = None) -> dict[str, Any]:
+        tool = models.normalize_tool(tool_data)
+        errors = models.validate_tool(tool)
+        if errors:
+            raise models.ToolValidationError(errors)
+        tool["id"] = tool.get("id") or models.new_tool_id()
+        obj.Definition = _jsonable(tool)
+        obj.ToolName = tool["name"]
+        obj.Number = int(tool["number"])
+        obj.ToolType = tool["type"]
+        obj.Diameter = float(tool["diameter"])
+        obj.CornerRadius = float(tool["corner_radius"])
+        obj.FluteLength = float(tool["flute_length"])
+        obj.OverallLength = float(tool["overall_length"])
+        obj.ShankDiameter = float(tool["shank_diameter"])
+        obj.Flutes = int(tool["flutes"])
+        obj.TipAngle = float(tool["tip_angle"])
+        obj.Pitch = float(tool["pitch"])
+        holder = tool["holder"]
+        obj.HolderName = holder["name"]
+        obj.HolderDiameter = float(holder["diameter"])
+        obj.HolderLength = float(holder["length"])
+        obj.GaugeLength = float(holder["gauge_length"])
+        if source is not None:
+            obj.SourceLibrary = source
+        obj.Vendor = tool["vendor"]
+        obj.ProductCode = tool["product_code"]
+        obj.Description = tool["description"]
+        obj.Notes = tool["notes"]
+        obj.Favorite = bool(tool["favorite"])
+        obj.CuttingMaterials = [row["material"] for row in tool["cutting_data"]]
+        obj.Label = tool["name"] if not getattr(obj, "Label", "") else obj.Label
+        return tool
+
+    def get_tool_data(self, obj: Any) -> dict[str, Any]:
+        data = _loads(getattr(obj, "Definition", ""), None)
+        if isinstance(data, dict):
+            try:
+                return models.normalize_tool(data)
+            except models.ToolValidationError:
+                pass
+        # Reconstrução de emergência a partir das propriedades nativas.
+        fallback = models.empty_tool(getattr(obj, "ToolType", "flat_end_mill"))
+        fallback.update(
+            {
+                "id": models.new_tool_id(),
+                "name": getattr(obj, "ToolName", "") or getattr(obj, "Label", ""),
+                "number": int(getattr(obj, "Number", 1)),
+                "type": getattr(obj, "ToolType", "flat_end_mill"),
+                "diameter": float(getattr(obj, "Diameter", 0.0)),
+                "corner_radius": float(getattr(obj, "CornerRadius", 0.0)),
+                "flute_length": float(getattr(obj, "FluteLength", 0.0)),
+                "overall_length": float(getattr(obj, "OverallLength", 0.0)),
+                "shank_diameter": float(getattr(obj, "ShankDiameter", 0.0)),
+                "flutes": int(getattr(obj, "Flutes", 1)),
+                "tip_angle": float(getattr(obj, "TipAngle", 90.0)),
+                "pitch": float(getattr(obj, "Pitch", 1.0)),
+                "holder": {
+                    "name": getattr(obj, "HolderName", ""),
+                    "diameter": float(getattr(obj, "HolderDiameter", 0.0)),
+                    "length": float(getattr(obj, "HolderLength", 0.0)),
+                    "gauge_length": float(getattr(obj, "GaugeLength", 0.0)),
+                },
+            }
+        )
+        return models.normalize_tool(fallback)
+
+    def execute(self, obj: Any) -> None:
+        return None
+
+    def onDocumentRestored(self, obj: Any) -> None:
+        obj.Proxy = self
+        self._ensure_props(obj)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        return None
+
+
+class FcamSetup:
+    """Setup de usinagem: estoque, origem (WCS), fixação e notas."""
+
+    Type = "Fcam::Setup"
+
+    STOCK_TYPES = ["Box", "Cylinder", "FromModel"]
+    STOCK_MODES = ["FixedBox", "RelativeBox", "Cylinder"]
+    OPERATION_TYPES = ["Milling", "Turning", "MillTurn"]
+
+    def __init__(self, obj: Any):
+        obj.Proxy = self
+        self._ensure_props(obj)
+
+    @classmethod
+    def _ensure_props(cls, obj: Any) -> None:
+        # Propriedades da Fase 0 podem já existir ao restaurar documentos antigos;
+        # as novas são acrescentadas individualmente. Os padrões só são
+        # aplicados em objetos novos, nunca em documentos restaurados.
+        is_new = not hasattr(obj, "StockLength")
+
+        def ensure(prop_type: str, name: str, description: str) -> None:
+            if not hasattr(obj, name):
+                obj.addProperty(prop_type, name, "Fcam", description)
+
+        ensure("App::PropertyLink", "Model", "Corpo ou peça usinada")
+        if not hasattr(obj, "StockType"):
+            obj.addProperty("App::PropertyEnumeration", "StockType", "Fcam", "Forma do estoque")
+            obj.StockType = cls.STOCK_TYPES
+            obj.StockType = "Box"
+        ensure("App::PropertyLength", "StockLength", "Estoque no eixo X (mm)")
+        ensure("App::PropertyLength", "StockWidth", "Estoque no eixo Y (mm)")
+        ensure("App::PropertyLength", "StockHeight", "Estoque no eixo Z (mm)")
+        ensure("App::PropertyLength", "StockDiameter", "Diâmetro do estoque cilíndrico (mm)")
+        ensure("App::PropertyVector", "WCSOrigin", "Origem do sistema de coordenadas da peça")
+        ensure("App::PropertyString", "WCSName", "Nome do offset de trabalho")
+        ensure("App::PropertyString", "Fixture", "Fixação")
+        ensure("App::PropertyString", "Machine", "Máquina")
+        ensure("App::PropertyString", "Notes", "Observações do setup")
+        if not hasattr(obj, "OperationType"):
+            obj.addProperty("App::PropertyEnumeration", "OperationType", "Fcam", "Tipo de operação do setup")
+            obj.OperationType = cls.OPERATION_TYPES
+            obj.OperationType = "Milling"
+        if not hasattr(obj, "StockMode"):
+            obj.addProperty("App::PropertyEnumeration", "StockMode", "Fcam", "Modo de definição do estoque")
+            obj.StockMode = cls.STOCK_MODES
+            obj.StockMode = "FixedBox"
+        ensure("App::PropertyFloat", "StockSideOffset", "Folga lateral do estoque relativo (mm)")
+        ensure("App::PropertyFloat", "StockTopOffset", "Folga superior do estoque relativo (mm)")
+        ensure("App::PropertyFloat", "StockBottomOffset", "Folga inferior do estoque relativo (mm)")
+        ensure("App::PropertyFloat", "StockRoundUp", "Arredondar o estoque para cima até (mm; 0 = não)")
+        ensure("App::PropertyFloat", "SafeZ", "Plano Safe Z (mm)")
+        ensure("App::PropertyFloat", "ChuckPlane", "Plano do chuck (mm)")
+        ensure("App::PropertyInteger", "ProgramNumber", "Número do programa NC")
+        ensure("App::PropertyString", "ProgramComment", "Comentário do programa NC")
+        ensure("App::PropertyLink", "ToolsGroup", "Pasta de ferramentas do setup")
+        ensure("App::PropertyString", "DefaultHeightsJson", "Alturas padrão das operações (JSON)")
+        if not getattr(obj, "DefaultHeightsJson", ""):
+            obj.DefaultHeightsJson = operation_params.heights_to_setup_json(
+                operation_params.DEFAULT_PARAMETERS["heights"]
+            )
+        if is_new:
+            obj.StockLength = 100.0
+            obj.StockWidth = 100.0
+            obj.StockHeight = 20.0
+            obj.StockDiameter = 50.0
+            obj.WCSName = "G54"
+            obj.SafeZ = 10.0
+            obj.ChuckPlane = 0.0
+            obj.ProgramNumber = 1001
+            obj.StockMode = "FixedBox"
+            obj.OperationType = "Milling"
+
+    def execute(self, obj: Any) -> None:
+        return None
+
+    def onDocumentRestored(self, obj: Any) -> None:
+        obj.Proxy = self
+        self._ensure_props(obj)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        return None
+
+
+class FcamOperation:
+    """Operação CAM. Nesta fase guarda identidade, vínculos e parâmetros."""
+
+    Type = "Fcam::Operation"
+
+    STATUSES = ["Rascunho", "Gerada", "Desatualizada", "Erro"]
+
+    def __init__(self, obj: Any, kind: str = operations.DEFAULT_OPERATION_KIND):
+        obj.Proxy = self
+        self._ensure_props(obj)
+        self._ensure_toolpath_prop(obj)
+        obj.Kind = kind if operations.is_valid_kind(kind) else operations.DEFAULT_OPERATION_KIND
+        obj.Status = "Rascunho"
+
+    @classmethod
+    def _ensure_props(cls, obj: Any) -> None:
+        if hasattr(obj, "Kind"):
+            return
+        obj.addProperty("App::PropertyString", "Kind", "Fcam", "Tipo da operação")
+        obj.addProperty("App::PropertyLink", "Setup", "Fcam", "Setup da operação")
+        obj.addProperty("App::PropertyLink", "Tool", "Fcam", "Ferramenta da operação")
+        obj.addProperty("App::PropertyString", "GeometryJson", "Fcam", "Seleções de geometria (JSON)")
+        obj.addProperty("App::PropertyString", "ParametersJson", "Fcam", "Parâmetros da operação (JSON)")
+        obj.addProperty("App::PropertyLink", "PreviewGroup", "Fcam", "Grupo da prévia da trajetória no viewport")
+        obj.addProperty("App::PropertyEnumeration", "Status", "Fcam", "Estado da operação")
+        obj.Status = cls.STATUSES
+        obj.addProperty("App::PropertyString", "StatusMessage", "Fcam", "Mensagem de estado")
+        obj.Kind = operations.DEFAULT_OPERATION_KIND
+        obj.GeometryJson = "{}"
+        obj.ParametersJson = "{}"
+        obj.Status = "Rascunho"
+
+    @classmethod
+    def _ensure_toolpath_prop(cls, obj: Any) -> None:
+        if not hasattr(obj, "ToolpathJson"):
+            obj.addProperty("App::PropertyString", "ToolpathJson", "Fcam", "Trajetória gerada (movimentos neutros em JSON)")
+            obj.ToolpathJson = "[]"
+        if not hasattr(obj, "PreviewGroup"):
+            obj.addProperty("App::PropertyLink", "PreviewGroup", "Fcam", "Grupo da prévia da trajetória no viewport")
+
+    # Acesso estruturado aos parâmetros e à geometria --------------------
+    def get_parameters(self, obj: Any) -> dict[str, Any]:
+        data = _loads(getattr(obj, "ParametersJson", "{}"), {})
+        return data if isinstance(data, dict) else {}
+
+    def set_parameters(self, obj: Any, params: dict[str, Any]) -> None:
+        obj.ParametersJson = _jsonable(params)
+        if getattr(obj, "Status", "Rascunho") in ("Gerada", "Erro"):
+            obj.Status = "Desatualizada"
+
+    def get_geometry(self, obj: Any) -> dict[str, Any]:
+        data = _loads(getattr(obj, "GeometryJson", "{}"), {})
+        return data if isinstance(data, dict) else {}
+
+    def set_geometry(self, obj: Any, geometry: dict[str, Any]) -> None:
+        obj.GeometryJson = _jsonable(geometry)
+        if getattr(obj, "Status", "Rascunho") in ("Gerada", "Erro"):
+            obj.Status = "Desatualizada"
+
+    def execute(self, obj: Any) -> None:
+        return None
+
+    def onDocumentRestored(self, obj: Any) -> None:
+        obj.Proxy = self
+        self._ensure_props(obj)
+        self._ensure_toolpath_prop(obj)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        return None
+
+
+class FcamToolsGroup:
+    """Pasta 'Ferramentas' dentro de um setup (grupo de ferramentas)."""
+
+    Type = "Fcam::ToolsGroup"
+
+    def __init__(self, obj: Any):
+        obj.Proxy = self
+
+    def execute(self, obj: Any) -> None:
+        return None
+
+    def onDocumentRestored(self, obj: Any) -> None:
+        obj.Proxy = self
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# ViewProviders (só usados com GUI)
+# ---------------------------------------------------------------------------
+
+def _set_children_visibility(vobj: Any, visible: bool) -> None:
+    """Propaga o olho (Visibility) do grupo para os filhos exibidos na árvore."""
+    proxy = getattr(vobj, "Proxy", None)
+    if proxy is None or not hasattr(proxy, "claimChildren"):
+        return
+    try:
+        children = proxy.claimChildren()
+    except Exception:
+        return
+    for child in children:
+        child_vo = getattr(child, "ViewObject", None)
+        if child_vo is None:
+            continue
+        try:
+            if bool(child_vo.Visibility) != bool(visible):
+                child_vo.Visibility = bool(visible)
+        except Exception:
+            pass
+
+
+class _BaseViewProvider:
+    def __init__(self, vobj: Any | None = None, icon: str = "fcam_operation"):
+        self._icon = icon
+        self.Object = None
+        self.ViewObject = None
+        if vobj is not None:
+            vobj.Proxy = self
+            self.attach(vobj)
+
+    def attach(self, vobj: Any) -> None:
+        self.ViewObject = vobj
+        self.Object = vobj.Object
+
+    def getIcon(self) -> str:
+        return icon_path(self._icon)
+
+    def claimChildren(self) -> list[Any]:
+        group = getattr(self.Object, "Group", None)
+        return list(group) if group is not None else []
+
+    def updateData(self, fp: Any, prop: str) -> None:
+        return None
+
+    def onChanged(self, vobj: Any, prop: str) -> None:
+        if prop == "Visibility" and self.Object is not None:
+            _set_children_visibility(vobj, bool(getattr(vobj, "Visibility", True)))
+
+    def setEdit(self, vobj: Any, mode: int) -> bool:
+        return False
+
+    def unsetEdit(self, vobj: Any, mode: int) -> None:
+        return None
+
+    def dumps(self) -> None:
+        return None
+
+    def loads(self, state: Any) -> None:
+        return None
+
+    def __getstate__(self) -> None:
+        return None
+
+    def __setstate__(self, state: Any) -> None:
+        return None
+
+
+class FcamJobViewProvider(_BaseViewProvider):
+    def __init__(self, vobj: Any | None = None):
+        super().__init__(vobj, icon="fcam_job")
+
+    def claimChildren(self) -> list[Any]:
+        group = list(getattr(self.Object, "Group", None) or [])
+        # As pastas de ferramentas pertencem visualmente aos seus setups e as
+        # prévias de trajetória às suas operações; não aparecem soltas na raiz
+        # do trabalho CAM (são exibidas dentro de cada setup/operação).
+        owned: set[str] = set()
+        for o in group:
+            tools_group = getattr(o, "ToolsGroup", None)
+            if tools_group is not None:
+                owned.add(tools_group.Name)
+            preview_group = getattr(o, "PreviewGroup", None)
+            if preview_group is not None:
+                owned.add(preview_group.Name)
+        return [o for o in group if o.Name not in owned]
+
+
+class FcamToolsGroupViewProvider(_BaseViewProvider):
+    def __init__(self, vobj: Any | None = None):
+        super().__init__(vobj, icon="fcam_tools_folder")
+
+
+class FcamToolViewProvider(_BaseViewProvider):
+    def __init__(self, vobj: Any | None = None):
+        super().__init__(vobj, icon="fcam_tool")
+
+    def _open_editor(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            from .tool_editor import edit_tool
+
+            return bool(edit_tool(self.Object))
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            return False
+
+    def setEdit(self, vobj: Any, mode: int) -> bool:  # noqa: N802
+        return self._open_editor()
+
+    def doubleClicked(self, vobj: Any) -> bool:
+        return self._open_editor()
+
+    def _refresh_icon(self) -> None:
+        data = _loads(getattr(self.Object, "Definition", ""), {})
+        if isinstance(data, dict):
+            self._icon = models.tool_icon_name(data)
+
+    def attach(self, vobj: Any) -> None:
+        super().attach(vobj)
+        self._refresh_icon()
+
+    def updateData(self, fp: Any, prop: str) -> None:
+        if prop in ("Definition", "ToolType"):
+            self._refresh_icon()
+
+    def getIcon(self) -> str:
+        self._refresh_icon()
+        return icon_path(self._icon)
+
+
+class FcamSetupViewProvider(_BaseViewProvider):
+    def __init__(self, vobj: Any | None = None):
+        super().__init__(vobj, icon="fcam_setup")
+
+    def attach(self, vobj: Any) -> None:
+        super().attach(vobj)
+        # Setup não é um grupo próprio; exibe apenas a pasta Ferramentas.
+    def claimChildren(self) -> list[Any]:
+        tools_group = getattr(self.Object, "ToolsGroup", None)
+        return [tools_group] if tools_group is not None else []
+
+    def _open_editor(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            from .setup_editor import edit_setup
+
+            return bool(edit_setup(self.Object))
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            return False
+
+    def setEdit(self, vobj: Any, mode: int) -> bool:  # noqa: N802
+        return self._open_editor()
+
+    def doubleClicked(self, vobj: Any) -> bool:
+        # FreeCAD 26.x chama doubleClicked() no duplo clique da árvore;
+        # versões anteriores chamam setEdit(vobj, 0). Ambos abrem o painel.
+        return self._open_editor()
+
+
+class FcamOperationViewProvider(_BaseViewProvider):
+    def __init__(self, vobj: Any | None = None):
+        super().__init__(vobj, icon="fcam_operation")
+
+    def _status_icon(self) -> str:
+        status = getattr(self.Object, "Status", "Rascunho") if self.Object else "Rascunho"
+        if status == "Erro":
+            return "status_error"
+        if status == "Desatualizada":
+            return "status_stale"
+        if status == "Gerada":
+            return "status_ok"
+        return operations.op_icon_name(getattr(self.Object, "Kind", ""))
+
+    def attach(self, vobj: Any) -> None:
+        super().attach(vobj)
+
+    def getIcon(self) -> str:
+        return icon_path(self._status_icon())
+
+    def claimChildren(self) -> list[Any]:
+        preview = getattr(self.Object, "PreviewGroup", None) if self.Object is not None else None
+        return [preview] if preview is not None else []
+
+    def _open_editor(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            from .operation_editor import edit_operation
+
+            return bool(edit_operation(self.Object))
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            return False
+
+    def setEdit(self, vobj: Any, mode: int) -> bool:  # noqa: N802
+        return self._open_editor()
+
+    def doubleClicked(self, vobj: Any) -> bool:
+        # FreeCAD 26.x chama doubleClicked() no duplo clique da árvore.
+        return self._open_editor()
+
+    def updateData(self, fp: Any, prop: str) -> None:
+        return None
+
+    def onChanged(self, vobj: Any, prop: str) -> None:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# API de criação (testável sem GUI)
+# ---------------------------------------------------------------------------
+
+def _is_job(obj: Any) -> bool:
+    if not (hasattr(obj, "ActiveSetup") and hasattr(obj, "Group")):
+        return False
+    return getattr(obj, "TypeId", "") in ("App::DocumentObjectGroupPython", "App::DocumentObjectGroup")
+
+
+def _is_setup(obj: Any) -> bool:
+    return hasattr(obj, "StockLength") and hasattr(obj, "StockType")
+
+
+def _is_tool(obj: Any) -> bool:
+    return hasattr(obj, "Definition") and hasattr(obj, "Number") and hasattr(obj, "ToolName")
+
+
+def _is_operation(obj: Any) -> bool:
+    return hasattr(obj, "Kind") and hasattr(obj, "ParametersJson")
+
+
+def find_job(doc: Any) -> Any | None:
+    """Job ativo: o último criado no documento (ordem dos objetos)."""
+    jobs = [o for o in doc.Objects if _is_job(o)]
+    return jobs[-1] if jobs else None
+
+
+def ensure_job(doc: Any) -> Any:
+    job = find_job(doc)
+    if job is None:
+        job = create_job(doc)
+    return job
+
+
+def create_job(doc: Any, label: str | None = None, post: str = "") -> Any:
+    obj = doc.addObject("App::DocumentObjectGroupPython", "FcamJob")
+    FcamJob(obj)
+    if label:
+        obj.Label = _unique_plain_label(doc, label)
+    else:
+        # "Trabalho CAM", "Trabalho CAM 2", ...
+        used = {o.Label for o in doc.Objects if _is_job(o) and o is not obj}
+        obj.Label = "Trabalho CAM" if "Trabalho CAM" not in used else _unique_numbered_label(doc, "Trabalho CAM")
+    obj.Post = post
+    _attach_view_provider(obj, FcamJobViewProvider())
+    doc.recompute()
+    return obj
+
+
+def _job_for(doc: Any, job: Any | None) -> Any:
+    if job is None:
+        return ensure_job(doc)
+    if not _is_job(job):
+        raise TypeError("job precisa ser um FcamJob.")
+    return job
+
+
+def add_setup(
+    doc: Any,
+    job: Any | None = None,
+    label: str | None = None,
+    *,
+    stock: tuple[float, float, float] = (100.0, 100.0, 20.0),
+    stock_type: str = "Box",
+    wcs_origin: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    wcs_name: str = "G54",
+    model: Any | None = None,
+    machine: str = "",
+    fixture: str = "",
+) -> Any:
+    job = _job_for(doc, job)
+    obj = doc.addObject("App::FeaturePython", "FcamSetup")
+    FcamSetup(obj)
+    obj.Label = _unique_plain_label(doc, label) if label else _unique_numbered_label(doc, "Setup")
+    if stock_type not in FcamSetup.STOCK_TYPES:
+        stock_type = "Box"
+    obj.StockType = stock_type
+    obj.StockLength = float(stock[0])
+    obj.StockWidth = float(stock[1])
+    obj.StockHeight = float(stock[2])
+    obj.WCSOrigin = App.Vector(*[float(v) for v in wcs_origin])
+    obj.WCSName = wcs_name
+    obj.Machine = machine
+    obj.Fixture = fixture
+    if model is not None:
+        obj.Model = model
+    job.addObject(obj)
+    job.ActiveSetup = obj
+    _attach_view_provider(obj, FcamSetupViewProvider())
+    doc.recompute()
+    return obj
+
+
+def add_tool(doc: Any, tool_data: dict[str, Any], job: Any | None = None, *, source: str = "Biblioteca",
+             setup: Any | None = None) -> Any:
+    """Cria uma ferramenta no documento dentro da pasta Ferramentas do setup.
+
+    Sem setup explícito, usa o setup ativo do trabalho; se ainda não houver
+    setup, cria o Setup 1 padrão para servir de pasta.
+    """
+    job = _job_for(doc, job)
+    tool = models.normalize_tool(tool_data)
+    errors = models.validate_tool(tool)
+    if errors:
+        raise models.ToolValidationError(errors)
+    setup_obj = _resolve_setup(job, setup)
+    if setup_obj is None:
+        setup_obj = add_setup(doc, job)
+    tools_group = ensure_tools_group(doc, setup_obj, job)
+    obj = doc.addObject("App::FeaturePython", "FcamTool")
+    FcamTool(obj, tool)
+    obj.Label = _unique_plain_label(doc, tool["name"])
+    obj.SourceLibrary = source
+    tools_group.addObject(obj)
+    _attach_view_provider(obj, FcamToolViewProvider())
+    if App.GuiUp and getattr(obj, "ViewObject", None) is not None:
+        try:
+            group_visible = bool(getattr(getattr(tools_group, "ViewObject", None), "Visibility", True))
+            obj.ViewObject.Visibility = group_visible
+        except Exception:
+            pass
+    doc.recompute()
+    return obj
+
+
+def _resolve_setup(job: Any, setup: Any | None) -> Any | None:
+    if setup is not None:
+        return setup
+    active = getattr(job, "ActiveSetup", None)
+    if active is not None:
+        return active
+    setups = [o for o in getattr(job, "Group", []) if _is_setup(o)]
+    return setups[0] if setups else None
+
+
+def add_operation(
+    doc: Any,
+    kind: str = operations.DEFAULT_OPERATION_KIND,
+    *,
+    job: Any | None = None,
+    setup: Any | None = None,
+    tool: Any | None = None,
+    label: str | None = None,
+    parameters: dict[str, Any] | None = None,
+) -> Any:
+    if not operations.is_valid_kind(kind):
+        raise ValueError(f"Tipo de operação desconhecido: {kind!r}")
+    job = _job_for(doc, job)
+    obj = doc.addObject("App::FeaturePython", "FcamOperation")
+    FcamOperation(obj, kind)
+    obj.Label = (
+        _unique_plain_label(doc, label) if label else _unique_numbered_label(doc, operations.op_type_label(kind))
+    )
+    setup_obj = _resolve_setup(job, setup)
+    if setup_obj is None and setup is None:
+        # Uma operação sempre pertence a um setup; cria o primeiro se faltar.
+        setup_obj = add_setup(doc, job)
+    if setup_obj is not None:
+        obj.Setup = setup_obj
+    if tool is not None:
+        obj.Tool = tool
+    if parameters:
+        obj.Proxy.set_parameters(obj, parameters)
+    job.addObject(obj)
+    _attach_view_provider(obj, FcamOperationViewProvider())
+    doc.recompute()
+    return obj
+
+
+def job_setups(job: Any) -> list[Any]:
+    return [o for o in getattr(job, "Group", []) if _is_setup(o)]
+
+
+def _is_tool_group(obj: Any) -> bool:
+    proxy = getattr(obj, "Proxy", None)
+    if proxy is not None and getattr(proxy, "Type", "") == FcamToolsGroup.Type:
+        return True
+    return (
+        str(getattr(obj, "TypeId", "")) == "App::DocumentObjectGroupPython"
+        and hasattr(obj, "Group")
+        and not hasattr(obj, "ActiveSetup")
+        and not hasattr(obj, "StockLength")
+    )
+
+
+def job_tools(job: Any) -> list[Any]:
+    """Todas as ferramentas do trabalho: nas pastas dos setups e as legadas na raiz."""
+    tools: list[Any] = []
+    for obj in getattr(job, "Group", []):
+        if _is_tool(obj):
+            tools.append(obj)
+        elif _is_tool_group(obj):
+            tools.extend(o for o in getattr(obj, "Group", []) if _is_tool(o))
+    return tools
+
+
+def ensure_tools_group(doc: Any, setup: Any, job: Any | None = None) -> Any:
+    """Devolve (criando se preciso) a pasta 'Ferramentas' do setup."""
+    existing = getattr(setup, "ToolsGroup", None)
+    if existing is not None:
+        return existing
+    job = job or next((o for o in getattr(setup, "InList", []) if _is_job(o)), None) or ensure_job(doc)
+    group = doc.addObject("App::DocumentObjectGroupPython", "FcamTools")
+    FcamToolsGroup(group)
+    group.Label = _unique_plain_label(doc, "Ferramentas")
+    job.addObject(group)
+    setup.ToolsGroup = group
+    _attach_view_provider(group, FcamToolsGroupViewProvider())
+    return group
+
+
+def job_operations(job: Any) -> list[Any]:
+    return [o for o in getattr(job, "Group", []) if _is_operation(o)]
+
+
+def job_summary(job: Any) -> dict[str, Any]:
+    """Resumo simples para testes, relatórios e depuração."""
+    return {
+        "label": job.Label,
+        "setups": [o.Label for o in job_setups(job)],
+        "tools": [f"T{int(o.Number):02d} {o.ToolName}" for o in job_tools(job)],
+        "operations": [
+            {
+                "label": o.Label,
+                "kind": o.Kind,
+                "tool": getattr(getattr(o, "Tool", None), "Label", None),
+                "setup": getattr(getattr(o, "Setup", None), "Label", None),
+                "status": o.Status,
+            }
+            for o in job_operations(job)
+        ],
+    }

@@ -1,0 +1,579 @@
+"""Parâmetros de operação de fresamento 2,5D no padrão do Fusion.
+
+O painel da operação segue as abas do Fusion: Ferramenta (dados de corte),
+Geometria (lado/sentido), Alturas (referência + deslocamento), Passes e
+Ligações (entrada, saída e rampa). Este módulo é puro Python e é a única
+fonte de padrões, validação e números derivados.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+from typing import Any
+
+from .models import COOLANTS, MATERIALS, tool_type_label
+
+LEAD_TYPES: dict[str, str] = {
+    "none": "Nenhuma",
+    "line": "Reta",
+    "arc": "Arco tangente",
+    "perp": "Perpendicular",
+}
+
+RAMP_TYPES: dict[str, str] = {
+    "none": "Nenhuma",
+    "linear": "Linear",
+    "zigzag": "Zigue-zague",
+    "helix": "Helicoidal",
+}
+
+SIDES: dict[str, str] = {
+    "outside": "Fora do contorno",
+    "inside": "Dentro do contorno",
+    "center": "Sobre o contorno",
+}
+
+DIRECTIONS: dict[str, str] = {
+    "climb": "Concordante (subindo)",
+    "conventional": "Discordante (descendo)",
+}
+
+REFERENCE_LABELS: dict[str, str] = {
+    "clearance_plane": "Absoluto (Z)",
+    "stock_top": "Topo do bruto",
+    "stock_bottom": "Fundo do bruto",
+    "model_top": "Topo do modelo",
+    "model_bottom": "Fundo do modelo",
+    "face": "Face selecionada…",
+}
+
+# Todas as alturas aceitam as mesmas referências (inclusive clearance): topo/fundo
+# do bruto (estoque), topo/fundo do modelo, absoluto em Z e uma face escolhida no
+# modelo. A ordem só destaca a opção mais comum para cada altura.
+_ALL_REFS = ["stock_top", "stock_bottom", "model_top", "model_bottom", "clearance_plane", "face"]
+HEIGHT_REFERENCES: dict[str, list[str]] = {
+    "clearance": ["clearance_plane", "stock_top", "stock_bottom", "model_top", "model_bottom", "face"],
+    "retract": ["stock_top", "model_top", "stock_bottom", "model_bottom", "clearance_plane", "face"],
+    "feed": ["stock_top", "model_top", "model_bottom", "stock_bottom", "clearance_plane", "face"],
+    "top": ["model_top", "stock_top", "model_bottom", "stock_bottom", "clearance_plane", "face"],
+    "bottom": ["model_bottom", "model_top", "stock_bottom", "stock_top", "clearance_plane", "face"],
+}
+
+HEIGHT_LABELS: dict[str, str] = {
+    "clearance": "Altura de clearance",
+    "retract": "Altura de retração",
+    "feed": "Altura de entrada",
+    "top": "Altura do topo",
+    "bottom": "Altura do fundo",
+}
+
+DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
+    "geometry": {
+        "side": "outside",
+        "direction": "climb",
+        "compensation": "off",
+    },
+    "cutting": {
+        "preset": "Padrão",
+        "rpm": 8000,
+        "feed_per_tooth": 0.05,
+        "plunge_feed": 300.0,
+        "ramp_feed": 350.0,
+        "coolant": "flood",
+    },
+    "heights": {
+        # "override": False = segue o padrão de alturas definido no Setup.
+        "clearance": {"from": "clearance_plane", "offset": 10.0, "override": False},
+        "retract": {"from": "stock_top", "offset": 5.0, "override": False},
+        "feed": {"from": "stock_top", "offset": 1.0, "override": False},
+        "top": {"from": "model_top", "offset": 0.0, "override": False},
+        "bottom": {"from": "model_bottom", "offset": 0.0, "override": False},
+    },
+    "passes": {
+        "multiple_depths": True,
+        "max_stepdown": 2.0,
+        "stepover": 5.0,
+        "stock_to_leave_radial": 0.0,
+        "stock_to_leave_axial": 0.0,
+        "finish_passes": 1,
+        "finish_stepover": 0.2,
+    },
+    "linking": {
+        "lead_in_type": "arc",
+        "lead_in_size": 2.0,
+        "lead_out_type": "arc",
+        "lead_out_size": 2.0,
+        "overlap": 0.5,
+        "ramp_type": "linear",
+        "ramp_angle": 3.0,
+        "ramp_length": 5.0,
+        "helix_diameter": 6.0,
+        "every_pass": False,
+        "entry": {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0},
+        "exit": {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0},
+    },
+}
+
+COMPENSATION_TYPES: dict[str, str] = {
+    "off": "Desligada",
+    "in_control": "No controle (G41/G42)",
+    "in_computer": "No CAM",
+    "wear": "Desgaste",
+}
+
+_HEIGHT_KEYS = ("clearance", "retract", "feed", "top", "bottom")
+
+_INT_FIELDS = {
+    ("cutting", "rpm"),
+    ("passes", "finish_passes"),
+}
+_FLOAT_FIELDS = {
+    ("cutting", "feed_per_tooth"),
+    ("cutting", "plunge_feed"),
+    ("cutting", "ramp_feed"),
+    ("passes", "max_stepdown"),
+    ("passes", "stepover"),
+    ("passes", "stock_to_leave_radial"),
+    ("passes", "stock_to_leave_axial"),
+    ("passes", "finish_stepover"),
+    ("linking", "lead_in_size"),
+    ("linking", "lead_out_size"),
+    ("linking", "overlap"),
+    ("linking", "ramp_angle"),
+    ("linking", "ramp_length"),
+    ("linking", "helix_diameter"),
+}
+
+
+def default_stock_context(height: float = 20.0) -> dict[str, float]:
+    """Contexto de alturas quando só se conhece a altura do estoque.
+
+    O topo do estoque e o topo do modelo ficam em Z=0; o fundo do modelo é
+    o fundo do estoque. O painel usa isto para mostrar os Z resolvidos antes
+    de a geometria real ser selecionada.
+    """
+    height = max(0.0, float(height))
+    return {
+        "stock_top": 0.0,
+        "stock_bottom": -height,
+        "model_top": 0.0,
+        "model_bottom": -height,
+    }
+
+
+def default_parameters(tool: dict[str, Any] | None = None,
+                       stock_context: dict[str, float] | None = None) -> dict[str, Any]:
+    """Parâmetros iniciais; usa os dados de corte e a altura do estoque."""
+    params = copy.deepcopy(DEFAULT_PARAMETERS)
+    ctx = default_stock_context(stock_context.get("stock_top", 0.0) - stock_context.get("stock_bottom", -20.0)) if stock_context else default_stock_context()
+    if stock_context:
+        ctx.update({k: float(stock_context[k]) for k in ctx if k in stock_context})
+    params["heights"]["clearance"] = {"from": "clearance_plane", "offset": round(ctx["stock_top"] + 10.0, 3), "override": False}
+    params["heights"]["retract"] = {"from": "stock_top", "offset": 5.0, "override": False}
+    params["heights"]["feed"] = {"from": "stock_top", "offset": 1.0, "override": False}
+    params["heights"]["top"] = {"from": "model_top", "offset": 0.0, "override": False}
+    params["heights"]["bottom"] = {"from": "model_bottom", "offset": 0.0, "override": False}
+    if tool:
+        rows = tool.get("cutting_data") or []
+        if rows:
+            row = rows[0]
+            params["cutting"]["preset"] = str(
+                row.get("name") or MATERIALS.get(str(row.get("material", "")), "Padrão")
+            )
+            params["cutting"]["rpm"] = int(row.get("rpm", params["cutting"]["rpm"]))
+            params["cutting"]["feed_per_tooth"] = float(
+                row.get("feed_per_tooth", params["cutting"]["feed_per_tooth"])
+            )
+            params["cutting"]["coolant"] = str(row.get("coolant", params["cutting"]["coolant"]))
+            flutes = max(1, int(tool.get("flutes", 1)))
+            base_feed = max(50.0, params["cutting"]["rpm"] * flutes * params["cutting"]["feed_per_tooth"])
+            params["cutting"]["plunge_feed"] = float(row.get("plunge_feed", round(base_feed * 0.5, 1)))
+            params["cutting"]["ramp_feed"] = float(row.get("ramp_feed", round(base_feed * 0.6, 1)))
+            if float(row.get("stepover", 0.0)) > 0.0:
+                params["passes"]["stepover"] = float(row["stepover"])
+            if float(row.get("stepdown", 0.0)) > 0.0:
+                params["passes"]["max_stepdown"] = float(row["stepdown"])
+        diameter = float(tool.get("diameter", 0.0))
+        if diameter > 0.0:
+            params["linking"]["helix_diameter"] = round(max(1.0, diameter * 0.8), 2)
+    return params
+
+
+def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
+    """Completa um dicionário parcial com os padrões, converte tipos e
+    aceita o formato antigo (heights como números, cutting.stepdown etc.)."""
+    params = copy.deepcopy(DEFAULT_PARAMETERS)
+    legacy_cutting = data.get("cutting") if isinstance(data, dict) and isinstance(data.get("cutting"), dict) else {}
+    legacy_passes = data.get("passes") if isinstance(data, dict) and isinstance(data.get("passes"), dict) else {}
+
+    if isinstance(data, dict):
+        for group, defaults in DEFAULT_PARAMETERS.items():
+            incoming = data.get(group)
+            if not isinstance(incoming, dict):
+                continue
+            if group == "heights":
+                for key in _HEIGHT_KEYS:
+                    raw = incoming.get(key)
+                    if isinstance(raw, dict):
+                        override = bool(raw.get("override", True))
+                        if raw.get("from") in HEIGHT_REFERENCES[key]:
+                            params["heights"][key]["from"] = raw["from"]
+                        try:
+                            value = float(raw.get("offset", 0.0))
+                            if math.isfinite(value):
+                                params["heights"][key]["offset"] = value
+                        except (TypeError, ValueError):
+                            pass
+                        if raw.get("from") == "face":
+                            face_ref = raw.get("face_ref")
+                            if isinstance(face_ref, (list, tuple)) and len(face_ref) == 2:
+                                params["heights"][key]["face_ref"] = [str(face_ref[0]), str(face_ref[1])]
+                                try:
+                                    fz = float(raw.get("face_z", 0.0))
+                                    if math.isfinite(fz):
+                                        params["heights"][key]["face_z"] = fz
+                                except (TypeError, ValueError):
+                                    params["heights"][key]["face_z"] = 0.0
+                        params["heights"][key]["override"] = override
+                    elif isinstance(raw, (int, float)):
+                        # Formato antigo: número absoluto em Z (sempre sobrescreve).
+                        ref = "clearance_plane" if key == "clearance" else params["heights"][key]["from"]
+                        params["heights"][key] = {"from": ref, "offset": float(raw), "override": True}
+            else:
+                for key in defaults:
+                    if key in incoming:
+                        params[group][key] = incoming[key]
+
+    # Compatibilidade com o esquema anterior (stepdown/stock_to_leave em cutting).
+    if "stepdown" in legacy_cutting and "max_stepdown" not in legacy_passes:
+        params["passes"]["max_stepdown"] = legacy_cutting["stepdown"]
+    if "stepover" in legacy_cutting and "stepover" not in legacy_passes:
+        params["passes"]["stepover"] = legacy_cutting["stepover"]
+    if "stock_to_leave" in legacy_cutting:
+        if "stock_to_leave_radial" not in legacy_passes:
+            params["passes"]["stock_to_leave_radial"] = legacy_cutting["stock_to_leave"]
+        if "stock_to_leave_axial" not in legacy_passes:
+            params["passes"]["stock_to_leave_axial"] = legacy_cutting["stock_to_leave"]
+
+    for group, key in _INT_FIELDS:
+        try:
+            params[group][key] = int(round(float(params[group][key])))
+        except (TypeError, ValueError):
+            params[group][key] = int(DEFAULT_PARAMETERS[group][key])
+    for group, key in _FLOAT_FIELDS:
+        try:
+            value = float(params[group][key])
+            params[group][key] = value if math.isfinite(value) else float(DEFAULT_PARAMETERS[group][key])
+        except (TypeError, ValueError):
+            params[group][key] = float(DEFAULT_PARAMETERS[group][key])
+    params["cutting"]["preset"] = str(params["cutting"]["preset"] or "Padrão")
+    params["cutting"]["coolant"] = str(params["cutting"]["coolant"] or "off")
+    params["passes"]["multiple_depths"] = bool(params["passes"]["multiple_depths"])
+    for which in ("entry", "exit"):
+        raw_point = data.get("linking", {}).get(which) if isinstance(data, dict) and isinstance(data.get("linking"), dict) else None
+        default_point = copy.deepcopy(DEFAULT_PARAMETERS["linking"][which])
+        if isinstance(raw_point, dict):
+            mode = str(raw_point.get("mode") or "auto")
+            if mode in ("auto", "absolute", "point"):
+                default_point["mode"] = mode
+            for axis in ("x", "y", "z"):
+                try:
+                    value = float(raw_point.get(axis, 0.0))
+                    if math.isfinite(value):
+                        default_point[axis] = value
+                except (TypeError, ValueError):
+                    pass
+            if mode == "point" and isinstance(raw_point.get("ref"), (list, tuple)) and len(raw_point["ref"]) == 2:
+                default_point["ref"] = [str(raw_point["ref"][0]), str(raw_point["ref"][1])]
+                if raw_point.get("label"):
+                    default_point["label"] = str(raw_point["label"])
+        params["linking"][which] = default_point
+    params["linking"]["every_pass"] = bool(params["linking"]["every_pass"])
+    for group, key in (("geometry", "side"), ("geometry", "direction"), ("geometry", "compensation"),
+                       ("linking", "lead_in_type"), ("linking", "lead_out_type"), ("linking", "ramp_type")):
+        params[group][key] = str(params[group][key] or "none")
+    return params
+
+
+def heights_from_setup(setup: Any | None = None) -> dict[str, dict[str, Any]]:
+    """Alturas padrão definidas no Setup (referência + deslocamento, sem override).
+
+    Se o setup não tem a propriedade ou ela está inválida, usa os padrões do
+    sistema. Nunca inclui a chave "override": isto é o default do setup.
+    """
+    result = {
+        key: {"from": DEFAULT_PARAMETERS["heights"][key]["from"],
+              "offset": float(DEFAULT_PARAMETERS["heights"][key]["offset"])}
+        for key in _HEIGHT_KEYS
+    }
+    raw = getattr(setup, "DefaultHeightsJson", None) if setup is not None else None
+    if not raw:
+        return result
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return result
+    if not isinstance(data, dict):
+        return result
+    for key in _HEIGHT_KEYS:
+        entry = data.get(key)
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("from") in HEIGHT_REFERENCES[key]:
+            result[key]["from"] = str(entry["from"])
+        try:
+            value = float(entry.get("offset", result[key]["offset"]))
+            if math.isfinite(value):
+                result[key]["offset"] = value
+        except (TypeError, ValueError):
+            pass
+        if entry.get("from") == "face":
+            face_ref = entry.get("face_ref")
+            if isinstance(face_ref, (list, tuple)) and len(face_ref) == 2:
+                result[key]["face_ref"] = [str(face_ref[0]), str(face_ref[1])]
+                try:
+                    fz = float(entry.get("face_z", 0.0))
+                    if math.isfinite(fz):
+                        result[key]["face_z"] = fz
+                except (TypeError, ValueError):
+                    result[key]["face_z"] = 0.0
+        elif "face_ref" in result[key]:
+            result[key].pop("face_ref", None)
+            result[key].pop("face_z", None)
+    return result
+
+
+def heights_to_setup_json(heights: dict[str, Any]) -> str:
+    """Serializa alturas (com ou sem override) para FcamSetup.DefaultHeightsJson."""
+    clean = {}
+    for key in _HEIGHT_KEYS:
+        entry = heights.get(key) if isinstance(heights, dict) else None
+        if isinstance(entry, dict) and entry.get("from") in HEIGHT_REFERENCES[key]:
+            try:
+                offset = float(entry.get("offset", 0.0))
+            except (TypeError, ValueError):
+                offset = float(DEFAULT_PARAMETERS["heights"][key]["offset"])
+            clean[key] = {"from": entry["from"], "offset": offset if math.isfinite(offset) else 0.0}
+            if entry["from"] == "face":
+                face_ref = entry.get("face_ref")
+                if isinstance(face_ref, (list, tuple)) and len(face_ref) == 2:
+                    clean[key]["face_ref"] = [str(face_ref[0]), str(face_ref[1])]
+                    try:
+                        clean[key]["face_z"] = float(entry.get("face_z", 0.0))
+                    except (TypeError, ValueError):
+                        clean[key]["face_z"] = 0.0
+        else:
+            clean[key] = {"from": DEFAULT_PARAMETERS["heights"][key]["from"],
+                          "offset": float(DEFAULT_PARAMETERS["heights"][key]["offset"])}
+    return json.dumps(clean, ensure_ascii=False, sort_keys=True)
+
+
+def effective_heights(params: dict[str, Any], setup: Any | None = None) -> dict[str, dict[str, Any]]:
+    """Alturas efetivas: override da operação ou padrão do setup."""
+    defaults = heights_from_setup(setup)
+    own = params.get("heights", {}) if isinstance(params, dict) else {}
+    out: dict[str, dict[str, Any]] = {}
+    for key in _HEIGHT_KEYS:
+        spec = own.get(key) if isinstance(own, dict) else None
+        if isinstance(spec, dict) and spec.get("from") in HEIGHT_REFERENCES[key] and bool(spec.get("override", True)):
+            entry = {"from": str(spec["from"]), "offset": float(spec.get("offset", 0.0))}
+            if entry["from"] == "face":
+                entry["face_ref"] = spec.get("face_ref")
+                entry["face_z"] = float(spec.get("face_z", 0.0) or 0.0)
+            out[key] = entry
+        else:
+            out[key] = defaults[key]
+    return out
+
+
+def resolve_height(spec: dict[str, Any], ctx: dict[str, float]) -> float:
+    ref = str(spec.get("from", "model_top"))
+    offset = float(spec.get("offset", 0.0))
+    if ref == "face":
+        # face_z é gravado em coordenadas globais do modelo; converte para o WCS.
+        base = float(spec.get("face_z", 0.0) or 0.0) - float(ctx.get("origin_z", 0.0))
+    else:
+        base = {
+            "clearance_plane": 0.0,
+            "stock_top": float(ctx.get("stock_top", 0.0)),
+            "stock_bottom": float(ctx.get("stock_bottom", -20.0)),
+            "model_top": float(ctx.get("model_top", 0.0)),
+            "model_bottom": float(ctx.get("model_bottom", -20.0)),
+        }.get(ref, 0.0)
+    return base + offset
+
+
+def resolved_heights(params: dict[str, Any], ctx: dict[str, float],
+                     setup: Any | None = None) -> dict[str, float]:
+    heights = effective_heights(params, setup)
+    return {key: resolve_height(heights[key], ctx) for key in _HEIGHT_KEYS}
+
+
+def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = None,
+                        stock_context: dict[str, float] | None = None,
+                        *, require_tool: bool = True, setup: Any | None = None) -> list[str]:
+    """Valida os parâmetros; devolve a lista de erros (vazia = válido)."""
+    errors: list[str] = []
+    ctx = default_stock_context()
+    if stock_context:
+        ctx.update({k: float(v) for k, v in stock_context.items() if k in ctx or k in ("origin_x", "origin_y", "origin_z")})
+    geometry = params.get("geometry", {})
+    cutting = params.get("cutting", {})
+    heights = params.get("heights", {})
+    passes = params.get("passes", {})
+    linking = params.get("linking", {})
+
+    if require_tool and not tool:
+        errors.append("Selecione uma ferramenta para a operação.")
+    if geometry.get("side") not in SIDES:
+        errors.append("Lado do contorno inválido.")
+    if geometry.get("direction") not in DIRECTIONS:
+        errors.append("Sentido de corte inválido.")
+    if geometry.get("compensation") not in COMPENSATION_TYPES:
+        errors.append("Tipo de compensação inválido.")
+
+    if int(cutting.get("rpm", 0)) < 0:
+        errors.append("A rotação não pode ser negativa.")
+    if float(cutting.get("feed_per_tooth", 0.0)) < 0.0:
+        errors.append("O avanço por dente não pode ser negativo.")
+    if float(cutting.get("plunge_feed", 0.0)) < 0.0:
+        errors.append("O avanço de mergulho não pode ser negativo.")
+    if float(cutting.get("ramp_feed", 0.0)) < 0.0:
+        errors.append("O avanço de rampa não pode ser negativo.")
+    if cutting.get("coolant") not in COOLANTS:
+        errors.append("Refrigeração inválida.")
+
+    if passes.get("multiple_depths") and float(passes.get("max_stepdown", 0.0)) <= 0.0:
+        errors.append("A profundidade máxima por passe precisa ser maior que zero.")
+    if float(passes.get("max_stepdown", 0.0)) < 0.0:
+        errors.append("A profundidade máxima por passe não pode ser negativa.")
+    if float(passes.get("stepover", 0.0)) < 0.0:
+        errors.append("O passo lateral não pode ser negativo.")
+    if float(passes.get("stock_to_leave_radial", 0.0)) < 0.0:
+        errors.append("O sobremetal radial não pode ser negativo.")
+    if float(passes.get("stock_to_leave_axial", 0.0)) < 0.0:
+        errors.append("O sobremetal axial não pode ser negativo.")
+    if int(passes.get("finish_passes", 0)) < 0:
+        errors.append("O número de passes de acabamento não pode ser negativo.")
+    if int(passes.get("finish_passes", 0)) > 20:
+        errors.append("Use no máximo 20 passes de acabamento.")
+    if float(passes.get("finish_stepover", 0.0)) < 0.0:
+        errors.append("O passo de acabamento não pode ser negativo.")
+
+    base_heights = heights_from_setup(setup)
+    for key in _HEIGHT_KEYS:
+        spec = heights.get(key, {}) if isinstance(heights, dict) else {}
+        if isinstance(spec, dict) and bool(spec.get("override", True)):
+            if spec.get("from") not in HEIGHT_REFERENCES[key]:
+                errors.append(f"{HEIGHT_LABELS[key]}: referência inválida.")
+            elif spec.get("from") == "face" and not (
+                isinstance(spec.get("face_ref"), (list, tuple)) and len(spec.get("face_ref")) == 2
+            ):
+                errors.append(f"{HEIGHT_LABELS[key]}: escolha uma face no modelo para esta altura.")
+        else:
+            base = base_heights[key]
+            if base.get("from") not in HEIGHT_REFERENCES[key]:
+                errors.append(f"{HEIGHT_LABELS[key]}: referência inválida no padrão do setup.")
+            elif base.get("from") == "face" and not (
+                isinstance(base.get("face_ref"), (list, tuple)) and len(base.get("face_ref")) == 2
+            ):
+                errors.append(f"{HEIGHT_LABELS[key]}: o padrão do setup usa face, mas nenhuma face está escolhida.")
+    resolved = resolved_heights(params, ctx, setup)
+    if resolved["clearance"] < resolved["retract"] - 1e-9:
+        errors.append("A altura de clearance precisa ficar acima ou igual à altura de retração.")
+    if resolved["retract"] < resolved["feed"] - 1e-9:
+        errors.append("A altura de retração precisa ficar acima ou igual à altura de entrada.")
+    if resolved["feed"] < resolved["top"] - 1e-9:
+        errors.append("A altura de entrada precisa ficar acima ou igual à altura do topo.")
+    if resolved["top"] <= resolved["bottom"] + 1e-9:
+        errors.append("A altura do topo precisa ser maior que a altura do fundo.")
+
+    if linking.get("lead_in_type") not in LEAD_TYPES:
+        errors.append("Tipo de entrada (lead-in) inválido.")
+    if linking.get("lead_out_type") not in LEAD_TYPES:
+        errors.append("Tipo de saída (lead-out) inválido.")
+    if float(linking.get("lead_in_size", 0.0)) < 0.0:
+        errors.append("O tamanho da entrada não pode ser negativo.")
+    if float(linking.get("lead_out_size", 0.0)) < 0.0:
+        errors.append("O tamanho da saída não pode ser negativo.")
+    if float(linking.get("overlap", 0.0)) < 0.0:
+        errors.append("A sobreposição não pode ser negativa.")
+    if linking.get("ramp_type") not in RAMP_TYPES:
+        errors.append("Tipo de rampa inválido.")
+    if linking.get("ramp_type") != "none":
+        angle = float(linking.get("ramp_angle", 0.0))
+        if not (0.0 < angle <= 45.0):
+            errors.append("O ângulo da rampa precisa estar entre 0° e 45°.")
+        if float(linking.get("ramp_length", 0.0)) < 0.0:
+            errors.append("O comprimento da rampa não pode ser negativo.")
+    if linking.get("ramp_type") == "helix" and float(linking.get("helix_diameter", 0.0)) <= 0.0:
+        errors.append("O diâmetro da hélice precisa ser maior que zero.")
+    for which, label in (("entry", "entrada"), ("exit", "saída")):
+        point = linking.get(which) or {}
+        if point.get("mode") not in ("auto", "absolute", "point"):
+            errors.append(f"Modo do ponto de {label} inválido.")
+        elif point.get("mode") in ("absolute", "point"):
+            for axis in ("x", "y", "z"):
+                try:
+                    if not math.isfinite(float(point.get(axis, 0.0))):
+                        raise ValueError
+                except (TypeError, ValueError):
+                    errors.append(f"Coordenada {axis.upper()} do ponto de {label} inválida.")
+            if point.get("mode") == "point":
+                ref = point.get("ref")
+                if not (isinstance(ref, (list, tuple)) and len(ref) == 2):
+                    errors.append(
+                        f"Ponto de {label}: escolha um ponto no modelo com “Escolher no modelo…” "
+                        "ou use coordenada absoluta."
+                    )
+    return errors
+
+
+def computed_summary(params: dict[str, Any], tool: dict[str, Any] | None = None,
+                     stock_context: dict[str, float] | None = None,
+                     *, setup: Any | None = None) -> dict[str, Any]:
+    """Números derivados mostrados no painel (sem gerar trajetória)."""
+    ctx = default_stock_context()
+    if stock_context:
+        ctx.update({k: float(v) for k, v in stock_context.items() if k in ctx or k in ("origin_x", "origin_y", "origin_z")})
+    cutting = params.get("cutting", {})
+    passes_cfg = params.get("passes", {})
+    heights = resolved_heights(params, ctx, setup)
+    flutes = max(0, int(tool.get("flutes", 0))) if tool else 0
+    rpm = max(0, int(cutting.get("rpm", 0)))
+    feed_per_tooth = max(0.0, float(cutting.get("feed_per_tooth", 0.0)))
+    feed_rate = rpm * flutes * feed_per_tooth if flutes else 0.0
+    total_depth = max(0.0, heights["top"] - heights["bottom"])
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0))
+    if not passes_cfg.get("multiple_depths", True):
+        passes = 1 if total_depth > 0.0 else 0
+    else:
+        passes = int(math.ceil(total_depth / max_stepdown - 1e-9)) if max_stepdown > 0.0 and total_depth > 0.0 else 0
+    warnings: list[str] = []
+    if tool:
+        flute_length = float(tool.get("flute_length", 0.0))
+        if flute_length > 0.0 and total_depth > flute_length + 1e-9:
+            warnings.append(
+                f"A profundidade total ({total_depth:.2f} mm) é maior que o comprimento de corte da ferramenta ({flute_length:.2f} mm)."
+            )
+        diameter = float(tool.get("diameter", 0.0))
+        stepover = float(passes_cfg.get("stepover", 0.0))
+        if diameter > 0.0 and stepover > diameter + 1e-9:
+            warnings.append(
+                f"O passo lateral ({stepover:.2f} mm) é maior que o diâmetro da ferramenta ({diameter:.2f} mm)."
+            )
+        if max_stepdown > 0.0 and flute_length > 0.0 and max_stepdown > flute_length + 1e-9:
+            warnings.append("A profundidade por passe é maior que o comprimento de corte da ferramenta.")
+        if (tool.get("type") or "") not in ("flat_end_mill", "bull_nose_end_mill", "ball_end_mill", "chamfer_mill"):
+            warnings.append(
+                f"O tipo de ferramenta selecionado ({tool_type_label(tool)}) não é uma fresa de fresamento."
+            )
+    return {
+        "feed_rate": feed_rate,
+        "total_depth": total_depth,
+        "passes": passes,
+        "heights": heights,
+        "warnings": warnings,
+    }

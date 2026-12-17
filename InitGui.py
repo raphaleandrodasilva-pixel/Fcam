@@ -1,0 +1,117 @@
+"""Registro da workbench Fcam na interface do FreeCAD."""
+
+import os
+import sys
+
+
+def _fcam_root():
+    """Diretório do addon.
+
+    O FreeCAD executa o InitGui.py sem definir __file__; nesse caso o
+    diretório do addon é localizado no sys.path (o FreeCAD adiciona a pasta
+    do addon a sys.path) e, em último caso, em UserAppData/Mod/Fcam2.
+    """
+    try:
+        return os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        pass
+    for entry in sys.path:
+        if not entry:
+            continue
+        try:
+            candidate = os.path.abspath(entry)
+            if (
+                os.path.isfile(os.path.join(candidate, "InitGui.py"))
+                and os.path.isfile(os.path.join(candidate, "fcam", "icons.py"))
+                and os.path.isfile(os.path.join(candidate, "resources", "icons", "fcam_workbench.svg"))
+            ):
+                return candidate
+        except OSError:
+            continue
+    try:
+        import FreeCAD  # type: ignore
+
+        return os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "Fcam2")
+    except Exception:
+        return os.getcwd()
+
+
+_root = _fcam_root()
+if _root not in sys.path:
+    sys.path.insert(0, _root)
+
+import FreeCADGui as Gui  # noqa: E402
+
+
+class FcamWorkbench(Workbench):
+    MenuText = "Fcam CAM"
+    ToolTip = "Fcam CAM — bancada de fresamento, torneamento e fio com fluxo por operação"
+
+    def __init__(self):
+        # Caminho absoluto (como as workbenches nativas): o FreeCAD não
+        # resolve "resources/..." relativo à pasta do addon. Os imports e a
+        # busca da pasta são locais porque o carregador de InitGui pode
+        # inicializar a classe fora do namespace do módulo.
+        import os
+        import sys
+
+        root = None
+        try:
+            candidate = os.path.dirname(os.path.abspath(__file__))
+            if os.path.isfile(os.path.join(candidate, "resources", "icons", "Fcam.png")):
+                root = candidate
+        except Exception:
+            root = None
+        if root is None:
+            for entry in sys.path:
+                if not entry:
+                    continue
+                try:
+                    candidate = os.path.abspath(entry)
+                    if os.path.isfile(os.path.join(candidate, "resources", "icons", "Fcam.png")):
+                        root = candidate
+                        break
+                except OSError:
+                    continue
+        if root is None:
+            try:
+                import FreeCAD
+
+                candidate = os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "Fcam2")
+                if os.path.isfile(os.path.join(candidate, "resources", "icons", "Fcam.png")):
+                    root = candidate
+            except Exception:
+                root = None
+        icon = None
+        if root is not None:
+            icon = os.path.join(root, "resources", "icons", "Fcam.png")
+            if not os.path.isfile(icon):
+                icon = os.path.join(root, "resources", "icons", "fcam_workbench.svg")
+        if icon and os.path.isfile(icon):
+            self.__class__.Icon = icon
+        else:
+            # Deixa o ícone padrão do FreeCAD se o recurso não for encontrado.
+            self.__class__.Icon = ":/icons/freecad.svg"
+        self.__class__.MenuText = "Fcam CAM"
+        self.__class__.ToolTip = (
+            "Fcam CAM — bancada de fresamento, torneamento e fio com fluxo por operação"
+        )
+
+    def Initialize(self):
+        from fcam import commands
+
+        commands.register_commands()
+        self.appendToolbar("Fcam CAM", list(commands.TOOLBAR))
+        self.appendMenu("Fcam CAM", list(commands.MENU))
+
+    def Activated(self):
+        pass
+
+    def Deactivated(self):
+        pass
+
+    def GetClassName(self):
+        return "Gui::PythonWorkbench"
+
+
+Gui.addWorkbench(FcamWorkbench())

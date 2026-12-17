@@ -1,0 +1,958 @@
+"""Teste de fumaça da interface do gerenciador de ferramentas.
+
+Roda fora do unittest (precisa de QApplication) pelo script scripts/test_ui.sh,
+com QT_QPA_PLATFORM=offscreen. Exercita criação, cópia, edição, validação,
+busca, filtro, dados de corte, importação/exportação e inserção no documento.
+"""
+
+import os
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = os.environ.get("FCAM_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from PySide6 import QtCore, QtWidgets  # noqa: E402
+
+app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+import FreeCAD as App  # noqa: E402
+
+from fcam import document as camdoc  # noqa: E402
+from fcam.library import ToolCatalog  # noqa: E402
+from fcam.tool_manager import ToolManagerDialog  # noqa: E402
+
+SHOTS = os.environ.get("FCAM_UI_SHOTS")
+
+
+def shot(dialog, name):
+    if not SHOTS:
+        return
+    path = Path(SHOTS)
+    path.mkdir(parents=True, exist_ok=True)
+    dialog.grab().save(str(path / name))
+
+
+def main():
+    tmp = tempfile.TemporaryDirectory()
+    try:
+        warnings = []
+        QtWidgets.QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[2] if len(a) > 2 else ""))
+        QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+        QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes)
+
+        user_file = Path(tmp.name) / "user.fctools"
+        catalog = ToolCatalog(user_path=user_file)
+        dialog = ToolManagerDialog(catalog, freecad_gui=object())
+        dialog.show()
+        app.processEvents()
+
+        # 1. Estado inicial: biblioteca padrão carregada, somente leitura.
+        assert dialog.table.rowCount() == 15, dialog.table.rowCount()
+        # Ferramenta padrão já abre editável; salvar cria a versão em Minha biblioteca.
+        assert dialog._editable and dialog.name_edit.isEnabled()
+        assert not dialog.save_btn.isEnabled()  # sem alterações ainda
+        assert not dialog.delete_btn.isEnabled()
+        assert dialog.duplicate_btn.isEnabled()
+        assert dialog.name_edit.text() == "EM-1200-4F", dialog.name_edit.text()
+        shot(dialog, "tool_manager.png")
+
+        # 2. Selecionar uma padrão e duplicar.
+        dialog.table.selectRow(1)
+        app.processEvents()
+        assert dialog.name_edit.text() == "EM-1000-4F"
+        dialog._on_duplicate()
+        app.processEvents()
+        assert dialog._editable and dialog._current_id
+        assert len(catalog.all_tools()) == 16
+        assert dialog.name_edit.text() == "EM-1000-4F (cópia)", dialog.name_edit.text()
+        assert dialog._catalog.get(dialog._current_id)["number"] == 16
+
+        # 3. Editar e salvar.
+        dialog.name_edit.setText("Minha fresa 9mm")
+        dialog._on_text_edited()
+        dialog._geo_widgets["diameter"].setValue(9.0)
+        app.processEvents()
+        assert dialog._dirty and dialog.save_btn.isEnabled()
+        assert "Minha fresa 9mm" in dialog.name_header.text()
+        dialog.tabs.setCurrentIndex(1)
+        app.processEvents()
+        shot(dialog, "tool_manager_geometry.png")
+        assert dialog._save()
+        app.processEvents()
+        saved = catalog.get(dialog._current_id)
+        assert saved["name"] == "Minha fresa 9mm" and saved["diameter"] == 9.0
+        assert not dialog._dirty and not dialog.save_btn.isEnabled()
+
+        # 4. Nova ferramenta: tipo broca, geometria e dados de corte.
+        dialog._on_new()
+        app.processEvents()
+        assert dialog._is_new and dialog.save_btn.isEnabled()
+        dialog.name_edit.setText("Broca 4mm")
+        dialog._on_text_edited()
+        dialog.type_combo.setCurrentIndex(dialog.type_combo.findData("drill"))
+        app.processEvents()
+        assert dialog._geo_widgets["diameter"].isVisible()
+        assert dialog._geo_widgets["tip_angle"].isVisible()
+        assert not dialog._geo_widgets["pitch"].isVisible()
+        assert not dialog._geo_widgets["corner_radius"].isVisible()
+        dialog._geo_widgets["diameter"].setValue(4.0)
+        dialog._geo_widgets["flute_length"].setValue(24.0)
+        dialog._geo_widgets["overall_length"].setValue(70.0)
+        dialog._geo_widgets["shank_diameter"].setValue(4.0)
+        dialog._geo_widgets["tip_angle"].setValue(118.0)
+        dialog.tabs.setCurrentIndex(3)
+        app.processEvents()
+        dialog._on_add_cutting_row()
+        app.processEvents()
+        assert dialog.cutting_table.rowCount() == 1
+        shot(dialog, "tool_manager_cutting.png")
+        assert dialog._save()
+        app.processEvents()
+        new_drill = catalog.get(dialog._current_id)
+        assert new_drill["name"] == "Broca 4mm" and new_drill["type"] == "drill"
+        assert new_drill["number"] == 17 and new_drill["tip_angle"] == 118.0
+        assert len(new_drill["cutting_data"]) == 1
+
+        # 5. Validação: nome duplicado não salva e mantém o formulário.
+        dialog._on_new()
+        app.processEvents()
+        dialog.name_edit.setText("EM-1200-4F")
+        dialog._on_text_edited()
+        assert dialog._save() is False
+        app.processEvents()
+        assert dialog._is_new and warnings and "EM-1200-4F" in warnings[-1]
+        dialog._dirty = False
+
+        # 6. Busca e seleção.
+        dialog.search_edit.setText("broca")
+        app.processEvents()
+        assert dialog.table.rowCount() == 5, dialog.table.rowCount()
+        dialog.table.selectRow(0)
+        app.processEvents()
+        assert dialog.name_edit.text().startswith("DR-"), dialog.name_edit.text()
+        assert not dialog.search_edit.text() == ""
+        dialog.search_edit.setText("")
+        app.processEvents()
+        assert dialog.table.rowCount() == 17
+
+        # 7. Categoria.
+        keys = dialog._category_keys
+        dialog.category_list.setCurrentRow(keys.index("threading"))
+        app.processEvents()
+        assert dialog.table.rowCount() == 2, dialog.table.rowCount()
+        dialog.category_list.setCurrentRow(keys.index("favorites"))
+        app.processEvents()
+        assert dialog.table.rowCount() == 1
+        dialog.category_list.setCurrentRow(keys.index("all"))
+        app.processEvents()
+        assert dialog.table.rowCount() == 17
+
+        # 8. Exportar e importar pela interface.
+        export_path = str(Path(tmp.name) / "export.fctools")
+        original_save = QtWidgets.QFileDialog.getSaveFileName
+        original_open = QtWidgets.QFileDialog.getOpenFileName
+        try:
+            QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (export_path, ""))
+            QtWidgets.QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (export_path, ""))
+            dialog.search_edit.setText("Minha fresa")
+            app.processEvents()
+            assert dialog.table.rowCount() == 1
+            dialog._on_export()
+            app.processEvents()
+            assert Path(export_path).exists()
+            dialog.search_edit.setText("")
+            app.processEvents()
+            dialog._on_import()
+            app.processEvents()
+            assert len(catalog.all_tools()) == 18, len(catalog.all_tools())
+            imported_names = [t["name"] for t in catalog.filter("all", "Minha fresa")]
+            assert sorted(imported_names) == ["Minha fresa 9mm", "Minha fresa 9mm 2"], imported_names
+            names = [t["name"].casefold() for t in catalog.all_tools()]
+            numbers = [t["number"] for t in catalog.all_tools()]
+            assert len(set(names)) == len(names) and len(set(numbers)) == len(numbers)
+        finally:
+            QtWidgets.QFileDialog.getSaveFileName = original_save
+            QtWidgets.QFileDialog.getOpenFileName = original_open
+
+        # 9. Inserir no documento (o documento precisa existir).
+        doc = App.newDocument("FcamUITest")
+        job = camdoc.ensure_job(doc)
+        dialog.search_edit.setText("")
+        t02_id = catalog.filter("all", "T02")[0]["id"]
+        dialog._refresh_table(select_id=t02_id)
+        app.processEvents()
+        assert dialog._current_id == t02_id and not dialog._dirty
+        assert not dialog.insert_btn.isEnabled(), "Sem ferramenta marcada, inserir fica desabilitado"
+        dialog._set_checked_ids([t02_id])
+        app.processEvents()
+        assert dialog.insert_btn.isEnabled(), "Inserir no documento deveria estar habilitado com a ferramenta marcada"
+        dialog._on_insert_into_document()
+        app.processEvents()
+        tools = camdoc.job_tools(job)
+        assert len(tools) == 1 and tools[0].ToolName == "EM-1000-4F", [t.ToolName for t in tools]
+        dialog._clear_checks()
+        app.processEvents()
+        App.closeDocument(doc.Name)
+
+        # 10. Excluir uma ferramenta do usuário (com confirmação respondida Sim).
+        copy_id = catalog.filter("all", "Minha fresa 9mm 2")[0]["id"]
+        dialog._refresh_table(select_id=copy_id)
+        app.processEvents()
+        assert dialog._editable and dialog.delete_btn.isEnabled()
+        dialog._on_delete()
+        app.processEvents()
+        assert catalog.get(copy_id) is None
+        assert len(catalog.all_tools()) == 17
+
+        dialog._dirty = False
+        dialog.close()
+        app.processEvents()
+        print("UI SMOKE OK")
+    finally:
+        tmp.cleanup()
+
+
+def main_editors():
+    """Editores de Setup e Operação: abrir, editar, validar e salvar."""
+    import Part
+
+    from fcam import operation_params as opp
+    from fcam.operation_editor import OperationDialog
+    from fcam.setup_editor import SetupDialog
+
+    with tempfile.TemporaryDirectory() as tmp:
+        catalog = ToolCatalog(user_path=Path(tmp) / "user.fctools")
+        doc = App.newDocument("FcamEditorsTest")
+        try:
+            job = camdoc.ensure_job(doc)
+
+            # --- Setup novo: padrões, troca para torno e salvamento
+            setup_dialog = SetupDialog(doc, job, None)
+            setup_dialog.show()
+            app.processEvents()
+            assert setup_dialog.save_btn.isEnabled()
+            assert setup_dialog.stock_mode_combo.currentData() == "FixedBox"
+            setup_dialog.name_edit.setText("Setup Torno")
+            setup_dialog.op_type_combo.setCurrentIndex(setup_dialog.op_type_combo.findData("Turning"))
+            app.processEvents()
+            assert setup_dialog.stock_mode_combo.currentData() == "Cylinder"
+            assert setup_dialog.turning_group.isVisible()
+            setup_dialog.tabs.setCurrentIndex(1)
+            app.processEvents()
+            assert setup_dialog.cylinder_group.isVisible()
+            assert not setup_dialog.fixed_group.isVisible()
+            setup_dialog.cylinder_diameter_spin.setValue(60.0)
+            setup_dialog.cylinder_length_spin.setValue(120.0)
+            setup_dialog.round_up_spin.setValue(5.0)
+            setup_dialog.safe_z_spin.setValue(12.5)
+            setup_dialog.chuck_plane_spin.setValue(-3.0)
+            setup_dialog.program_number_spin.setValue(2002)
+            # Padrões de alturas do setup (aba Alturas): clearance 12, retração 6, etc.
+            setup_dialog.tabs.setCurrentIndex(2)
+            app.processEvents()
+            setup_dialog._setup_height_widgets["clearance"]["offset"].setValue(12.0)
+            setup_dialog._setup_height_widgets["retract"]["offset"].setValue(6.0)
+            app.processEvents()
+            assert "Z = 12.00 mm" in setup_dialog._setup_height_widgets["clearance"]["z"].text(), setup_dialog._setup_height_widgets["clearance"]["z"].text()
+            assert "Z = 6.00 mm" in setup_dialog._setup_height_widgets["retract"]["z"].text()
+            setup_dialog.program_comment_edit.setText("Faceamento do tarugo")
+            setup_dialog.wcs_name_combo.setCurrentText("G55")
+            setup_dialog.wcs_x.setValue(1.5)
+            app.processEvents()
+            assert "60.00" in setup_dialog.info_label.text() or "65.00" in setup_dialog.info_label.text()
+            assert setup_dialog.preview._data["mode"] == "Cylinder"
+            if SHOTS:
+                setup_dialog.grab().save(str(Path(SHOTS) / "setup_editor.png")) if Path(SHOTS).exists() else None
+            setup_dialog._on_accept()
+            app.processEvents()
+            setup = setup_dialog.created_setup
+            assert setup is not None and setup.Label == "Setup Torno", setup.Label if setup else None
+            assert setup.StockMode == "Cylinder" and setup.OperationType == "Turning"
+            assert setup.StockDiameter == 60.0 and setup.StockLength == 120.0 and setup.StockWidth == 60.0
+            assert setup.StockHeight == 120.0 and setup.ProgramNumber == 2002 and setup.ProgramComment == "Faceamento do tarugo"
+            assert setup.SafeZ == 12.5 and setup.ChuckPlane == -3.0 and setup.WCSName == "G55"
+            from fcam import operation_params as _opp
+            _saved_heights = _opp.heights_from_setup(setup)
+            assert _saved_heights["clearance"] == {"from": "clearance_plane", "offset": 12.0}, _saved_heights
+            assert _saved_heights["retract"] == {"from": "stock_top", "offset": 6.0}
+            assert abs(setup.WCSOrigin.x - 1.5) < 1e-9
+            assert job.ActiveSetup == setup
+
+            # --- Editar setup existente com estoque relativo ao modelo
+            box_obj = doc.addObject("Part::Feature", "Bloco")
+            box_obj.Shape = Part.makeBox(60.0, 40.0, 20.0)
+            doc.recompute()
+            edit_setup = SetupDialog(doc, job, setup)
+            edit_setup.show()
+            app.processEvents()
+            edit_setup.name_edit.setText("Setup Fresamento")
+            edit_setup.op_type_combo.setCurrentIndex(edit_setup.op_type_combo.findData("Milling"))
+            app.processEvents()
+            assert edit_setup.stock_mode_combo.currentData() == "FixedBox"
+            edit_setup.model_combo.setCurrentIndex(edit_setup.model_combo.findData(box_obj.Name))
+            edit_setup.stock_mode_combo.setCurrentIndex(edit_setup.stock_mode_combo.findData("RelativeBox"))
+            edit_setup.side_offset_spin.setValue(2.0)
+            edit_setup.top_offset_spin.setValue(1.0)
+            edit_setup.bottom_offset_spin.setValue(1.0)
+            edit_setup.round_up_spin.setValue(0.0)
+            app.processEvents()
+            assert edit_setup.preview._data["warnings"] == [], edit_setup.preview._data
+            assert "64.00" in edit_setup.computed_dims_label.text(), edit_setup.computed_dims_label.text()
+            edit_setup.tabs.setCurrentIndex(1)
+            app.processEvents()
+            if SHOTS:
+                edit_setup.grab().save(str(Path(SHOTS) / "setup_editor_stock.png")) if Path(SHOTS).exists() else None
+            edit_setup._on_accept()
+            app.processEvents()
+            assert setup.Label == "Setup Fresamento" and setup.StockMode == "RelativeBox"
+            assert setup.StockLength == 64.0 and setup.StockWidth == 44.0 and setup.StockHeight == 22.0
+            assert setup.Model == box_obj
+            assert setup.OperationType == "Milling"
+
+            # --- Operação nova: abas, defaults, interações e validação
+            tool = camdoc.add_tool(doc, catalog.all_tools()[1], job)  # EM-1000-4F, T02
+            doc.recompute()
+            warnings = []
+            QtWidgets.QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[2] if len(a) > 2 else ""))
+            op_dialog = OperationDialog(doc, job, None)
+            op_dialog.show()
+            app.processEvents()
+            # Seleciona o laço de arestas do topo do Bloco (z = 20) como contorno.
+            top_refs = []
+            for edge_index, edge in enumerate(box_obj.Shape.Edges):
+                zs = [v.Point.z for v in edge.Vertexes]
+                if zs and all(abs(z - 20.0) < 1e-6 for z in zs):
+                    top_refs.append(["Bloco", f"Edge{edge_index + 1}"])
+            assert len(top_refs) == 4, top_refs
+            op_dialog._set_contour_refs(top_refs)
+            app.processEvents()
+            assert op_dialog._contour_refs() == top_refs
+            assert op_dialog.clear_contour_btn.isEnabled()
+            assert [op_dialog.tabs.tabText(i) for i in range(op_dialog.tabs.count())] == [
+                "Ferramenta", "Geometria", "Alturas", "Passes", "Ligações"
+            ]
+            # Aba Ligações: rolagem vertical, sem barra horizontal, e os blocos
+            # de ponto de entrada/saída ficam visíveis sem sobrepor.
+            op_dialog.tabs.setCurrentIndex(4)
+            app.processEvents()
+            link_scroll = op_dialog.findChild(QtWidgets.QScrollArea)
+            assert link_scroll is not None and link_scroll.widgetResizable()
+            assert link_scroll.horizontalScrollBarPolicy() == QtCore.Qt.ScrollBarAlwaysOff
+            assert link_scroll.widget().width() <= link_scroll.viewport().width() + 1, (
+                link_scroll.widget().width(), link_scroll.viewport().width()
+            )
+            assert op_dialog.entry_mode_combo.isVisible() and op_dialog.exit_mode_combo.isVisible()
+            assert op_dialog.entry_pick_btn.isVisible() and op_dialog.exit_pick_btn.isVisible()
+            group_titles = {g.title() for g in op_dialog.findChildren(QtWidgets.QGroupBox)}
+            assert {
+                "Aproximação (lead-in)",
+                "Afastamento (lead-out)",
+                "Pontos de entrada e saída do contorno",
+                "Ponto de entrada do contorno",
+                "Ponto de saída do contorno",
+                "Rampa de entrada",
+            } <= group_titles, group_titles
+            op_dialog.tabs.setCurrentIndex(1)
+            app.processEvents()
+            assert op_dialog.tool_combo.currentData() == tool.Name
+            assert op_dialog.name_edit.text() == "Contorno 2D 1"
+            assert op_dialog.preset_edit.text() == "Alumínio 6061", op_dialog.preset_edit.text()
+            assert op_dialog.warning_label.isVisible() is False
+            assert "1600" in op_dialog.feed_rate_label.text()
+            assert "4 passe" in op_dialog.passes_count_label.text(), op_dialog.passes_count_label.text()
+
+            # Alterar rotação atualiza o avanço na hora.
+            op_dialog.rpm_spin.setValue(6000)
+            app.processEvents()
+            assert "1200" in op_dialog.feed_rate_label.text(), op_dialog.feed_rate_label.text()
+            assert "1200 mm/min" in op_dialog.summary_label.text()
+
+            # Alturas por referência + deslocamento.
+            heights = op_dialog._height_widgets
+            heights["bottom"]["from"].setCurrentIndex(heights["bottom"]["from"].findData("stock_bottom"))
+            heights["bottom"]["offset"].setValue(0.0)
+            app.processEvents()
+            assert heights["bottom"]["z"].text() == "Z = -22.00 mm", heights["bottom"]["z"].text()
+            assert "21.00 mm em 5 passe" in op_dialog.summary_label.text(), op_dialog.summary_label.text()
+
+            # Passes: desligar profundidades múltiplas muda para 1 passe.
+            op_dialog.multiple_depths_check.setChecked(False)
+            app.processEvents()
+            assert not op_dialog.max_stepdown_spin.isEnabled()
+            assert op_dialog.passes_count_label.text().startswith("1 passe"), op_dialog.passes_count_label.text()
+            op_dialog.multiple_depths_check.setChecked(True)
+            app.processEvents()
+            assert op_dialog.max_stepdown_spin.isEnabled()
+
+            # Ligações: tipo controla campos habilitados.
+            op_dialog.tabs.setCurrentIndex(4)
+            op_dialog.lead_in_combo.setCurrentIndex(op_dialog.lead_in_combo.findData("none"))
+            app.processEvents()
+            assert not op_dialog.lead_in_size_spin.isEnabled()
+            op_dialog.ramp_combo.setCurrentIndex(op_dialog.ramp_combo.findData("helix"))
+            app.processEvents()
+            assert op_dialog.helix_diameter_spin.isEnabled() and not op_dialog.ramp_length_spin.isEnabled()
+            op_dialog.helix_diameter_spin.setValue(7.5)
+            if SHOTS and Path(SHOTS).exists():
+                op_dialog.grab().save(str(Path(SHOTS) / "operation_editor_linking.png"))
+
+            # Erro de altura impede salvar e explica o motivo.
+            op_dialog.tabs.setCurrentIndex(2)
+            heights["clearance"]["offset"].setValue(2.0)
+            app.processEvents()
+            assert "clearance" in op_dialog.warning_label.text().lower(), op_dialog.warning_label.text()
+            before = len(camdoc.job_operations(job))
+            op_dialog._on_accept()
+            app.processEvents()
+            assert len(camdoc.job_operations(job)) == before
+            assert warnings and "clearance" in warnings[-1].lower(), warnings[-1] if warnings else None
+
+            # Corrige e salva.
+            heights["clearance"]["offset"].setValue(10.0)
+            op_dialog.name_edit.setText("Contorno externo")
+            op_dialog.tabs.setCurrentIndex(3)
+            op_dialog.stepover_spin.setValue(4.0)
+            op_dialog.tabs.setCurrentIndex(0)
+            app.processEvents()
+            if SHOTS and Path(SHOTS).exists():
+                op_dialog.grab().save(str(Path(SHOTS) / "operation_editor_tool.png"))
+            op_dialog._on_accept()
+            app.processEvents()
+            operation = op_dialog.created_operation
+            assert operation is not None and operation.Label == "Contorno externo", operation.Label if operation else None
+            assert operation.Tool == tool and operation.Setup == setup
+            # A trajetória foi gerada e mostrada (movimentos neutros guardados na operação).
+            assert operation.Status == "Gerada", (operation.Status, operation.StatusMessage)
+            import json as _json
+            tp_data = _json.loads(operation.ToolpathJson)
+            assert tp_data["passes"] == 5, tp_data["passes"]
+            assert len(tp_data["moves"]) > 20
+            types = {m["type"] for m in tp_data["moves"]}
+            assert {"rapid", "ramp", "lead_out", "cut", "retract"} <= types, types
+            assert "ramp" in types and "lead_in" not in types  # lead-in foi desligado na ligação
+            cut_z = sorted({round(m["z"], 3) for m in tp_data["moves"] if m["type"] == "cut"})
+            assert len(cut_z) == 5, cut_z
+            assert abs(cut_z[0] + 22.0) < 1e-6 and cut_z[-1] < -1.0
+            assert all(-22.0 - 1e-6 <= z <= -1.0 + 1e-6 for z in cut_z), cut_z
+            assert operation.Proxy.get_geometry(operation)["contour"]["refs"] == top_refs
+            params = operation.Proxy.get_parameters(operation)
+            assert params["cutting"]["rpm"] == 6000
+            assert params["heights"]["bottom"] == {"from": "stock_bottom", "offset": 0.0, "override": True}
+            assert params["passes"]["stepover"] == 4.0
+            assert params["linking"]["lead_in_type"] == "none"
+            assert params["linking"]["ramp_type"] == "helix" and params["linking"]["helix_diameter"] == 7.5
+            assert params["geometry"]["side"] == "outside" and params["geometry"]["compensation"] == "off"
+            assert opp.validate_parameters(params, tool.Proxy.get_tool_data(tool), opp.default_stock_context(22.0)) == []
+
+            # --- Editar operação existente: tipo travado, alteração fica Desatualizada
+            operation.Status = "Gerada"
+            edit_op = OperationDialog(doc, job, operation)
+            edit_op.show()
+            app.processEvents()
+            assert not edit_op.kind_combo.isEnabled()
+            assert edit_op.name_edit.text() == "Contorno externo"
+            assert edit_op.rpm_spin.value() == 6000
+            assert edit_op.tabs.count() == 5
+            edit_op.name_edit.setText("Contorno externo acabado")
+            edit_op.fz_spin.setValue(0.04)
+            edit_op.tabs.setCurrentIndex(1)
+            app.processEvents()
+            if SHOTS and Path(SHOTS).exists():
+                edit_op.grab().save(str(Path(SHOTS) / "operation_editor_geometry.png"))
+            edit_op._on_accept()
+            app.processEvents()
+            assert operation.Label == "Contorno externo acabado"
+            # Ao salvar o painel, a trajetória é regenerada e o estado volta a Gerada.
+            assert operation.Status == "Gerada", (operation.Status, operation.StatusMessage)
+            assert operation.Proxy.get_parameters(operation)["cutting"]["feed_per_tooth"] == 0.04
+
+            # --- Operação sem ferramenta: não cria e avisa
+            doc2 = App.newDocument("FcamNoToolTest")
+            try:
+                job2 = camdoc.ensure_job(doc2)
+                no_tool = OperationDialog(doc2, job2, None)
+                no_tool.show()
+                app.processEvents()
+                assert no_tool._get_tool() is None
+                assert no_tool.warning_label.isVisible()
+                assert "ferramenta" in no_tool.warning_label.text().lower()
+                no_tool._on_accept()
+                app.processEvents()
+                assert len(camdoc.job_operations(job2)) == 0
+                no_tool.reject()
+                no_tool.close()
+            finally:
+                App.closeDocument(doc2.Name)
+            edit_op.close()
+            op_dialog.close()
+            edit_setup.close()
+            setup_dialog.close()
+            app.processEvents()
+        finally:
+            if doc.Name in App.listDocuments():
+                App.closeDocument(doc.Name)
+
+        # --- Documento só com PartDesign::Body + Pad: Body vem selecionado sozinho
+        doc3 = App.newDocument("FcamBodySetupTest")
+        try:
+            body = doc3.addObject("PartDesign::Body", "Body")
+            pad = doc3.addObject("PartDesign::AdditiveBox", "Pad")
+            body.addObject(pad)
+            pad.Length = 100.0
+            pad.Width = 60.0
+            pad.Height = 20.0
+            doc3.recompute()
+            job3 = camdoc.ensure_job(doc3)
+            dialog3 = SetupDialog(doc3, job3, None)
+            dialog3.show()
+            app.processEvents()
+            assert dialog3.model_combo.currentData() == body.Name, dialog3.model_combo.currentText()
+            assert dialog3.model_combo.currentText() == "Body", dialog3.model_combo.currentText()
+            names = [dialog3.model_combo.itemData(i) for i in range(dialog3.model_combo.count())]
+            assert names == ["", body.Name], names  # sem Pad, eixos, planos ou origem
+            assert abs(dialog3.length_spin.value() - 104.0) < 1e-6
+            assert abs(dialog3.width_spin.value() - 64.0) < 1e-6
+            assert abs(dialog3.height_spin.value() - 22.0) < 1e-6
+            # Combo de altura oferece as mesmas referências em todas as linhas, inclusive clearance.
+            height_keys = ("clearance", "retract", "feed", "top", "bottom")
+            option_sets = []
+            for hk in height_keys:
+                combo = dialog3._setup_height_widgets[hk]["from"]
+                option_sets.append([combo.itemData(i) for i in range(combo.count())])
+            assert all(set(opts) == set(option_sets[0]) for opts in option_sets), option_sets
+            assert {"clearance_plane", "stock_top", "stock_bottom", "model_top", "model_bottom", "face"} <= set(option_sets[0])
+            assert "Topo do bruto" in [dialog3._setup_height_widgets["top"]["from"].itemText(i) for i in range(dialog3._setup_height_widgets["top"]["from"].count())]
+            # Escolher Face para a altura "top": aplica a face e resolve Z no WCS.
+            dialog3._apply_setup_height_face("top", {"ref": [body.Name, "Face_topo"], "z": 20.0, "label": "Body · Face topo"})
+            app.processEvents()
+            hspec = dialog3._collect_setup_heights()["top"]
+            assert hspec["from"] == "face" and hspec["face_ref"] == [body.Name, "Face_topo"] and hspec["face_z"] == 20.0, hspec
+            assert "Z = -1.00 mm" in dialog3._setup_height_widgets["top"]["z"].text(), dialog3._setup_height_widgets["top"]["z"].text()
+            # Pontos de origem do estoque (Stock Box Point): topo-centro é o padrão.
+            assert dialog3.origin_point_combo.currentData() == "top_center"
+            assert dialog3.origin_point_combo.currentText() == "Topo — centro"
+            assert (dialog3.wcs_x.value(), dialog3.wcs_y.value(), dialog3.wcs_z.value()) == (0.0, 0.0, 0.0)
+            labels = [dialog3.origin_point_combo.itemText(i) for i in range(dialog3.origin_point_combo.count())]
+            assert labels[0] == "Personalizado" and "Topo — canto X+ Y− (frontal)" in labels
+            assert "Fundo — centro" in labels
+            # A miniatura mostra a peça real (malha do Body) e gira/dá zoom.
+            mesh = dialog3.preview._data.get("part_mesh")
+            assert mesh is not None and len(mesh["facets"]) >= 12, mesh
+            dialog3.preview.grab()
+            app.processEvents()
+            hits_before = {name: (p.x(), p.y()) for name, p in dialog3.preview._hits}
+            dialog3.preview.orbit(-35.0, 12.0)
+            dialog3.preview.zoom_by(1.0)
+            app.processEvents()
+            dialog3.preview.grab()
+            app.processEvents()
+            assert abs(dialog3.preview._yaw - 45.0) > 1.0
+            assert dialog3.preview._zoom > 1.05
+            hits_after = {name: (p.x(), p.y()) for name, p in dialog3.preview._hits}
+            assert hits_after["top_center"] != hits_before["top_center"]
+            dialog3.preview.reset_view()
+            app.processEvents()
+            dialog3.preview.grab()
+            app.processEvents()
+            assert abs(dialog3.preview._yaw - 45.0) < 1e-9 and abs(dialog3.preview._zoom - 1.0) < 1e-9
+            # Clicar num ponto branco do bloco atualiza a origem do WCS.
+            hit = next((p for name, p in dialog3.preview._hits if name == "top_xpos_ypos"), None)
+            assert hit is not None, dialog3.preview._hits
+            from PySide6.QtTest import QTest
+
+            QTest.mouseClick(
+                dialog3.preview, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                QtCore.QPoint(int(round(hit.x())), int(round(hit.y()))),
+            )
+            app.processEvents()
+            assert dialog3._origin_key == "top_xpos_ypos", dialog3._origin_key
+            assert (dialog3.wcs_x.value(), dialog3.wcs_y.value(), dialog3.wcs_z.value()) == (52.0, 32.0, 0.0)
+            # Mudar o estoque mantém o ponto nomeado e recalcula as coordenadas.
+            dialog3.width_spin.setValue(84.0)
+            app.processEvents()
+            assert (dialog3.wcs_x.value(), dialog3.wcs_y.value()) == (52.0, 42.0)
+            dialog3.width_spin.setValue(64.0)
+            app.processEvents()
+            # Editar X manualmente volta para Personalizado; escolher na lista volta ao ponto.
+            dialog3.wcs_x.setValue(10.0)
+            app.processEvents()
+            assert dialog3.origin_point_combo.currentData() == "custom"
+            dialog3.origin_point_combo.setCurrentIndex(dialog3.origin_point_combo.findData("top_xpos_ypos"))
+            app.processEvents()
+            assert (dialog3.wcs_x.value(), dialog3.wcs_y.value(), dialog3.wcs_z.value()) == (52.0, 32.0, 0.0)
+            # Popup do combo tem estilo e delegado próprios, independentes do tema do FreeCAD.
+            assert dialog3.op_type_combo.view().styleSheet(), "popup do combo sem estilo próprio"
+            dialog3._on_accept()
+            app.processEvents()
+            created = dialog3.created_setup
+            assert created is not None and created.Model == body
+            assert created.StockLength == 104.0 and created.StockWidth == 64.0 and created.StockHeight == 22.0
+            assert abs(created.WCSOrigin.x - 52.0) < 1e-9 and abs(created.WCSOrigin.y - 32.0) < 1e-9
+            saved_heights = opp.heights_from_setup(created)
+            assert saved_heights["top"]["from"] == "face" and saved_heights["top"]["face_ref"] == [body.Name, "Face_topo"]
+            dialog3.close()
+        finally:
+            if doc3.Name in App.listDocuments():
+                App.closeDocument(doc3.Name)
+
+        # --- Editor de ferramenta do documento (duplo clique em Ferramentas)
+        from fcam.preview import ToolPreview
+        from fcam.tool_editor import ToolEditorDialog
+
+        doc4 = App.newDocument("FcamToolEditorTest")
+        try:
+            job4 = camdoc.ensure_job(doc4)
+            tool_obj = camdoc.add_tool(doc4, catalog.all_tools()[1], job4)
+            # A ferramenta nasce visível dentro da pasta Ferramentas do setup.
+            tools_group = camdoc.job_setups(job4)[0].ToolsGroup
+            assert tool_obj in tools_group.Group
+            editor = ToolEditorDialog(tool_obj)
+            editor.show()
+            app.processEvents()
+            assert editor.name_edit.text() == "EM-1000-4F"
+            assert abs(editor._geo_widgets["diameter"].value() - 10.0) < 1e-9
+            assert editor.cutting_table.rowCount() == 3
+            assert editor.preview.tool() is not None
+            # Prévia da ferramenta gira e dá zoom.
+            editor.preview.orbit(-50.0, 12.0)
+            editor.preview.zoom_by(1.2)
+            app.processEvents()
+            editor.preview.grab()
+            app.processEvents()
+            assert abs(editor.preview._yaw - 32.0) > 1.0 and editor.preview._zoom > 1.1
+            editor.preview.reset_view()
+            assert abs(editor.preview._yaw - 32.0) < 1e-9 and abs(editor.preview._zoom - 1.0) < 1e-9
+            # Edição e salvamento atualizam o objeto da árvore.
+            editor.name_edit.setText("Fresa do documento")
+            editor._on_text()
+            editor._geo_widgets["diameter"].setValue(9.5)
+            editor._geo_widgets["shank_diameter"].setValue(8.0)  # haste menor que o corte gera aviso
+            editor._on_add_row()
+            app.processEvents()
+            assert editor.warning_label.isVisible() is True, editor.warning_label.text()
+            editor._on_accept()
+            app.processEvents()
+            data = tool_obj.Proxy.get_tool_data(tool_obj)
+            assert tool_obj.ToolName == "Fresa do documento" and tool_obj.Label == "Fresa do documento"
+            assert abs(data["diameter"] - 9.5) < 1e-9 and len(data["cutting_data"]) == 4
+            assert tool_obj.SourceLibrary == "Documento"
+            editor.close()
+            # Erro de validação não altera a ferramenta.
+            warnings_before = len(warnings)
+            editor2 = ToolEditorDialog(tool_obj)
+            editor2.show()
+            app.processEvents()
+            editor2._geo_widgets["corner_radius"].setValue(50.0)
+            editor2._on_text()
+            app.processEvents()
+            assert "Erro" in editor2.warning_label.text(), editor2.warning_label.text()
+            editor2._on_accept()
+            app.processEvents()
+            assert len(warnings) == warnings_before + 1
+            assert abs(tool_obj.Diameter - 9.5) < 1e-9
+            editor2.reject()
+            editor2.close()
+            # Prévia isolada: tipos diferentes não podem lançar exceção ao desenhar.
+            preview = ToolPreview()
+            preview.resize(360, 230)
+            for tool_type in ("flat_end_mill", "ball_end_mill", "bull_nose_end_mill", "chamfer_mill", "drill", "tap"):
+                sample = dict(catalog.all_tools()[1])
+                sample["type"] = tool_type
+                preview.set_tool(sample)
+                preview.orbit(40.0, -10.0)
+                preview.zoom_by(0.8)
+                preview.grab()
+            preview.set_tool(None)
+            preview.grab()
+        finally:
+            if doc4.Name in App.listDocuments():
+                App.closeDocument(doc4.Name)
+
+        # --- Furação: face detecta furos + filtro de diâmetro; outras estratégias aceitam seleção.
+        import json as _json
+
+        doc5 = App.newDocument("FcamDrillUiTest")
+        try:
+            box = Part.makeBox(60.0, 40.0, 10.0)
+            cut = box.cut(Part.makeCylinder(3.0, 12.0, App.Vector(15.0, 20.0, -1.0)).fuse(
+                Part.makeCylinder(5.0, 12.0, App.Vector(42.0, 20.0, -1.0))))
+            placa = doc5.addObject("Part::Feature", "Placa")
+            placa.Shape = cut
+            doc5.recompute()
+            job5 = camdoc.ensure_job(doc5)
+            setup5 = camdoc.add_setup(doc5, job5, model=placa, stock=(64.0, 44.0, 12.0))
+            setup5.StockMode = "RelativeBox"
+            setup5.StockTopOffset = 1.0
+            setup5.StockSideOffset = 2.0
+            setup5.StockBottomOffset = 1.0
+            camdoc.add_tool(doc5, catalog.all_tools()[10], job5)
+            top_face5 = None
+            for i, face in enumerate(cut.Faces):
+                if abs(face.CenterOfMass.z - 10.0) < 1e-6 and abs(face.normalAt(0, 0).z - 1.0) < 1e-6:
+                    top_face5 = f"Face{i + 1}"
+                    break
+            assert top_face5
+            drill_dialog = OperationDialog(doc5, job5, None)
+            drill_dialog.show()
+            app.processEvents()
+            drill_dialog.kind_combo.setCurrentIndex(drill_dialog.kind_combo.findData("mill_drill"))
+            app.processEvents()
+            assert not drill_dialog.diameter_filter_widget.isVisible()  # aba Ferramenta ainda é a atual
+            drill_dialog.tabs.setCurrentIndex(1)
+            app.processEvents()
+            assert drill_dialog.diameter_filter_widget.isVisible()
+            assert drill_dialog.select_contour_btn.isEnabled()
+            assert not drill_dialog.side_combo.isEnabled()
+            drill_dialog._apply_selected_contour_refs([["Placa", top_face5]])
+            app.processEvents()
+            assert len(drill_dialog._geometry["holes"]) == 2, drill_dialog._geometry
+            assert drill_dialog.contour_list.count() == 2
+            assert "2 de 2 furo" in drill_dialog.geometry_info.text(), drill_dialog.geometry_info.text()
+            drill_dialog.diameter_min_spin.setValue(5.0)
+            drill_dialog.diameter_max_spin.setValue(8.0)
+            app.processEvents()
+            filtered, _dmin, _dmax, all_holes = drill_dialog._filtered_holes()
+            assert len(filtered) == 1 and abs(filtered[0]["diameter"] - 6.0) < 1e-6 and len(all_holes) == 2
+            assert drill_dialog.contour_list.count() == 1
+            assert "1 de 2 furo" in drill_dialog.geometry_info.text(), drill_dialog.geometry_info.text()
+            drill_dialog.tabs.setCurrentIndex(2)
+            drill_dialog._apply_height_face_pick("top", {"ref": ["Placa", top_face5], "z": 10.0, "label": "Placa · topo"})
+            app.processEvents()
+            assert drill_dialog._height_overrides["top"] is True
+            assert "Face:" in drill_dialog._height_widgets["top"]["from"].currentText()
+            hp = drill_dialog._collect_params()["heights"]["top"]
+            assert hp["from"] == "face" and hp["override"] is True and hp["face_ref"] == ["Placa", top_face5]
+            # Pontos de entrada e saída por coordenada absoluta (WCS) também na furação.
+            drill_dialog.entry_mode_combo.setCurrentIndex(drill_dialog.entry_mode_combo.findData("absolute"))
+            drill_dialog.exit_mode_combo.setCurrentIndex(drill_dialog.exit_mode_combo.findData("absolute"))
+            app.processEvents()
+            assert drill_dialog.entry_x_spin.isEnabled() and drill_dialog.exit_x_spin.isEnabled()
+            drill_dialog.entry_x_spin.setValue(-20.0)
+            drill_dialog.entry_y_spin.setValue(3.5)
+            drill_dialog.entry_z_spin.setValue(0.0)
+            drill_dialog.exit_x_spin.setValue(18.0)
+            drill_dialog.exit_y_spin.setValue(4.0)
+            drill_dialog.exit_z_spin.setValue(-1.5)
+            app.processEvents()
+            drill_dialog.name_edit.setText("Furar placa")
+            drill_dialog._on_name_changed()
+            drill_dialog._on_accept()
+            app.processEvents()
+            drill_op = drill_dialog.created_operation
+            assert drill_op is not None and drill_op.Kind == "mill_drill" and drill_op.Status == "Gerada", (
+                drill_op.Status if drill_op else None,
+                drill_op.StatusMessage if drill_op else None,
+            )
+            drill_data = _json.loads(drill_op.ToolpathJson)
+            assert drill_data["holes"] == 1 and drill_data["hole_list"][0]["diameter"] == 6.0
+            assert len([m for m in drill_data["moves"] if m["type"] == "plunge"]) == 2
+            saved_geom = drill_op.Proxy.get_geometry(drill_op)
+            assert saved_geom["diameter_min"] == 5.0 and saved_geom["diameter_max"] == 8.0
+            assert saved_geom["holes_source"]["refs"] == [["Placa", top_face5]]
+            assert drill_op.Proxy.get_parameters(drill_op)["heights"]["top"]["from"] == "face"
+            drill_linking = drill_op.Proxy.get_parameters(drill_op)["linking"]
+            assert drill_linking["entry"] == {"mode": "absolute", "x": -20.0, "y": 3.5, "z": 0.0}, drill_linking["entry"]
+            assert drill_linking["exit"] == {"mode": "absolute", "x": 18.0, "y": 4.0, "z": -1.5}, drill_linking["exit"]
+            assert (drill_data["moves"][0]["x"], drill_data["moves"][0]["y"]) == (-20.0, 3.5)
+            assert (drill_data["moves"][-1]["x"], drill_data["moves"][-1]["y"]) == (18.0, 4.0)
+            # Outra estratégia (Cavidade 2D): seleção já habilitada e guardada.
+            pocket_dialog = OperationDialog(doc5, job5, None)
+            pocket_dialog.show()
+            app.processEvents()
+            pocket_dialog.kind_combo.setCurrentIndex(pocket_dialog.kind_combo.findData("mill_pocket_2d"))
+            app.processEvents()
+            assert pocket_dialog.select_contour_btn.isEnabled()
+            assert not pocket_dialog.diameter_filter_widget.isVisible()
+            pocket_dialog._apply_selected_contour_refs([["Placa", top_face5]])
+            app.processEvents()
+            assert pocket_dialog._contour_refs() == [["Placa", top_face5]]
+            # Pontos de entrada e saída existem para todas as operações (aqui, Cavidade 2D).
+            for which in ("entry", "exit"):
+                assert getattr(pocket_dialog, f"{which}_mode_combo").currentData() == "auto"
+                assert not getattr(pocket_dialog, f"{which}_x_spin").isEnabled()
+            # Ponto clicado: global (42, 15, 14) -> WCS (12, -5, 3); origem global = (30, 20, 11).
+            pocket_dialog._apply_point_pick("entry", {
+                "x": 42.0, "y": 15.0, "z": 14.0,
+                "ref": ["Placa", "Vertex1"], "label": "Placa · canto",
+            })
+            app.processEvents()
+            assert pocket_dialog.entry_mode_combo.currentData() == "point"
+            assert abs(pocket_dialog.entry_x_spin.value() - 12.0) < 1e-6
+            assert abs(pocket_dialog.entry_y_spin.value() - (-5.0)) < 1e-6
+            assert abs(pocket_dialog.entry_z_spin.value() - 3.0) < 1e-6
+            assert pocket_dialog.entry_x_spin.isEnabled()
+            assert "Ponto escolhido" in pocket_dialog.entry_point_label.text()
+            # Saída por coordenada absoluta digitada.
+            pocket_dialog.exit_mode_combo.setCurrentIndex(pocket_dialog.exit_mode_combo.findData("absolute"))
+            pocket_dialog.exit_x_spin.setValue(5.0)
+            pocket_dialog.exit_y_spin.setValue(-6.0)
+            pocket_dialog.exit_z_spin.setValue(-2.0)
+            app.processEvents()
+            pocket_linking = pocket_dialog._collect_params()["linking"]
+            assert pocket_linking["entry"] == {
+                "mode": "point", "x": 12.0, "y": -5.0, "z": 3.0,
+                "ref": ["Placa", "Vertex1"], "label": "Placa · canto",
+            }, pocket_linking["entry"]
+            assert pocket_linking["exit"] == {"mode": "absolute", "x": 5.0, "y": -6.0, "z": -2.0}, pocket_linking["exit"]
+            pocket_dialog.name_edit.setText("Cavidade futura")
+            pocket_dialog._on_name_changed()
+            pocket_dialog._on_accept()
+            app.processEvents()
+            pocket_op = pocket_dialog.created_operation
+            assert pocket_op is not None and pocket_op.Kind == "mill_pocket_2d"
+            assert pocket_op.Status == "Rascunho"
+            assert pocket_op.Proxy.get_geometry(pocket_op)["contour"]["refs"] == [["Placa", top_face5]]
+            assert "ainda não" in pocket_op.StatusMessage.lower()
+            saved_linking = pocket_op.Proxy.get_parameters(pocket_op)["linking"]
+            assert saved_linking["entry"]["ref"] == ["Placa", "Vertex1"]
+            assert saved_linking["entry"]["label"] == "Placa · canto"
+            assert saved_linking["exit"] == {"mode": "absolute", "x": 5.0, "y": -6.0, "z": -2.0}
+            # Reabrir a operação restaura os pontos de entrada/saída.
+            edit_pocket = OperationDialog(doc5, job5, pocket_op)
+            edit_pocket.show()
+            app.processEvents()
+            assert edit_pocket.entry_mode_combo.currentData() == "point"
+            assert abs(edit_pocket.entry_x_spin.value() - 12.0) < 1e-6
+            assert "Ponto escolhido" in edit_pocket.entry_point_label.text()
+            assert edit_pocket.exit_mode_combo.currentData() == "absolute"
+            assert abs(edit_pocket.exit_y_spin.value() - (-6.0)) < 1e-6
+            assert abs(edit_pocket.exit_z_spin.value() - (-2.0)) < 1e-6
+            edit_pocket.close()
+            pocket_dialog.close()
+            drill_dialog.close()
+            app.processEvents()
+        finally:
+            if doc5.Name in App.listDocuments():
+                App.closeDocument(doc5.Name)
+
+
+def main_direct_edit():
+    """Editar uma ferramenta padrão diretamente, sem precisar duplicar antes."""
+    warnings = []
+    QtWidgets.QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[2] if len(a) > 2 else ""))
+    QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes)
+    with tempfile.TemporaryDirectory() as tmp:
+        user_file = Path(tmp) / "user.fctools"
+        catalog = ToolCatalog(user_path=user_file)
+        dialog = ToolManagerDialog(catalog)
+        dialog.show()
+        app.processEvents()
+        builtin_id = catalog.all_tools()[0]["id"]
+        assert catalog.is_builtin(builtin_id)
+        assert dialog.name_edit.isEnabled()
+        assert not dialog.delete_btn.isEnabled()
+        assert not dialog.save_btn.isEnabled()
+        # Edita nome e diâmetro direto na ferramenta padrão.
+        dialog.name_edit.setText("EM-1200 afiada")
+        dialog._on_text_edited()
+        dialog._geo_widgets["diameter"].setValue(12.5)
+        app.processEvents()
+        assert dialog.save_btn.isEnabled()
+        assert dialog._save()
+        app.processEvents()
+        assert len(catalog.all_tools()) == 15  # substitui, não cria linha extra
+        assert not catalog.is_builtin(builtin_id)
+        saved = catalog.get(builtin_id)
+        assert saved["name"] == "EM-1200 afiada" and saved["diameter"] == 12.5
+        assert ToolCatalog(user_path=user_file).get(builtin_id)["name"] == "EM-1200 afiada"
+        assert not ToolCatalog(user_path=user_file).is_builtin(builtin_id)
+        assert dialog.table.rowCount() == 15
+        row = dialog._row_for_id(builtin_id)
+        assert dialog.table.item(row, 5).text() == "Minha"
+        assert dialog.delete_btn.isEnabled()
+        assert dialog.name_edit.isEnabled()
+        # Excluir a versão do usuário restaura a padrão.
+        dialog._on_delete()
+        app.processEvents()
+        assert catalog.is_builtin(builtin_id)
+        assert catalog.get(builtin_id)["name"] == "EM-1200-4F"
+        assert dialog.table.rowCount() == 15
+        # Conflito de número ao editar uma padrão é barrado pela validação.
+        second_id = catalog.filter("all", "EM-1000-4F")[0]["id"]
+        dialog._refresh_table(select_id=second_id)
+        app.processEvents()
+        dialog.number_spin.setValue(1)
+        app.processEvents()
+        assert dialog.save_btn.isEnabled()
+        assert dialog._save() is False
+        app.processEvents()
+        assert warnings and "T01" in warnings[-1]
+        assert catalog.is_builtin(second_id) and catalog.get(second_id)["number"] == 2
+        dialog._dirty = False
+        dialog.close()
+        app.processEvents()
+
+
+def main_multi_select():
+    """Caixas de seleção: inserir, duplicar e excluir várias ferramentas marcadas."""
+    warnings = []
+    QtWidgets.QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[2] if len(a) > 2 else ""))
+    QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes)
+    with tempfile.TemporaryDirectory() as tmp:
+        catalog = ToolCatalog(user_path=Path(tmp) / "user.fctools")
+        dialog = ToolManagerDialog(catalog)
+        dialog.show()
+        app.processEvents()
+        tools = catalog.all_tools()
+        id0, id1, id2, id3 = tools[0]["id"], tools[1]["id"], tools[2]["id"], tools[3]["id"]
+        # Marcar duas padrões: duplicar habilitado, excluir desabilitado (padrão não sai).
+        dialog._set_checked_ids([id0, id1])
+        app.processEvents()
+        assert dialog.duplicate_btn.isEnabled() and not dialog.delete_btn.isEnabled()
+        assert "2 marcada" in dialog.count_label.text(), dialog.count_label.text()
+        dialog._on_duplicate()
+        app.processEvents()
+        all_tools = catalog.all_tools()
+        assert len(all_tools) == 17, len(all_tools)
+        copies = [t for t in all_tools if t["id"] not in {x["id"] for x in tools}]
+        assert len(copies) == 2 and all("(cópia)" in t["name"] for t in copies), [t["name"] for t in copies]
+        assert not dialog._checked_ids  # marcação limpa depois de duplicar
+        # Marcar uma cópia (excluível) e uma padrão: excluir remove só a cópia.
+        copy_id = copies[0]["id"]
+        dialog._set_checked_ids([copy_id, id2])
+        app.processEvents()
+        assert dialog.delete_btn.isEnabled()
+        dialog._on_delete()
+        app.processEvents()
+        assert len(catalog.all_tools()) == 16, len(catalog.all_tools())
+        assert catalog.get(copy_id) is None and catalog.get(id2) is not None
+        assert id2 in dialog._checked_ids  # padrão marcada permanece
+        # Inserir no documento as ferramentas marcadas (2 de uma vez).
+        doc = App.newDocument("FcamMultiInsert")
+        try:
+            dialog._gui = object()  # simula documento disponível sem janela GUI
+            job = camdoc.ensure_job(doc)
+            dialog._clear_checks()
+            dialog._set_checked_ids([id0, id3])
+            app.processEvents()
+            assert dialog.insert_btn.isEnabled()
+            assert "(2)" in dialog.insert_btn.text()
+            dialog._on_insert_into_document()
+            app.processEvents()
+            inserted = camdoc.job_tools(camdoc.find_job(doc))
+            assert {t.ToolName for t in inserted} == {tools[0]["name"], tools[3]["name"]}, [t.ToolName for t in inserted]
+            setups = camdoc.job_setups(camdoc.find_job(doc))
+            assert len(setups) == 1 and len(setups[0].ToolsGroup.Group) == 2
+            assert len({o.Label for o in inserted}) == 2  # rótulos únicos na árvore
+        finally:
+            if doc.Name in App.listDocuments():
+                App.closeDocument(doc.Name)
+        dialog._dirty = False
+        dialog.close()
+        app.processEvents()
+
+
+try:
+    main()
+    main_direct_edit()
+    main_multi_select()
+    main_editors()
+    print("UI EDITORS OK")
+except Exception:
+    traceback.print_exc()
+    sys.exit(1)

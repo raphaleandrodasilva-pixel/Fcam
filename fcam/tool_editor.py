@@ -1,0 +1,525 @@
+"""Editor de uma ferramenta do documento (duplo clique em Ferramentas).
+
+Segue o gerenciador de ferramentas (tema claro, prévia 2D e validação), mas
+edita diretamente o objeto FcamTool da árvore do trabalho CAM.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+try:
+    from PySide6 import QtCore, QtGui, QtWidgets
+except ImportError:  # pragma: no cover
+    from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
+
+from . import document as camdoc
+from . import models
+from .icons import icon_path
+from .preview import ToolPreview
+from .theme import app_style, apply_app_palette, style_all_combos, style_combo
+
+CUTTING_COLUMNS = ["Material", "RPM", "Avanço/dente", "Prof.", "Passo", "Refrigeração"]
+CUTTING_WIDTHS = {1: 64, 2: 92, 3: 68, 4: 68}
+
+
+class ToolEditorDialog(QtWidgets.QDialog):
+    """Edita nome, geometria, suporte e dados de corte de um FcamTool."""
+
+    def __init__(self, tool_obj: Any, parent: QtWidgets.QWidget | None = None,
+                 freecad_gui: Any | None = None):
+        super().__init__(parent)
+        self._tool_obj = tool_obj
+        self._gui = freecad_gui
+        self._loading = True
+        self._geo_widgets: dict[str, Any] = {}
+        self._geo_rows: dict[str, tuple[QtWidgets.QLabel, QtWidgets.QWidget]] = {}
+        self._data: dict[str, Any] = tool_obj.Proxy.get_tool_data(tool_obj)
+
+        self.setWindowTitle("Fcam — Editar ferramenta")
+        self.setWindowIcon(QtGui.QIcon(icon_path("fcam_tool")))
+        self.setStyleSheet(app_style())
+        apply_app_palette(self)
+        self.resize(1000, 720)
+        self.setMinimumSize(920, 660)
+
+        self._build_ui()
+        style_all_combos(self)
+        self._load_data(self._data)
+        self._loading = False
+        self._on_changed()
+
+    # ================================================================== UI
+    def _form(self) -> QtWidgets.QFormLayout:
+        form = QtWidgets.QFormLayout()
+        form.setContentsMargins(12, 12, 12, 12)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(8)
+        form.setLabelAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        return form
+
+    def _spin(self, minimum: float, maximum: float, decimals: int = 2, step: float = 0.1) -> QtWidgets.QDoubleSpinBox:
+        spin = QtWidgets.QDoubleSpinBox()
+        spin.setRange(float(minimum), float(maximum))
+        spin.setDecimals(decimals)
+        spin.setSingleStep(float(step))
+        spin.setKeyboardTracking(False)
+        spin.valueChanged.connect(self._on_changed)
+        return spin
+
+    def _build_ui(self) -> None:
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(12)
+
+        header = QtWidgets.QHBoxLayout()
+        titles = QtWidgets.QVBoxLayout()
+        titles.setSpacing(1)
+        title = QtWidgets.QLabel("Editar ferramenta")
+        title.setObjectName("Title")
+        subtitle = QtWidgets.QLabel("Alterações valem para esta ferramenta dentro do documento; a biblioteca não é modificada.")
+        subtitle.setObjectName("Subtitle")
+        titles.addWidget(title)
+        titles.addWidget(subtitle)
+        header.addLayout(titles)
+        header.addStretch(1)
+        root.addLayout(header)
+
+        body = QtWidgets.QHBoxLayout()
+        body.setSpacing(12)
+        root.addLayout(body, 1)
+
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self._build_general_tab()
+        self._build_geometry_tab()
+        self._build_holder_tab()
+        self._build_cutting_tab()
+        body.addWidget(self.tabs, 1)
+
+        right = QtWidgets.QWidget()
+        right.setFixedWidth(330)
+        right_layout = QtWidgets.QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(8)
+        self.name_header = QtWidgets.QLabel("—")
+        self.name_header.setObjectName("ToolHeader")
+        self.name_header.setWordWrap(True)
+        right_layout.addWidget(self.name_header)
+        self.type_header = QtWidgets.QLabel("")
+        self.type_header.setObjectName("ToolSubheader")
+        right_layout.addWidget(self.type_header)
+        self.preview = ToolPreview()
+        right_layout.addWidget(self.preview)
+        self.summary_label = QtWidgets.QLabel("")
+        self.summary_label.setWordWrap(True)
+        self.summary_label.setStyleSheet(
+            "background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; padding:10px; color:#26384B;"
+        )
+        self.summary_label.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        right_layout.addWidget(self.summary_label, 1)
+        self.warning_label = QtWidgets.QLabel("")
+        self.warning_label.setObjectName("StatusWarn")
+        self.warning_label.setWordWrap(True)
+        right_layout.addWidget(self.warning_label)
+        body.addWidget(right)
+
+        footer = QtWidgets.QHBoxLayout()
+        self.status_label = QtWidgets.QLabel("")
+        self.status_label.setObjectName("StatusInfo")
+        self.status_label.setWordWrap(True)
+        footer.addWidget(self.status_label, 1)
+        self.save_btn = QtWidgets.QPushButton("Salvar alterações")
+        self.save_btn.setObjectName("Primary")
+        self.save_btn.setIcon(QtGui.QIcon(icon_path("status_ok")))
+        self.save_btn.clicked.connect(self._on_accept)
+        footer.addWidget(self.save_btn)
+        cancel_btn = QtWidgets.QPushButton("Cancelar")
+        cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(cancel_btn)
+        root.addLayout(footer)
+
+    def _build_general_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        form = self._form()
+        self.name_edit = QtWidgets.QLineEdit()
+        self.name_edit.textEdited.connect(self._on_text)
+        form.addRow("Nome", self.name_edit)
+        self.number_spin = QtWidgets.QSpinBox()
+        self.number_spin.setRange(1, models.MAX_TOOL_NUMBER)
+        self.number_spin.setKeyboardTracking(False)
+        self.number_spin.valueChanged.connect(self._on_changed)
+        form.addRow("Número (T)", self.number_spin)
+        self.type_combo = QtWidgets.QComboBox()
+        for key, spec in models.TOOL_TYPES.items():
+            self.type_combo.addItem(spec["label"], key)
+        self.type_combo.currentIndexChanged.connect(self._on_type_changed)
+        form.addRow("Tipo", self.type_combo)
+        self.vendor_edit = QtWidgets.QLineEdit()
+        self.vendor_edit.textEdited.connect(self._on_text)
+        form.addRow("Fornecedor", self.vendor_edit)
+        self.code_edit = QtWidgets.QLineEdit()
+        self.code_edit.textEdited.connect(self._on_text)
+        form.addRow("Código", self.code_edit)
+        self.description_edit = QtWidgets.QPlainTextEdit()
+        self.description_edit.setFixedHeight(48)
+        self.description_edit.setTabChangesFocus(True)
+        self.description_edit.textChanged.connect(self._on_text)
+        form.addRow("Descrição", self.description_edit)
+        self.favorite_check = QtWidgets.QCheckBox("Favorita")
+        self.favorite_check.toggled.connect(self._on_changed)
+        form.addRow("", self.favorite_check)
+        self.notes_edit = QtWidgets.QPlainTextEdit()
+        self.notes_edit.setFixedHeight(48)
+        self.notes_edit.setTabChangesFocus(True)
+        self.notes_edit.textChanged.connect(self._on_text)
+        form.addRow("Notas", self.notes_edit)
+        page.setLayout(form)
+        self.tabs.addTab(page, "Geral")
+
+    def _build_geometry_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        form = self._form()
+        definitions = [
+            ("diameter", "Diâmetro (mm)", 0.01, 500.0, 2, 0.5),
+            ("corner_radius", "Raio de canto (mm)", 0.0, 250.0, 2, 0.25),
+            ("flute_length", "Comprimento de corte (mm)", 0.0, 1500.0, 2, 1.0),
+            ("overall_length", "Comprimento total (mm)", 0.01, 1500.0, 2, 1.0),
+            ("shank_diameter", "Diâmetro da haste (mm)", 0.01, 500.0, 2, 0.5),
+            ("tip_angle", "Ângulo da ponta (°)", 10.0, 180.0, 1, 1.0),
+            ("neck_diameter", "Diâmetro do pescoço (mm)", 0.0, 250.0, 2, 0.25),
+            ("neck_length", "Comprimento do pescoço (mm)", 0.0, 1000.0, 2, 0.5),
+            ("pitch", "Passo da rosca (mm)", 0.01, 20.0, 3, 0.05),
+        ]
+        for key, label, lo, hi, dec, step in definitions:
+            widget = self._spin(lo, hi, dec, step)
+            lbl = QtWidgets.QLabel(label)
+            form.addRow(lbl, widget)
+            self._geo_widgets[key] = widget
+            self._geo_rows[key] = (lbl, widget)
+        self.flutes_widget = QtWidgets.QSpinBox()
+        self.flutes_widget.setRange(1, 12)
+        self.flutes_widget.setKeyboardTracking(False)
+        self.flutes_widget.valueChanged.connect(self._on_changed)
+        lbl = QtWidgets.QLabel("Número de canais")
+        form.addRow(lbl, self.flutes_widget)
+        self._geo_widgets["flutes"] = self.flutes_widget
+        self._geo_rows["flutes"] = (lbl, self.flutes_widget)
+        self.geometry_hint = QtWidgets.QLabel("")
+        self.geometry_hint.setObjectName("Muted")
+        self.geometry_hint.setWordWrap(True)
+        form.addRow(self.geometry_hint)
+        page.setLayout(form)
+        self.tabs.addTab(page, "Geometria")
+
+    def _build_holder_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        form = self._form()
+        self.holder_name_edit = QtWidgets.QLineEdit()
+        self.holder_name_edit.textEdited.connect(self._on_text)
+        form.addRow("Suporte", self.holder_name_edit)
+        self.holder_diameter_spin = self._spin(0.0, 2000.0, 2, 1.0)
+        form.addRow("Diâmetro (mm)", self.holder_diameter_spin)
+        self.holder_length_spin = self._spin(0.0, 2000.0, 2, 1.0)
+        form.addRow("Comprimento (mm)", self.holder_length_spin)
+        self.gauge_length_spin = self._spin(0.0, 2000.0, 2, 1.0)
+        form.addRow("Projeção da ferramenta (mm)", self.gauge_length_spin)
+        hint = QtWidgets.QLabel("A projeção é a distância da face do suporte até a ponta da ferramenta; usada na prévia e na futura checagem de colisão.")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        page.setLayout(form)
+        self.tabs.addTab(page, "Suporte")
+
+    def _build_cutting_tab(self) -> None:
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        self.cutting_table = QtWidgets.QTableWidget(0, len(CUTTING_COLUMNS))
+        self.cutting_table.setHorizontalHeaderLabels(CUTTING_COLUMNS)
+        self.cutting_table.verticalHeader().setVisible(False)
+        self.cutting_table.verticalHeader().setDefaultSectionSize(30)
+        self.cutting_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.cutting_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.cutting_table.setAlternatingRowColors(True)
+        self.cutting_table.setShowGrid(False)
+        self.cutting_table.setMinimumHeight(170)
+        header = self.cutting_table.horizontalHeader()
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        for col, width in CUTTING_WIDTHS.items():
+            header.setSectionResizeMode(col, QtWidgets.QHeaderView.Interactive)
+            self.cutting_table.setColumnWidth(col, width)
+        header.setSectionResizeMode(len(CUTTING_COLUMNS) - 1, QtWidgets.QHeaderView.Stretch)
+        self.cutting_table.itemChanged.connect(self._on_text)
+        layout.addWidget(self.cutting_table, 1)
+        buttons = QtWidgets.QHBoxLayout()
+        add_btn = QtWidgets.QPushButton("+ Material")
+        add_btn.setIcon(QtGui.QIcon(icon_path("tools_new")))
+        add_btn.clicked.connect(self._on_add_row)
+        buttons.addWidget(add_btn)
+        self.remove_btn = QtWidgets.QPushButton("Remover")
+        self.remove_btn.clicked.connect(self._on_remove_row)
+        buttons.addWidget(self.remove_btn)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        hint = QtWidgets.QLabel("Avanço por rotação = RPM × canais × avanço por dente.")
+        hint.setObjectName("Muted")
+        layout.addWidget(hint)
+        self.tabs.addTab(page, "Dados de corte")
+
+    # ============================================================ carga
+    def _load_data(self, data: dict[str, Any]) -> None:
+        self.name_edit.setText(str(data.get("name", "")))
+        self.number_spin.setValue(max(1, min(models.MAX_TOOL_NUMBER, int(data.get("number", 1)))))
+        idx = self.type_combo.findData(data.get("type", "flat_end_mill"))
+        self.type_combo.setCurrentIndex(max(0, idx))
+        self.vendor_edit.setText(str(data.get("vendor", "")))
+        self.code_edit.setText(str(data.get("product_code", "")))
+        self.description_edit.setPlainText(str(data.get("description", "")))
+        self.notes_edit.setPlainText(str(data.get("notes", "")))
+        self.favorite_check.setChecked(bool(data.get("favorite", False)))
+        for key in ("diameter", "corner_radius", "flute_length", "overall_length", "shank_diameter",
+                    "tip_angle", "neck_diameter", "neck_length", "pitch"):
+            self._geo_widgets[key].setValue(float(data.get(key, 0.0)))
+        self.flutes_widget.setValue(max(1, min(12, int(data.get("flutes", 1)))))
+        holder = data.get("holder") or {}
+        self.holder_name_edit.setText(str(holder.get("name", "")))
+        self.holder_diameter_spin.setValue(float(holder.get("diameter", 0.0)))
+        self.holder_length_spin.setValue(float(holder.get("length", 0.0)))
+        self.gauge_length_spin.setValue(float(holder.get("gauge_length", 0.0)))
+        self.cutting_table.blockSignals(True)
+        self.cutting_table.setRowCount(0)
+        for row in data.get("cutting_data", []):
+            self._append_row(row)
+        self.cutting_table.blockSignals(False)
+        self._update_visibility()
+
+    def _append_row(self, row_data: dict[str, Any] | None = None) -> None:
+        row = self.cutting_table.rowCount()
+        self.cutting_table.insertRow(row)
+        data = row_data or copy.deepcopy(models.DEFAULT_CUTTING_ROW)
+        material = QtWidgets.QComboBox()
+        for key, label in models.MATERIALS.items():
+            material.addItem(label, key)
+        material.setCurrentIndex(max(0, material.findData(data.get("material", "aluminium_6061"))))
+        material.currentIndexChanged.connect(self._on_changed)
+        style_combo(material)
+        self.cutting_table.setCellWidget(row, 0, material)
+        rpm = QtWidgets.QTableWidgetItem(str(int(data.get("rpm", 0))))
+        rpm.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        self.cutting_table.setItem(row, 1, rpm)
+        for col, key, decimals in ((2, "feed_per_tooth", 3), (3, "stepdown", 2), (4, "stepover", 2)):
+            item = QtWidgets.QTableWidgetItem(f"{float(data.get(key, 0.0)):.{decimals}f}")
+            item.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            self.cutting_table.setItem(row, col, item)
+        coolant = QtWidgets.QComboBox()
+        for key, label in models.COOLANTS.items():
+            coolant.addItem(label, key)
+        coolant.setCurrentIndex(max(0, coolant.findData(data.get("coolant", "flood"))))
+        coolant.currentIndexChanged.connect(self._on_changed)
+        style_combo(coolant)
+        self.cutting_table.setCellWidget(row, 5, coolant)
+
+    # ============================================================ eventos
+    def _on_text(self, *_args: Any) -> None:
+        self._on_changed()
+
+    def _on_type_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        self._update_visibility()
+        self._on_changed()
+
+    def _update_visibility(self) -> None:
+        if not hasattr(self, "type_combo"):
+            return
+        spec = models.TOOL_TYPES.get(str(self.type_combo.currentData()), models.TOOL_TYPES["flat_end_mill"])
+        fields = set(spec.get("fields", []))
+        for key, (label, widget) in self._geo_rows.items():
+            visible = key in fields or key == "flutes"
+            label.setVisible(visible)
+            widget.setVisible(visible)
+        self._geo_widgets["corner_radius"].setEnabled(not spec.get("ball", False))
+        if spec.get("ball"):
+            diameter = float(self._geo_widgets["diameter"].value())
+            self._geo_widgets["corner_radius"].blockSignals(True)
+            self._geo_widgets["corner_radius"].setValue(diameter / 2.0)
+            self._geo_widgets["corner_radius"].blockSignals(False)
+        hints = {
+            "flat_end_mill": "Fresa cilíndrica com fundo plano; o pescoço é opcional.",
+            "ball_end_mill": "Fresa esférica: raio de canto = metade do diâmetro.",
+            "bull_nose_end_mill": "Fresa de canto arredondado: raio até metade do diâmetro.",
+            "chamfer_mill": "Fresa de chanfro: o ângulo é o ângulo incluído da ponta.",
+            "drill": "Broca: ponta padrão de 118°.",
+            "tap": "Macho: informe o passo da rosca.",
+            "thread_mill": "Fresa para rosca: informe o passo e o diâmetro.",
+        }
+        self.geometry_hint.setText(hints.get(str(self.type_combo.currentData()), ""))
+
+    def _on_add_row(self) -> None:
+        self.cutting_table.blockSignals(True)
+        self._append_row(None)
+        self.cutting_table.blockSignals(False)
+        self._on_changed()
+
+    def _on_remove_row(self) -> None:
+        row = self.cutting_table.currentRow()
+        if row < 0:
+            row = self.cutting_table.rowCount() - 1
+        if row >= 0:
+            self.cutting_table.blockSignals(True)
+            self.cutting_table.removeRow(row)
+            self.cutting_table.blockSignals(False)
+            self._on_changed()
+
+    def _collect(self) -> dict[str, Any]:
+        data = copy.deepcopy(self._data)
+        data.update({
+            "name": self.name_edit.text().strip(),
+            "number": int(self.number_spin.value()),
+            "type": str(self.type_combo.currentData()),
+            "vendor": self.vendor_edit.text().strip(),
+            "product_code": self.code_edit.text().strip(),
+            "description": self.description_edit.toPlainText().strip(),
+            "notes": self.notes_edit.toPlainText().strip(),
+            "favorite": bool(self.favorite_check.isChecked()),
+            "holder": {
+                "name": self.holder_name_edit.text().strip(),
+                "diameter": float(self.holder_diameter_spin.value()),
+                "length": float(self.holder_length_spin.value()),
+                "gauge_length": float(self.gauge_length_spin.value()),
+            },
+            "cutting_data": [],
+        })
+        for key in ("diameter", "corner_radius", "flute_length", "overall_length", "shank_diameter",
+                    "tip_angle", "neck_diameter", "neck_length", "pitch"):
+            data[key] = float(self._geo_widgets[key].value())
+        data["flutes"] = int(self.flutes_widget.value())
+        rows = []
+        for row in range(self.cutting_table.rowCount()):
+            material = self.cutting_table.cellWidget(row, 0)
+            coolant = self.cutting_table.cellWidget(row, 5)
+            if material is None:
+                continue
+
+            def number(col: int, default: float = 0.0) -> float:
+                item = self.cutting_table.item(row, col)
+                if item is None:
+                    return default
+                try:
+                    return float(item.text().strip().replace(",", "."))
+                except ValueError:
+                    return default
+
+            rows.append({
+                "material": str(material.currentData()),
+                "rpm": int(round(number(1))),
+                "feed_per_tooth": number(2),
+                "stepdown": number(3),
+                "stepover": number(4),
+                "coolant": str(coolant.currentData()) if coolant is not None else "off",
+            })
+        data["cutting_data"] = rows
+        return models.normalize_tool(data)
+
+    def _sibling_tools(self) -> list[Any]:
+        doc = self._tool_obj.Document
+        job = next((o for o in getattr(self._tool_obj, "InList", []) if hasattr(o, "ActiveSetup")), None)
+        if job is not None:
+            return [t for t in camdoc.job_tools(job) if t is not self._tool_obj]
+        return [o for o in doc.Objects if hasattr(o, "Definition") and o is not self._tool_obj]
+
+    def _errors(self, data: dict[str, Any]) -> tuple[list[str], list[str]]:
+        errors = models.validate_tool(data)
+        for other in self._sibling_tools():
+            if int(getattr(other, "Number", 0)) == int(data.get("number", -1)):
+                errors.append(f'O número T{int(data["number"]):02d} já é usado por "{other.Label}".')
+                break
+        return errors, models.tool_warnings(data)
+
+    def _on_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        data = self._collect()
+        errors, warnings = self._errors(data)
+        self.preview.set_tool(data)
+        self.name_header.setText(data.get("name") or "(sem nome)")
+        self.type_header.setText(f"{models.tool_type_label(data)}  ·  T{int(data.get('number', 1)):02d}")
+        rows = data.get("cutting_data", [])
+        material_names = ", ".join(models.MATERIALS.get(str(r.get("material")), str(r.get("material"))) for r in rows) or "nenhum"
+        flutes = int(data.get("flutes", 0))
+        rpm = int((rows[0] if rows else {}).get("rpm", 0))
+        fz = float((rows[0] if rows else {}).get("feed_per_tooth", 0.0))
+        feed = rpm * flutes * fz * (1.0 + 0.0)
+        lines = [
+            f"<b>{data.get('name') or '(sem nome)'}</b>",
+            f"{models.tool_type_label(data)} · Ø {float(data.get('diameter', 0.0)):.2f} mm",
+            f"{flutes} canais · corte {float(data.get('flute_length', 0.0)):.1f} mm · total {float(data.get('overall_length', 0.0)):.1f} mm",
+            f"Suporte: {data['holder'].get('name') or '—'} · projeção {float(data['holder'].get('gauge_length', 0.0)):.1f} mm",
+            f"<b>Materiais:</b> {material_names}",
+            f"<b>Avanço (1º material):</b> {feed:.0f} mm/min" if feed > 0 else "<b>Avanço:</b> —",
+        ]
+        self.summary_label.setText("<br>".join(lines))
+        if errors:
+            self.warning_label.setObjectName("StatusError")
+            self.warning_label.setText("Erro: " + errors[0] + (f" (+{len(errors) - 1})" if len(errors) > 1 else ""))
+            self.warning_label.setToolTip("\n".join(errors))
+        elif warnings:
+            self.warning_label.setObjectName("StatusWarn")
+            self.warning_label.setText("Aviso: " + warnings[0])
+            self.warning_label.setToolTip("\n".join(warnings))
+        else:
+            self.warning_label.setText("")
+        self.warning_label.style().unpolish(self.warning_label)
+        self.warning_label.style().polish(self.warning_label)
+        self.warning_label.setVisible(bool(errors or warnings))
+        self.status_label.setObjectName("StatusInfo" if not errors else "StatusError")
+        self.status_label.setText("Pronto para salvar." if not errors else "Corrija os campos indicados antes de salvar.")
+        self.status_label.style().unpolish(self.status_label)
+        self.status_label.style().polish(self.status_label)
+
+    # ============================================================ salvar
+    def _on_accept(self) -> None:
+        data = self._collect()
+        errors, _ = self._errors(data)
+        name = str(data.get("name", "")).strip()
+        if not name:
+            errors.insert(0, "O nome da ferramenta é obrigatório.")
+        if errors:
+            QtWidgets.QMessageBox.warning(
+                self, "Não foi possível salvar a ferramenta",
+                "Corrija os pontos abaixo:\n\n" + "\n".join(f"• {msg}" for msg in errors),
+            )
+            return
+        try:
+            old_label = self._tool_obj.Label
+            self._tool_obj.Proxy.apply_tool_data(self._tool_obj, data)
+            if name != old_label:
+                self._tool_obj.Label = camdoc._unique_plain_label(self._tool_obj.Document, name)
+            self._tool_obj.SourceLibrary = "Documento"
+            doc = self._tool_obj.Document
+            job = next((o for o in getattr(self._tool_obj, "InList", []) if hasattr(o, "ActiveSetup")), None)
+            if job is not None:
+                for operation in camdoc.job_operations(job):
+                    if getattr(operation, "Tool", None) is self._tool_obj and operation.Status == "Gerada":
+                        operation.Status = "Desatualizada"
+                        operation.StatusMessage = "Ferramenta alterada; gere a trajetória novamente."
+            doc.recompute()
+            if self._gui is not None and getattr(self._tool_obj, "ViewObject", None) is not None:
+                self._tool_obj.ViewObject.update()
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Não foi possível salvar a ferramenta", str(exc))
+            return
+        self.accept()
+
+
+def edit_tool(tool_obj: Any) -> bool:
+    """Abre o editor para uma ferramenta do documento (duplo clique na árvore)."""
+    import FreeCADGui as Gui  # type: ignore
+
+    dialog = ToolEditorDialog(tool_obj, parent=None, freecad_gui=Gui)
+    dialog.exec_()
+    return True

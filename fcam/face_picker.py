@@ -1,0 +1,216 @@
+"""Seletor de uma face no viewport (para alturas e furação).
+
+A barra é não modal para o usuário girar/dar zoom e clicar na face no
+FreeCAD. É usada pelos painéis modais depois de fechá-los temporariamente
+com done(2), ou diretamente em testes por pick_face_nonmodal().
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+try:
+    from PySide6 import QtCore, QtGui, QtWidgets
+except ImportError:  # pragma: no cover
+    from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
+
+from .icons import icon_path
+from .tool_manager import app_style, apply_app_palette
+
+
+def _face_z(face: Any) -> float:
+    try:
+        center = face.CenterOfMass
+        return float(center.z)
+    except Exception:
+        try:
+            box = face.BoundBox
+            return float((box.ZMin + box.ZMax) / 2.0)
+        except Exception:
+            return 0.0
+
+
+class FacePickBar(QtWidgets.QDialog):
+    """Janela pequena e não modal para escolher uma face no modelo."""
+
+    def __init__(self, doc: Any, parent: QtWidgets.QWidget | None = None,
+                 freecad_gui: Any | None = None, title: str = "Selecionar face",
+                 hint: str = "Clique em uma face do modelo no viewport e depois em Concluir seleção."):
+        super().__init__(None, QtCore.Qt.Tool | QtCore.Qt.WindowTitleHint | QtCore.Qt.WindowCloseButtonHint | QtCore.Qt.WindowStaysOnTopHint)
+        self._doc = doc
+        self._gui = freecad_gui
+        self._chosen: dict[str, Any] | None = None
+        self.setWindowTitle(f"Fcam — {title}")
+        self.setWindowIcon(QtGui.QIcon(icon_path("fcam_setup")))
+        self.setStyleSheet(app_style())
+        apply_app_palette(self)
+        self.resize(560, 140)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setSpacing(8)
+        title_label = QtWidgets.QLabel(title)
+        title_label.setStyleSheet("font-size: 16px; font-weight: 700; color:#14212F;")
+        layout.addWidget(title_label)
+        hint_label = QtWidgets.QLabel(hint)
+        hint_label.setObjectName("Muted")
+        hint_label.setWordWrap(True)
+        layout.addWidget(hint_label)
+        row = QtWidgets.QHBoxLayout()
+        self.info_label = QtWidgets.QLabel("Nenhuma face selecionada")
+        self.info_label.setStyleSheet("font-weight: 600;")
+        row.addWidget(self.info_label)
+        row.addStretch(1)
+        self.done_btn = QtWidgets.QPushButton("Concluir seleção")
+        self.done_btn.setObjectName("Primary")
+        self.done_btn.setIcon(QtGui.QIcon(icon_path("status_ok")))
+        self.done_btn.clicked.connect(self._accept_if_face)
+        row.addWidget(self.done_btn)
+        cancel_btn = QtWidgets.QPushButton("Cancelar")
+        cancel_btn.clicked.connect(self.reject)
+        row.addWidget(cancel_btn)
+        layout.addLayout(row)
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(150)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start()
+        self._poll()
+
+    def selected_face(self) -> dict[str, Any] | None:
+        if self._gui is None:
+            return self._chosen
+        try:
+            selection = self._gui.Selection.getSelectionEx()
+        except Exception:
+            return None
+        for sel in selection:
+            obj = sel.Object
+            shape = getattr(obj, "Shape", None)
+            if shape is None or getattr(obj, "Shape", None).isNull():
+                continue
+            for sub in getattr(sel, "SubElementNames", []) or []:
+                if not str(sub).startswith("Face"):
+                    continue
+                try:
+                    face = shape.getElement(str(sub))
+                    z = _face_z(face)
+                    return {
+                        "ref": [obj.Name, str(sub)],
+                        "z": round(float(z), 4),
+                        "label": f"{getattr(obj, 'Label', obj.Name)} · {sub}",
+                    }
+                except Exception:
+                    continue
+        return None
+
+    def _poll(self) -> None:
+        res = self.selected_face()
+        self.done_btn.setEnabled(res is not None)
+        self.info_label.setText(res["label"] if res else "Nenhuma face selecionada")
+
+    def _accept_if_face(self) -> None:
+        res = self.selected_face()
+        if res is not None:
+            self._chosen = res
+            self.accept()
+
+    def accept(self) -> None:
+        self._timer.stop()
+        super().accept()
+
+    def reject(self) -> None:
+        self._timer.stop()
+        super().reject()
+
+    def closeEvent(self, event: Any) -> None:  # noqa: N802
+        self._timer.stop()
+        super().closeEvent(event)
+
+
+def pick_face_nonmodal(doc: Any, freecad_gui: Any, parent: QtWidgets.QWidget | None = None,
+                       title: str = "Selecionar face", hint: str | None = None) -> dict[str, Any] | None:
+    """Abre a barra e espera uma face sem bloquear o viewport. None = cancelado."""
+    if freecad_gui is None or not hasattr(freecad_gui, "getMainWindow"):
+        return None
+    if parent is None:
+        try:
+            parent = freecad_gui.getMainWindow()
+        except Exception:
+            parent = None
+    kwargs: dict[str, Any] = {"parent": parent, "freecad_gui": freecad_gui, "title": title}
+    if hint:
+        kwargs["hint"] = hint
+    kwargs["parent"] = None
+    bar = FacePickBar(doc, **kwargs)
+    loop = QtCore.QEventLoop()
+    bar.finished.connect(loop.exit)
+    bar.show()
+    bar.raise_()
+    bar.activateWindow()
+    loop.exec_()
+    result = bar._chosen if bar.result() == int(QtWidgets.QDialog.Accepted) else None
+    bar.deleteLater()
+    return result
+
+
+class PointPickBar(FacePickBar):
+    """Escolhe um ponto clicado no modelo (para entrada/saída de operação)."""
+
+    def __init__(self, doc: Any, parent: QtWidgets.QWidget | None = None,
+                 freecad_gui: Any | None = None, title: str = "Selecionar ponto",
+                 hint: str = "Clique em um ponto do modelo no viewport e depois em Concluir seleção."):
+        super().__init__(doc, parent=parent, freecad_gui=freecad_gui, title=title, hint=hint)
+
+    def selected_point(self) -> dict[str, Any] | None:
+        if self._gui is None:
+            return self._chosen
+        try:
+            selection = self._gui.Selection.getSelectionEx()
+        except Exception:
+            return None
+        for sel in selection:
+            obj = sel.Object
+            if getattr(obj, "Shape", None) is None:
+                continue
+            points = list(getattr(sel, "PickedPoints", []) or [])
+            if not points:
+                continue
+            point = points[-1]
+            subs = list(getattr(sel, "SubElementNames", []) or [])
+            sub = str(subs[0]) if subs else ""
+            return {
+                "x": float(point.x), "y": float(point.y), "z": float(point.z),
+                "ref": [obj.Name, sub],
+                "label": f"{getattr(obj, 'Label', obj.Name)} ({float(point.x):.2f}, {float(point.y):.2f}, {float(point.z):.2f})",
+            }
+        return None
+
+    def _poll(self) -> None:
+        res = self.selected_point()
+        self.done_btn.setEnabled(res is not None)
+        self.info_label.setText(res["label"] if res else "Nenhum ponto selecionado")
+
+    def _accept_if_face(self) -> None:
+        res = self.selected_point()
+        if res is not None:
+            self._chosen = res
+            self.accept()
+
+
+def pick_point_nonmodal(doc: Any, freecad_gui: Any, parent: QtWidgets.QWidget | None = None,
+                        title: str = "Selecionar ponto", hint: str | None = None) -> dict[str, Any] | None:
+    """Abre a barra e espera um ponto clicado no modelo. None = cancelado."""
+    if freecad_gui is None or not hasattr(freecad_gui, "getMainWindow"):
+        return None
+    kwargs: dict[str, Any] = {"parent": None, "freecad_gui": freecad_gui, "title": title}
+    if hint:
+        kwargs["hint"] = hint
+    bar = PointPickBar(doc, **kwargs)
+    loop = QtCore.QEventLoop()
+    bar.finished.connect(loop.exit)
+    bar.show()
+    bar.raise_()
+    bar.activateWindow()
+    loop.exec_()
+    result = bar._chosen if bar.result() == int(QtWidgets.QDialog.Accepted) else None
+    bar.deleteLater()
+    return result

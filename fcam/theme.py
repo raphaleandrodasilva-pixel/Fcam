@@ -1,0 +1,267 @@
+"""Tema claro dos diálogos Fcam, inspirado na interface clara do Fusion.
+
+O tema é aplicado por folha de estilo e paleta próprias de cada diálogo,
+para não depender do tema global do FreeCAD. O popup dos combos usa um
+delegado próprio que garante contraste também quando o FreeCAD está no
+tema claro (regras globais de QComboBox::item não vazam para os nossos).
+"""
+
+from __future__ import annotations
+
+try:
+    from PySide6 import QtCore, QtGui, QtWidgets
+except ImportError:  # pragma: no cover
+    from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
+
+from .icons import icon_path
+
+LIGHT_QSS = """
+QDialog { background-color: #F3F5F8; }
+QWidget { color: #1F2D3D; font-size: 13px; }
+QLabel#Title { font-size: 21px; font-weight: 700; color: #14212F; }
+QLabel#Subtitle { color: #62748A; font-size: 12px; }
+QLabel#Section { color: #5E7187; font-size: 11px; font-weight: 700; }
+QLabel#ToolHeader { font-size: 16px; font-weight: 700; color: #14212F; }
+QLabel#ToolSubheader { color: #0B6FD6; font-size: 12px; font-weight: 600; }
+QLabel#Muted { color: #62748A; font-size: 12px; }
+QLabel#StatusInfo { color: #55677C; font-size: 12px; }
+QLabel#StatusWarn { color: #A15C00; font-size: 12px; }
+QLabel#StatusError { color: #C0273A; font-size: 12px; }
+QGroupBox {
+    background-color: #FFFFFF; border: 1px solid #D3DCE6; border-radius: 7px;
+    margin-top: 11px; padding: 12px 10px 8px 10px; font-weight: 600; color: #3A4E64;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color: #0B6FD6; }
+QGroupBox QLabel { background-color: transparent; }
+QCheckBox { color: #26384B; background-color: transparent; spacing: 7px; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit {
+    background-color: #FFFFFF; border: 1px solid #C5D0DD; border-radius: 6px;
+    padding: 5px 7px; min-height: 20px; color: #1F2D3D;
+    selection-background-color: #0B84FF; selection-color: #FFFFFF;
+}
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {
+    border: 1px solid #0B84FF;
+}
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled, QPlainTextEdit:disabled {
+    color: #8796A8; background-color: #EEF2F6; border-color: #D9E1EA;
+}
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::down-arrow { image: url(__CHEVRON__); width: 10px; height: 10px; }
+QComboBox QAbstractItemView {
+    background-color: #FFFFFF; border: 1px solid #B8C6D6; color: #1F2D3D;
+    selection-background-color: #D6EAFE; selection-color: #0D3057; outline: 0;
+}
+QComboBox QAbstractItemView:selected, QComboBox QAbstractItemView::item:selected {
+    background-color: #D6EAFE; color: #0D3057;
+}
+QComboBox QAbstractItemView:alternate, QComboBox QAbstractItemView::item,
+QComboBox QAbstractItemView::item:alternate {
+    background-color: #FFFFFF; color: #1F2D3D;
+}
+QSpinBox, QDoubleSpinBox { padding-right: 20px; }
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border; subcontrol-position: top right; width: 18px;
+    background-color: #EDF2F7; border-left: 1px solid #C5D0DD;
+    border-top-right-radius: 5px; margin: 1px 1px 0 0;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border; subcontrol-position: bottom right; width: 18px;
+    background-color: #EDF2F7; border-left: 1px solid #C5D0DD;
+    border-bottom-right-radius: 5px; margin: 0 1px 1px 0;
+}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover { background-color: #DCEBFA; }
+QSpinBox::up-button:disabled, QDoubleSpinBox::up-button:disabled,
+QSpinBox::down-button:disabled, QDoubleSpinBox::down-button:disabled { background-color: #F1F4F8; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url(__CHEVRON_UP__); width: 8px; height: 8px; }
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url(__CHEVRON__); width: 8px; height: 8px; }
+QPushButton {
+    background-color: #FFFFFF; border: 1px solid #C3CFDC; border-radius: 6px;
+    padding: 6px 12px; min-height: 20px; color: #223447;
+}
+QPushButton:hover { background-color: #F2F7FD; border-color: #8FB3DA; }
+QPushButton:pressed { background-color: #E3EEF9; }
+QPushButton:disabled { color: #9AA8B8; background-color: #F2F5F8; border-color: #DCE3EB; }
+QPushButton#Primary { background-color: #0B84FF; border-color: #0B84FF; font-weight: 600; color: #FFFFFF; }
+QPushButton#Primary:hover { background-color: #2393FF; border-color: #2393FF; }
+QPushButton#Primary:pressed { background-color: #0A72DE; }
+QPushButton#Primary:disabled { background-color: #B9D9FB; border-color: #B9D9FB; color: #F7FBFF; }
+QPushButton#Flat { background-color: transparent; border: none; color: #0B6FD6; padding: 4px 2px; text-align: left; }
+QPushButton#Flat:hover { color: #095BB0; }
+QTableWidget {
+    background-color: #FFFFFF; alternate-background-color: #F7F9FC;
+    border: 1px solid #D3DCE6; border-radius: 6px; gridline-color: transparent;
+    selection-background-color: #D3E8FD; selection-color: #102A44; outline: 0;
+}
+QTableWidget::item { padding: 4px 6px; }
+QTableWidget QComboBox { padding: 1px 3px; min-height: 18px; border-radius: 4px; font-size: 12px; }
+QTableWidget QComboBox::drop-down { width: 16px; }
+QTableWidget QComboBox::down-arrow { width: 9px; height: 9px; }
+QHeaderView::section {
+    background-color: #EEF2F7; color: #4E6177; border: none;
+    border-bottom: 1px solid #D3DCE6; padding: 6px 8px; font-weight: 600; font-size: 11px;
+}
+QTableCornerButton::section { background-color: #EEF2F7; border: none; }
+QListWidget {
+    background-color: #FFFFFF; border: 1px solid #D3DCE6; border-radius: 8px;
+    padding: 6px; outline: 0;
+}
+QListWidget::item { padding: 8px 10px; border-radius: 6px; color: #2B3E52; margin: 1px 0; }
+QListWidget::item:selected { background-color: #D8EAFD; color: #0C3A66; }
+QListWidget::item:hover:!selected { background-color: #EEF5FC; }
+QTabWidget::pane {
+    border: 1px solid #D3DCE6; border-radius: 6px; top: -1px; background-color: #FFFFFF;
+}
+QTabBar::tab {
+    background: transparent; color: #5F7288; padding: 8px 11px;
+    border-bottom: 2px solid transparent; font-weight: 600;
+}
+QTabBar::tab:selected { color: #0B5FB8; border-bottom: 2px solid #0B84FF; }
+QTabBar::tab:hover:!selected { color: #22384F; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #B6C3D2; border-radius: 4px; min-height: 24px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: #B6C3D2; border-radius: 4px; min-width: 24px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QToolTip { background-color: #FFFFFF; color: #1F2D3D; border: 1px solid #B8C6D6; padding: 4px; }
+"""
+
+_POPUP_QSS = """
+QComboBox QAbstractItemView {
+    background-color: #FFFFFF; color: #1F2D3D; border: 1px solid #B8C6D6;
+    selection-background-color: #D6EAFE; selection-color: #0D3057;
+    outline: 0; padding: 4px; alternate-background-color: #FFFFFF;
+}
+QComboBox QAbstractItemView:selected, QComboBox QAbstractItemView::item:selected {
+    background-color: #D6EAFE; color: #0D3057;
+}
+QComboBox QAbstractItemView:alternate, QComboBox QAbstractItemView::item,
+QComboBox QAbstractItemView::item:alternate {
+    background-color: #FFFFFF; color: #1F2D3D;
+}
+QComboBox QAbstractItemView::item {
+    padding: 5px 6px; min-height: 20px; background-color: #FFFFFF; color: #1F2D3D;
+}
+QComboBox::item { background-color: #FFFFFF; color: #1F2D3D; padding: 5px 6px; }
+QComboBox::item:selected { background-color: #D6EAFE; color: #0D3057; }
+QComboBox::item:alternate { background-color: #FFFFFF; }
+QComboBox::item:checked { background-color: #FFFFFF; }
+"""
+
+
+def app_style() -> str:
+    """Folha de estilo clara comum aos diálogos Fcam."""
+    return (
+        LIGHT_QSS.replace("__CHEVRON_UP__", icon_path("chevron_up").replace("\\", "/"))
+        .replace("__CHEVRON__", icon_path("chevron_down").replace("\\", "/"))
+    )
+
+
+def apply_app_palette(widget: QtWidgets.QWidget) -> None:
+    """Paleta clara do diálogo, independente do tema global do FreeCAD."""
+    palette = widget.palette()
+    colors = (
+        (QtGui.QPalette.Window, "#F3F5F8"),
+        (QtGui.QPalette.WindowText, "#1F2D3D"),
+        (QtGui.QPalette.Base, "#FFFFFF"),
+        (QtGui.QPalette.AlternateBase, "#F7F9FC"),
+        (QtGui.QPalette.Text, "#1F2D3D"),
+        (QtGui.QPalette.Button, "#FFFFFF"),
+        (QtGui.QPalette.ButtonText, "#223447"),
+        (QtGui.QPalette.Highlight, "#CFE6FF"),
+        (QtGui.QPalette.HighlightedText, "#102A44"),
+        (QtGui.QPalette.ToolTipBase, "#FFFFFF"),
+        (QtGui.QPalette.ToolTipText, "#1F2D3D"),
+        (QtGui.QPalette.PlaceholderText, "#8A9AAE"),
+    )
+    for role, color in colors:
+        palette.setColor(role, QtGui.QColor(color))
+    widget.setPalette(palette)
+
+
+# Nome antigo mantido para não quebrar importações existentes.
+apply_dark_palette = apply_app_palette
+
+
+class FcamComboDelegate(QtWidgets.QStyledItemDelegate):
+    """Delegado próprio do popup: pinta fundo e texto no tema claro do Fcam."""
+
+    def __init__(self, combo: QtWidgets.QComboBox):
+        super().__init__(combo)
+        self._combo = combo
+
+    def paint(self, painter: QtGui.QPainter, option: QtWidgets.QStyleOptionViewItem,
+              index: QtCore.QModelIndex) -> None:
+        painter.save()
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        rect = option.rect
+        hovered = bool(option.state & QtWidgets.QStyle.State_MouseOver)
+        selected = bool(option.state & QtWidgets.QStyle.State_Selected)
+        enabled = bool(option.state & QtWidgets.QStyle.State_Enabled)
+        current = index.row() == self._combo.currentIndex()
+        active = hovered or selected or current
+        painter.fillRect(rect, QtGui.QColor("#D6EAFE") if active else QtGui.QColor("#FFFFFF"))
+        if hovered or selected:
+            painter.setPen(QtGui.QPen(QtGui.QColor("#8FC2F5"), 1.0))
+            painter.drawLine(rect.topLeft(), rect.topRight())
+            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        text_color = "#0D3057" if active else ("#1F2D3D" if enabled else "#9AA8B8")
+        painter.setPen(QtGui.QColor(text_color))
+        font = QtGui.QFont(option.font)
+        font.setPointSizeF(max(8.0, option.font.pointSizeF()))
+        painter.setFont(font)
+        left = rect.left() + 26
+        if current:
+            painter.setPen(QtGui.QPen(QtGui.QColor("#0B84FF"), 2.2))
+            y = rect.center().y()
+            x = rect.left() + 9
+            painter.drawLine(QtCore.QPointF(x, y), QtCore.QPointF(x + 4, y + 4.5))
+            painter.drawLine(QtCore.QPointF(x + 4, y + 4.5), QtCore.QPointF(x + 11, y - 4.5))
+            painter.setPen(QtGui.QColor(text_color))
+        raw = index.data(QtCore.Qt.DisplayRole)
+        text = str(raw if raw is not None else "")
+        text_rect = QtCore.QRect(left, rect.top(), max(10, rect.right() - left - 8), rect.height())
+        elided = painter.fontMetrics().elidedText(text, QtCore.Qt.ElideRight, text_rect.width())
+        painter.drawText(text_rect, QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, elided)
+        painter.restore()
+
+    def sizeHint(self, option: QtWidgets.QStyleOptionViewItem, index: QtCore.QModelIndex) -> QtCore.QSize:
+        size = super().sizeHint(option, index)
+        size.setHeight(max(28, size.height()))
+        return size
+
+
+def style_combo(combo: QtWidgets.QComboBox) -> None:
+    """Garante popup claro e legível em qualquer tema do FreeCAD."""
+    try:
+        combo.setStyleSheet(_POPUP_QSS)
+        view = combo.view()
+        view.setStyleSheet(_POPUP_QSS)
+        if not isinstance(view.itemDelegate(), FcamComboDelegate):
+            delegate = FcamComboDelegate(combo)
+            view.setItemDelegate(delegate)
+            combo._fcam_delegate = delegate
+        palette = view.palette()
+        palette.setColor(QtGui.QPalette.Base, QtGui.QColor("#FFFFFF"))
+        palette.setColor(QtGui.QPalette.Text, QtGui.QColor("#1F2D3D"))
+        palette.setColor(QtGui.QPalette.Window, QtGui.QColor("#FFFFFF"))
+        palette.setColor(QtGui.QPalette.WindowText, QtGui.QColor("#1F2D3D"))
+        palette.setColor(QtGui.QPalette.Highlight, QtGui.QColor("#D6EAFE"))
+        palette.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor("#0D3057"))
+        view.setPalette(palette)
+        view.viewport().setAutoFillBackground(True)
+        container = combo.view().window()
+        if container is not None and container is not view:
+            container.setStyleSheet(_POPUP_QSS + "\nQFrame { background-color: #FFFFFF; border: 1px solid #B8C6D6; }")
+            container_palette = container.palette()
+            container_palette.setColor(QtGui.QPalette.Window, QtGui.QColor("#FFFFFF"))
+            container_palette.setColor(QtGui.QPalette.Base, QtGui.QColor("#FFFFFF"))
+            container.setPalette(container_palette)
+    except Exception:
+        pass
+
+
+def style_all_combos(widget: QtWidgets.QWidget) -> None:
+    for combo in widget.findChildren(QtWidgets.QComboBox):
+        style_combo(combo)
