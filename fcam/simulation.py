@@ -45,8 +45,7 @@ def simulate_operation(operation: Any) -> dict[str, Any]:
     except Exception:
         tool = {}
     cutting = params.get("cutting", {})
-    flutes = max(1, int(tool.get("flutes", 1) or 1))
-    feed_rate = max(1.0, float(cutting.get("rpm", 0)) * flutes * float(cutting.get("feed_per_tooth", 0.0)))
+    feed_rate = max(1.0, op.effective_feed_rate(params, tool))
     plunge_feed = max(1.0, float(cutting.get("plunge_feed", 0.0)) or feed_rate * 0.5)
     ramp_feed = max(1.0, float(cutting.get("ramp_feed", 0.0)) or feed_rate * 0.6)
     rapid_feed = 5000.0

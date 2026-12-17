@@ -1222,6 +1222,17 @@ def effective_rpm(params: dict[str, Any], tool: dict[str, Any] | None = None) ->
     return max(0, int(cutting.get("rpm", 0) or 0))
 
 
+def effective_feed_rate(params: dict[str, Any], tool: dict[str, Any] | None = None) -> float:
+    """Avanço de corte (mm/min) coerente com o RPM efetivo (RPM ou Vc)."""
+    cutting = params.get("cutting", {}) if isinstance(params, dict) else {}
+    try:
+        flutes = max(1, int((tool or {}).get("flutes", 1) or 1))
+    except Exception:
+        flutes = 1
+    fpt = max(0.0, float(cutting.get("feed_per_tooth", 0.0) or 0.0))
+    return effective_rpm(params, tool) * flutes * fpt
+
+
 def computed_summary(params: dict[str, Any], tool: dict[str, Any] | None = None,
                      stock_context: dict[str, float] | None = None,
                      *, setup: Any | None = None) -> dict[str, Any]:

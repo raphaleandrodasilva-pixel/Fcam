@@ -237,10 +237,8 @@ def move_info(operation: Any, move_index: int, point_index: int, total_points: i
         tool = {}
     params = opp.merge_parameters(operation.Proxy.get_parameters(operation))
     cutting = params.get("cutting", {})
-    rpm = int(cutting.get("rpm", 0) or 0)
-    flutes = max(1, int(tool.get("flutes", 1) or 1))
-    f_per_tooth = float(cutting.get("feed_per_tooth", 0.0) or 0.0)
-    feed = rpm * flutes * f_per_tooth
+    rpm = opp.effective_rpm(params, tool)
+    feed = opp.effective_feed_rate(params, tool)
     if kind.startswith("lathe_"):
         rows = tool.get("cutting_data") or []
         row = rows[0] if rows else {}

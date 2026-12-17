@@ -38,9 +38,7 @@ def _feed_rates(params: dict[str, Any], tool: dict[str, Any]) -> dict[str, float
         flutes = max(1, int(tool.get("flutes", 1) or 1))
     except Exception:
         flutes = 1
-    rpm = float(cutting.get("rpm", 0.0) or 0.0)
-    fpt = float(cutting.get("feed_per_tooth", 0.0) or 0.0)
-    cut = rpm * flutes * fpt
+    cut = op.effective_feed_rate(params, tool)
     if cut <= 1e-6:
         cut = 800.0
     plunge = float(cutting.get("plunge_feed", 0.0) or 0.0) or cut * 0.5
