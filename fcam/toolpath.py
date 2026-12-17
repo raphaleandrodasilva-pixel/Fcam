@@ -3100,6 +3100,18 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             raise ToolpathError(
                 f"A geração de trajetória para “{operations.op_type_label(kind)}” ainda não foi implementada nesta família."
             )
+        if kind.startswith("mill_3d_"):
+            try:
+                from .mill3d import base as m3base
+                if not m3base.ocl_available():
+                    warns = list(result.get("warnings", []) or [])
+                    warns.insert(0, m3base.missing_ocl_warning())
+                    result["warnings"] = warns
+                    result["backend"] = "fallback"
+                else:
+                    result["backend"] = "opencamlib"
+            except Exception:
+                pass
         operation.ToolpathJson = json.dumps(result, ensure_ascii=False)
         operation.Status = "Gerada"
         if kind == "mill_drill":

@@ -233,9 +233,179 @@ def _eval_tri(tri, cutter: Cutter, px: float, py: float) -> float:
     return best
 
 
+_OCL_PROBE: bool | None = None
+_OCL_PROBE_DETAIL = ""
+
+
+def missing_ocl_warning() -> str:
+    if _OCL_PROBE is False:
+        return ("OpenCamLib instalada mas instável/indisponível neste ambiente: usando cálculo próprio "
+                "(fallback) para drop-cutter/waterline 3D.")
+    return "OpenCamLib não instalada: usando cálculo próprio (fallback) para drop-cutter/waterline 3D."
+
+
+def _is_real_ocl(ocl_mod: Any) -> bool:
+    path = str(getattr(ocl_mod, "__file__", "") or "")
+    return bool(path)
+
+
+def _probe_real_ocl() -> bool:
+    """Testa a OpenCamLib real em subprocesso (ela pode falhar por binário/ambiente).
+
+    Um segfault da biblioteca nativa não pode derrubar o FreeCAD nem os testes.
+    """
+    global _OCL_PROBE, _OCL_PROBE_DETAIL
+    if _OCL_PROBE is not None:
+        return _OCL_PROBE
+    import shutil
+    import subprocess
+    import sys
+
+    script = r"""
+import opencamlib as ocl
+surf = ocl.STLSurf()
+a=(-5,-5,-2.5); b=(5,-5,2.5); c=(5,5,2.5); d=(-5,5,-2.5)
+for tri in ((a,b,c),(a,c,d)):
+    surf.addTriangle(ocl.Triangle(ocl.Point(*tri[0]), ocl.Point(*tri[1]), ocl.Point(*tri[2])))
+pdc = ocl.PathDropCutter(); pdc.setSTL(surf); pdc.setCutter(ocl.BallCutter(6,20))
+pdc.setSampling(0.2); pdc.setZ(-10.0)
+path = ocl.Path(); path.append(ocl.Line(ocl.Point(0,0,0), ocl.Point(1,0,0)))
+pdc.setPath(path); pdc.run(); pts = pdc.getCLPoints()
+print('OK', len(pts), pts[0].z if pts else -999)
+"""
+    candidates = []
+    for cand in (shutil.which("python3"), "/usr/bin/python3", sys.executable):
+        if cand and cand not in candidates:
+            candidates.append(cand)
+    for exe in candidates:
+        try:
+            proc = subprocess.run([exe, "-c", script], capture_output=True, text=True, timeout=8)
+        except Exception as exc:
+            _OCL_PROBE_DETAIL = str(exc)
+            continue
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode == 0 and "OK" in out:
+            _OCL_PROBE = True
+            _OCL_PROBE_DETAIL = ""
+            return True
+        _OCL_PROBE_DETAIL = f"{exe}: rc={proc.returncode}"
+    _OCL_PROBE = False
+    return False
+
+
+def ocl_available() -> bool:
+    try:
+        from . import HAS_OCL, ocl
+        if not (HAS_OCL and ocl is not None):
+            return False
+        if _is_real_ocl(ocl):
+            return _probe_real_ocl()
+        # OCL simulada/injetada em testes (sem arquivo nativo) roda em processo.
+        return True
+    except Exception:
+        return False
+
+
+def _ocl_surface(mesh: Mesh) -> Any:
+    from . import ocl
+    cached = getattr(mesh, "_ocl_surface", None)
+    if cached is not None and getattr(mesh, "_ocl_surface_mod", None) is ocl:
+        return cached
+    surf = ocl.STLSurf()
+    for tri in mesh.triangles:
+        surf.addTriangle(ocl.Triangle(
+            ocl.Point(float(tri[0][0]), float(tri[0][1]), float(tri[0][2])),
+            ocl.Point(float(tri[1][0]), float(tri[1][1]), float(tri[1][2])),
+            ocl.Point(float(tri[2][0]), float(tri[2][1]), float(tri[2][2])),
+        ))
+    try:
+        mesh._ocl_surface = surf
+        mesh._ocl_surface_mod = ocl
+    except Exception:
+        pass
+    return surf
+
+
+def _ocl_cutter(cutter: Cutter) -> Any:
+    from . import ocl
+    length = max(10.0, float(cutter.length or 0.0))
+    dia = float(cutter.diameter)
+    if cutter.kind == "ball":
+        return ocl.BallCutter(dia, max(length, dia))
+    if cutter.kind == "flat":
+        return ocl.CylCutter(dia, length)
+    rc = max(0.0, min(dia / 2.0, float(cutter.corner_radius)))
+    if rc <= 1e-9:
+        return ocl.CylCutter(dia, length)
+    return ocl.BullCutter(dia, rc, length)
+
+
+def drop_cutter_ocl(mesh: Mesh, cutter: Cutter, x: float, y: float,
+                    z_min: float | None = None) -> float | None:
+    """Drop-cutter via OpenCamLib quando instalado; None se indisponível/erro."""
+    if not ocl_available():
+        return None
+    try:
+        from . import ocl
+        surf = _ocl_surface(mesh)
+        pdc = ocl.PathDropCutter()
+        pdc.setSTL(surf)
+        pdc.setCutter(_ocl_cutter(cutter))
+        try:
+            pdc.setSampling(0.05)
+        except Exception:
+            pass
+        pdc.setZ(float(mesh.zmin - 1.0 if z_min is None else z_min))
+        path = ocl.Path()
+        # Segmento curto com o alvo como primeiro ponto (linha degenerada de
+        # comprimento zero pode derrubar o OCL em algumas versões).
+        path.append(ocl.Line(ocl.Point(float(x), float(y), 0.0),
+                              ocl.Point(float(x) + 0.2, float(y), 0.0)))
+        pdc.setPath(path)
+        pdc.run()
+        pts = list(pdc.getCLPoints())
+        if not pts:
+            return None
+        best = min(pts, key=lambda p: (float(p.x) - float(x)) ** 2 + (float(p.y) - float(y)) ** 2)
+        return float(best.z)
+    except Exception:
+        return None
+
+
+def waterline_ocl(mesh: Mesh, cutter: Cutter, z: float) -> list[list[tuple[float, float]]] | None:
+    """Waterline via OpenCamLib (laços de centro da ferramenta); None se indisponível."""
+    if not ocl_available():
+        return None
+    try:
+        from . import ocl
+        surf = _ocl_surface(mesh)
+        wl = ocl.Waterline()
+        wl.setSTL(surf)
+        wl.setCutter(_ocl_cutter(cutter))
+        try:
+            wl.setSampling(0.2)
+        except Exception:
+            pass
+        wl.setZ(float(z))
+        wl.run()
+        raw = list(wl.getLoops())
+        loops: list[list[tuple[float, float]]] = []
+        for loop in raw:
+            pts = [(float(p.x), float(p.y)) for p in loop]
+            if len(pts) >= 3:
+                loops.append(pts)
+        return loops
+    except Exception:
+        return None
+
+
 def drop_cutter(mesh: Mesh, cutter: Cutter, x: float, y: float,
                 z_min: float | None = None) -> float:
     """Z da ponta (efetivo) para a ferramenta em (x,y) sem invadir a malha."""
+    if ocl_available():
+        val = drop_cutter_ocl(mesh, cutter, x, y, z_min=z_min)
+        if val is not None:
+            return float(val)
     if not mesh.triangles:
         return -float("inf")
     R = cutter.radius

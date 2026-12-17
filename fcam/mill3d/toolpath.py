@@ -290,12 +290,23 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
     total_loops = 0
     initialized = False
     last_x = last_y = last_z = 0.0
+    used_ocl = False
     for z_real in levels:
         z_eff = base.waterline_z(z_real, stock_s)
         if z_eff <= mesh.zmin + 1e-3 or z_eff >= mesh.zmax - 1e-3:
             # Nos extremos a seção degrada em arestas/faces; o contorno de parede não existe.
             continue
-        loops, lw = _mesh_section_loops(mesh, z_eff, min_slope, max_slope)
+        loops = None
+        lw: list[str] = []
+        # OpenCamLib quando instalado (faixa de inclinação total; com filtro de
+        # inclinação usa-se a seção filtrada própria para respeitar o intervalo).
+        if min_slope <= 1e-6 and max_slope >= 89.999:
+            ocl_loops = base.waterline_ocl(mesh, cutter, z_eff)
+            if ocl_loops is not None:
+                loops = ocl_loops
+                used_ocl = True
+        if loops is None:
+            loops, lw = _mesh_section_loops(mesh, z_eff, min_slope, max_slope)
         warnings.extend(lw)
         for loop in loops:
             area = tpv._signed_area(loop)
@@ -304,11 +315,14 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
             ccw = area > 0.0
             if ccw != want_ccw:
                 loop = list(reversed(loop))
-            try:
-                eff_loop = tpv.offset_contour(loop, cutter.radius)
-            except ToolpathError:
-                warnings.append("Um laço de waterline não pôde ser deslocado pelo raio da ferramenta e foi ignorado.")
-                continue
+            if used_ocl:
+                eff_loop = list(loop)
+            else:
+                try:
+                    eff_loop = tpv.offset_contour(loop, cutter.radius)
+                except ToolpathError:
+                    warnings.append("Um laço de waterline não pôde ser deslocado pelo raio da ferramenta e foi ignorado.")
+                    continue
             if not eff_loop:
                 continue
             if (tpv._signed_area(eff_loop) > 0.0) != want_ccw:
@@ -354,6 +368,7 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
         "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
         "cutter_kind": cutter.kind, "stock_allowance": stock_s,
         "waterline_range": [min_slope, max_slope],
+        "backend": "opencamlib" if used_ocl else "fallback",
     }
 
 

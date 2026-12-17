@@ -415,5 +415,109 @@ class Mill3DBaseTest(unittest.TestCase):
         if rr3["ok"]:
             self.assertLessEqual(rr3["cut_length"], rr["cut_length"] + 1e-6)
 
+    def test_p4_ocl_backend_mock_fallback_values_and_warning(self):
+        import types
+        import fcam.mill3d as m3pkg
+        from fcam.mill3d import base as m3base
+
+        calls = {"pdc": 0, "wl": 0}
+
+        class P:
+            def __init__(self, x=0.0, y=0.0, z=0.0):
+                self.x, self.y, self.z = x, y, z
+        class T:
+            def __init__(self, *pts):
+                self.pts = pts
+        class Surf:
+            def __init__(self):
+                self.tris = []
+            def addTriangle(self, tri):
+                self.tris.append(tri)
+        class BallC:
+            def __init__(self, d, l):
+                self.d, self.l = d, l
+        class CylC:
+            def __init__(self, d, l):
+                self.d, self.l = d, l
+        class BullC:
+            def __init__(self, d, r, l):
+                self.d, self.r, self.l = d, r, l
+        class Path:
+            def __init__(self):
+                self.lines = []
+            def append(self, line):
+                self.lines.append(line)
+        class Line:
+            def __init__(self, a, b):
+                self.a, self.b = a, b
+        class PDC:
+            def __init__(self):
+                self.x = 0.0
+                self.cutter = None
+            def setSTL(self, s): self.s = s
+            def setCutter(self, c): self.cutter = c
+            def setSampling(self, v): self.sampling = v
+            def setZ(self, z): self.z = z
+            def setPath(self, path): self.path = path; self.x = path.lines[0].a.x
+            def run(self): calls["pdc"] += 1
+            def getCLPoints(self):
+                # Rampa analítica z=0.5*x com esfera R3 => ponta 0.354 em x=0.
+                x = self.x
+                val = (3.0 * (math.sqrt(1.25) - 1.0)) if abs(x) < 0.1 else x * 0.5
+                return [P(x, 0.0, val)]
+        class WL:
+            def setSTL(self, s): self.s = s
+            def setCutter(self, c): self.cutter = c
+            def setSampling(self, v): self.sampling = v
+            def setZ(self, z): self.z = z
+            def run(self): calls["wl"] += 1
+            def getLoops(self):
+                return [[P(-5, -5, 0), P(5, -5, 0), P(5, 5, 0), P(-5, 5, 0)]]
+        fake = types.SimpleNamespace(
+            Point=P, Triangle=T, STLSurf=Surf, BallCutter=BallC, CylCutter=CylC,
+            BullCutter=BullC, Path=Path, Line=Line, PathDropCutter=PDC, Waterline=WL,
+        )
+        orig_ocl = getattr(m3pkg, "ocl", None)
+        orig_has = getattr(m3pkg, "HAS_OCL", False)
+        try:
+            m3pkg.ocl = fake
+            m3pkg.HAS_OCL = True
+            mesh = ramp_mesh()
+            ball = m3base.Cutter("ball", 6.0)
+            z_ocl = m3base.drop_cutter(mesh, ball, 0.0, 0.0)
+            self.assertGreater(calls["pdc"], 0)
+            self.assertAlmostEqual(z_ocl, 0.354, places=3)
+            loops = m3base.waterline_ocl(mesh, ball, 0.0)
+            self.assertGreater(calls["wl"], 0)
+            self.assertTrue(loops and len(loops[0]) >= 3)
+        finally:
+            m3pkg.ocl = orig_ocl
+            m3pkg.HAS_OCL = orig_has
+        # Sem OCL (ou com OCL real ausente): cálculo próprio dá os mesmos valores do doc.
+        old_has = m3pkg.HAS_OCL
+        old_ocl = m3pkg.ocl
+        try:
+            m3pkg.HAS_OCL = False
+            m3pkg.ocl = None
+            mesh = ramp_mesh()
+            self.assertAlmostEqual(m3base.drop_cutter(mesh, m3base.Cutter("ball", 6.0), 0.0, 0.0), 0.354, places=3)
+            self.assertAlmostEqual(m3base.drop_cutter(mesh, m3base.Cutter("flat", 6.0), 0.0, 0.0), 1.5, places=3)
+            self.assertIn("OpenCamLib", m3base.missing_ocl_warning())
+            # Aviso visível no resultado da operação 3D quando falta OCL.
+            params = self._make_pyramid_setup()
+            params["passes"].update({"stepover": 4.0, "pass_angle": 0.0, "pass_mode": "zigzag",
+                                     "tolerance": 0.05, "stock_3d": 0.0, "multiple_depths": False})
+            params["geometry"].update({"boundary_mode": "stock", "tool_position": "inside"})
+            op = camdoc.add_operation(self.doc, "mill_3d_parallel", job=self.job, setup=self.setup,
+                                      tool=self.tool, parameters=params)
+            res = tpv.generate_operation(op)
+            self.assertTrue(res["ok"], res.get("error"))
+            self.assertEqual(res.get("backend"), "fallback")
+            self.assertTrue(any("OpenCamLib" in w for w in res["warnings"]), res["warnings"])
+            self.assertIn("OpenCamLib", op.StatusMessage)
+        finally:
+            m3pkg.HAS_OCL = old_has
+            m3pkg.ocl = old_ocl
+
 if __name__ == "__main__":
     unittest.main()

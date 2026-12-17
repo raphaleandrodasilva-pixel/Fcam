@@ -422,7 +422,16 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         except Exception:
             self.material = None
         if self.panel is not None:
-            warn = self.material.warnings[0] if self.material is not None and self.material.warnings else ""
+            warns = []
+            if self.material is not None and self.material.warnings:
+                warns.append(self.material.warnings[0])
+            try:
+                from ..mill3d import base as m3base
+                if self.family != "turning" and not m3base.ocl_available():
+                    warns.append(m3base.missing_ocl_warning())
+            except Exception:
+                pass
+            warn = " ".join(warns)
             self.panel.material_warning_label.setText(warn)
             self.panel.resolution_spin.blockSignals(True)
             self.panel.resolution_spin.setValue(float(self.material_resolution))

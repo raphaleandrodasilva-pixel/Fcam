@@ -31,7 +31,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 3 — P1 | FEITO (parcial: prévia 3D do percurso ao vivo fica para concluir/salvar) | Painel permanece aberto e não modal durante seleção; timer atualiza lista/seleção ao vivo; campos de ligação sem efeito ocultos por estratégia. |
 | Parte 3 — P2 | FEITO (simulação do torno coberta pelo V2/V3; resto do perfil/trim/undercut/45° revisto) | Escolha início/fim do perfil no modelo com extensões; detecção de não-revolução (furo transversal/faces radiais); rebaixos removidos do percurso; saída 45° revista. |
 | Parte 3 — P3 | FEITO | Modelos reutilizáveis em JSON: sequência real centro + furo + rosca cria operações na árvore, salva/reabre e persiste no .FCStd; rollback em erro. |
-| Parte 3 — P4 | NÃO FEITO | — |
+| Parte 3 — P4 | FEITO (com fallback seguro; OCL real do snap segfaulta neste ambiente) | Drop-cutter/waterline chamam OpenCamLib quando disponível; aviso na tela quando falta/instável; comparação rampa 0,354 / 1,5 testada. |
 | Parte 3 — P5 | NÃO FEITO | — |
 | Parte 3 — P6 | NÃO FEITO | — |
 | Parte 4 — W1 | NÃO FEITO | — |
@@ -371,6 +371,46 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 **Decisões**
 - Modelo reutilizável é JSON de dados, não código; ferramentas do modelo são
   recriadas como cópias `FcamTool` no documento (sem alterar a biblioteca).
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
+
+### Parte 3 — P4: OpenCamLib (FEITO com fallback seguro)
+
+**Feito**
+- `fcam/mill3d/base.py`:
+  - `drop_cutter_ocl` usa OpenCamLib de verdade quando `opencamlib`/`ocl` está
+    disponível: monta `STLSurf`/`Triangle`/`Point`, cortador correspondente
+    (`BallCutter`, `CylCutter`, `BullCutter` já com o sobremetal efetivo),
+    `PathDropCutter` e `Line`, devolve a ponta no ponto;
+  - `waterline_ocl` usa `ocl.Waterline`, `setSTL`, `setCutter`, `setZ` e
+    `getLoops`;
+  - `drop_cutter` chama o OCL primeiro e só cai no cálculo próprio se o OCL
+    não estiver disponível ou falhar;
+  - `generate_waterline_toolpath` usa o OCL quando a faixa de inclinação é
+    total (0–90°), sem deslocar duas vezes; com filtro de inclinação usa a
+    seção filtrada própria;
+  - `missing_ocl_warning` diferencia “não instalada” de “instalada mas
+    instável/indisponível”; o aviso entra em `warnings` do resultado, na
+    mensagem de estado da operação 3D e no painel da simulação.
+- **Proteção contra segfault**: neste snap (FreeCAD 26.3) a `opencamlib`
+  nativa do sistema derruba o processo com SIGSEGV em `pdc.run()`. Por isso,
+  quando o OCL real é detectado (tem `__file__`), um subprocesso de sonda
+  testa a biblioteca uma vez; se falhar, o resultado fica em cache e o Fcam
+  usa o cálculo próprio avisando na tela, sem derrubar o FreeCAD nem os
+  testes. OCL simulada/injetada em testes roda em processo.
+- Testes: `tests/test_mill3d.py::test_p4_ocl_backend_mock_fallback_values_and_warning`
+  (OCL simulada é chamada de fato em drop-cutter e waterline; fallback sem OCL
+  devolve 0,354 na esfera D6 e 1,5 na reta D6 na rampa z=x/2; aviso de
+  ausência no resultado e na mensagem da operação).
+
+**Parcial / decisão**
+- A comparação com a **biblioteca OCL real** não pôde ser executada neste
+  ambiente porque a `.so` instalada segfaulta; a comparação foi feita com o
+  OCL simulado + valores analíticos do documento (0,354 e 1,5). Em ambiente
+  onde a sonda OCL passar, o caminho real é usado automaticamente.
+- Waterline com faixa de inclinação restrita continua no cálculo próprio
+  filtrado (para respeitar mínimo/máximo de inclinação).
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
