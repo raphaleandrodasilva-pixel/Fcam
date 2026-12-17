@@ -135,6 +135,16 @@ class SimControlPanel(QtWidgets.QWidget):
         self.scope_combo.addItem("Todas as operações do setup", "setup")
         self.scope_combo.currentIndexChanged.connect(self._on_scope_changed)
         layout.addWidget(self.scope_combo)
+
+        section("OCORRÊNCIAS")
+        self.issues_list = QtWidgets.QListWidget()
+        self.issues_list.setMaximumHeight(96)
+        self.issues_list.setStyleSheet(
+            "QListWidget { background:#F8FAFC; color:#26384B; border:1px solid #D7E0EA; border-radius:4px; font-size:11px; }"
+            "QListWidget::item { padding:2px 4px; }"
+        )
+        self.issues_list.itemClicked.connect(self._on_issue_clicked)
+        layout.addWidget(self.issues_list)
         layout.addStretch(1)
         # aliases usados em testes
         self.stock_mode_group = (self.stock_solid_radio, self.stock_transparent_radio, self.stock_hidden_radio)
@@ -147,6 +157,13 @@ class SimControlPanel(QtWidgets.QWidget):
 
     def _on_resolution_changed(self, value: float) -> None:
         self.session.set_material_resolution(float(value))
+
+    def _on_issue_clicked(self, item: Any) -> None:
+        try:
+            row = self.issues_list.row(item)
+            self.session.goto_issue(row)
+        except Exception:
+            pass
 
 
 class SimPlaybackBar(QtWidgets.QWidget):
@@ -267,6 +284,15 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             self._layout_overlays()
         if self.points:
             self.set_point(0)
+        if hasattr(self, "panel") and self.panel is not None:
+            self.panel.issues_list.clear()
+        self._v4_issues = []
+        self.issues: list[dict[str, Any]] = self._v4_issues
+        if install_ui:
+            try:
+                self.scan_path_collisions()
+            except Exception:
+                pass
 
     # ----------------------------------------------------------- painel V2
     def _parent(self) -> Any:
@@ -312,7 +338,7 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         except Exception:
             return
         if self.panel is not None:
-            ph_panel = min(360, max(260, self.panel.sizeHint().height()))
+            ph_panel = min(480, max(300, self.panel.sizeHint().height()))
             self.panel.setGeometry(max(10, pw - 275), 78, 255, ph_panel)
             self.panel.raise_()
         if self.playback_bar is not None:
@@ -670,6 +696,44 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             self._update_playback()
             return True
         return super().pick_at_screen(sx, sy)
+
+    # --------------------------------------------------------- V4 colisões
+    def scan_path_collisions(self) -> list[dict[str, Any]]:
+        from . import pathcheck
+
+        try:
+            issues = pathcheck.scan_session_path(self)
+        except Exception:
+            issues = []
+        # deduplica ocorrências consecutivas do mesmo tipo
+        clean: list[dict[str, Any]] = []
+        last_kind = None
+        for item in issues:
+            kind = str(item.get("kind", ""))
+            if kind == last_kind and clean and abs(int(item.get("point_index", 0)) - int(clean[-1].get("point_index", -999))) <= 3:
+                continue
+            clean.append(item)
+            last_kind = kind
+        self._v4_issues = clean
+        self.issues = self._v4_issues
+        if self.panel is not None:
+            self.panel.issues_list.clear()
+            for idx, item in enumerate(clean):
+                self.panel.issues_list.addItem(f"P{int(item.get('point_index', 0)) + 1} · {item.get('label', 'Colisão')}")
+            self.panel.issues_list.setToolTip(
+                "Clique numa ocorrência para levar a ferramenta ao ponto." if clean else "Nenhuma colisão no percurso."
+            )
+        return clean
+
+    def goto_issue(self, row: int) -> bool:
+        if row < 0 or row >= len(self._v4_issues):
+            return False
+        item = self._v4_issues[row]
+        self.set_point(int(item.get("point_index", 0)))
+        return True
+
+    def _on_issue_clicked(self, row: int) -> None:
+        self.goto_issue(int(row))
 
     def _build_scene(self) -> None:
         # O V2 pode ser instanciado antes do painel; a cena base é a mesma do V1.

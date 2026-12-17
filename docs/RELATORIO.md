@@ -27,7 +27,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 2 — V1 | FEITO (núcleo + integração GUI) | `fcam/sim/`: interpolação de retas/arcos/hélices, projeção/clique no percurso, barra de informação, colisão na posição (corte por volume; haste/suporte por toque), sessão temporária Coin3D, sem criar objetos no documento. |
 | Parte 2 — V2 | FEITO (núcleo + GUI) | Simulação 3D na vista com painel Mostrar/Bruto/Trajetória/Alcance, controles de reprodução, velocidade, slider, barra de informação, múltiplas operações do setup. |
 | Parte 2 — V3 | FEITO (núcleo + GUI) | Remoção de material: mapa de alturas 3 eixos com numpy (resolução ajustável, aviso de rebaixos, cores por operação, snapshots/rewind) e perfil de torno externo/interno girado; integrado ao painel e à vista. |
-| Parte 2 — V4 | NÃO FEITO | — |
+| Parte 2 — V4 | FEITO (parcial: bruto restante detalhado em fresamento 3 eixos; torno só peça) | Varredura do percurso: rápido atravessando bruto restante, haste/suporte contra peça e bruto; lista de ocorrências clicável no painel. |
 | Parte 3 — P1 | NÃO FEITO | — |
 | Parte 3 — P2 | NÃO FEITO | — |
 | Parte 3 — P3 | NÃO FEITO | — |
@@ -216,6 +216,43 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 **Decisões**
 - Snapshots a cada 8 pontos + no índice atual equilibram memória e rewind.
 - Cores por operação usam paleta fixa de 8 cores cíclicas.
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
+
+### Parte 2 — V4: colisões no percurso inteiro (FEITO/PARCIAL)
+
+**Feito**
+- `fcam/sim/pathcheck.py`: `PathCollisionScanner` e `scan_session_path`:
+  - rápido/retract atravessando o bruto restante: amostra o segmento contra o
+    mapa de alturas restante (resolução do V3) e registra a ocorrência;
+  - haste/suporte contra a peça (OpenCascade `common`/`distToShape`) e contra
+    o bruto restante (alturas ao redor do raio da haste/suporte);
+  - amostragem adaptativa (`stride`) para não explodir em percursos longos;
+  - deduplicação de ocorrências consecutivas.
+- Integração em `Simulation3DSession` e `SimControlPanel`:
+  - seção **OCORRÊNCIAS** com lista clicável; clicar leva a ferramenta ao
+    ponto (`goto_issue`);
+  - varredura ao abrir a simulação; ferramenta continua colorindo de vermelho
+    a parte que colide na posição.
+- Testes: `tests/test_sim.py` (rápido atravessando o bruto, haste colidindo
+  com bruto restante, suporte colidindo com a peça, índices/labels) e
+  `tests/gui_smoke.py` (lista de ocorrências no painel, clique leva ao ponto).
+
+**Parcial / não feito**
+- No **torno**, a colisão de haste/suporte no percurso é conferida contra a
+  peça (OpenCascade); contra o perfil do bruto restante fica simplificada
+  (não testa o perfil girado célula a célula).
+- A varredura usa amostragem (`len/220`); colisões muito finas entre amostras
+  podem escapar em percursos muito longos.
+- O item “Depois: comparação com a peça (verde ok, azul sobra, vermelho
+  invasão)” **não foi implementado**; fica registrado como pendência futura.
+
+**Decisões**
+- Colisões são calculadas numa segunda instância do material V3 para não
+  alterar o estado exibido ao usuário.
+- A lista limita a 80 ocorrências e evita repetir o mesmo tipo em pontos
+  adjacentes.
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.

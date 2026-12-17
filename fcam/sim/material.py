@@ -381,3 +381,21 @@ class LatheRemoval(MaterialSimulation):
                     tris.extend([(i0, o1, o0), (i0, i1, o1)])
                 colors.extend([STOCK_COLOR, STOCK_COLOR])
         return verts, tris, colors
+
+
+def _heightmap_height_at(self, x: float, y: float) -> float | None:
+    ix = int(round((float(x) - self.xmin) / self.resolution))
+    iy = int(round((float(y) - self.ymin) / self.resolution))
+    if ix < 0 or iy < 0 or ix >= self.nx or iy >= self.ny:
+        return None
+    return float(self.heights[iy][ix])
+
+
+HeightmapRemoval.height_at = _heightmap_height_at
+
+
+def _lathe_outer_at(self, z_wcs: float) -> float:
+    return float(self.outer[self._zi(z_wcs)])
+
+
+LatheRemoval.outer_at = _lathe_outer_at

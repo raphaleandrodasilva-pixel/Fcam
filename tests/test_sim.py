@@ -17,6 +17,7 @@ from fcam import toolpath as tpv  # noqa: E402
 from fcam.sim import path as simpath  # noqa: E402
 from fcam.sim import collision as simcol  # noqa: E402
 from fcam.sim import material as simmat  # noqa: E402
+from fcam.sim import pathcheck as simcheck  # noqa: E402
 
 
 class SimPathTest(unittest.TestCase):
@@ -175,6 +176,50 @@ class SimMaterialTest(unittest.TestCase):
         lm.step_to(1, lambda a, b, m: None)
         self.assertAlmostEqual(float(lm.outer[zi_half]), 20.0, places=2)
         self.assertGreater(lm.rewinds, 0)
+
+class SimPathCheckTest(unittest.TestCase):
+    def test_v4_rapid_crosses_stock_and_shank_collision(self):
+        stock = Part.makeBox(20.0, 20.0, 10.0, App.Vector(0.0, 0.0, 0.0))
+        mat = simmat.HeightmapRemoval(stock, resolution=1.0)
+        tool = {"type": "flat_end_mill", "diameter": 6.0, "corner_radius": 0.0,
+                "flute_length": 2.0, "overall_length": 40.0, "shank_diameter": 12.0,
+                "holder": {"diameter": 0.0, "length": 0.0, "gauge_length": 0.0}}
+        ctx = {"tool": tool, "family": "milling", "part_shape": None, "holder": tool["holder"]}
+        points = [
+            {"index": 0, "move": 0, "type": "rapid", "global": (10.0, 10.0, 15.0),
+             "x": 10.0, "y": 10.0, "z": 15.0},
+            {"index": 1, "move": 1, "type": "rapid", "global": (10.0, 10.0, 8.0),
+             "x": 10.0, "y": 10.0, "z": 8.0},
+            {"index": 2, "move": 2, "type": "cut", "global": (10.0, 10.0, 0.0),
+             "x": 10.0, "y": 10.0, "z": 0.0},
+        ]
+        scanner = simcheck.PathCollisionScanner(points, lambda i: ctx, material=mat, stride=1)
+        issues = scanner.scan()
+        kinds = [it["kind"] for it in issues]
+        self.assertIn("rapid", kinds, issues)
+        self.assertIn("shank", kinds, issues)
+        rapid = [it for it in issues if it["kind"] == "rapid"][0]
+        self.assertEqual(rapid["point_index"], 1)
+        self.assertIn("bruto restante", rapid["label"])
+        shank = [it for it in issues if it["kind"] == "shank"][0]
+        self.assertEqual(shank["point_index"], 2)
+
+    def test_v4_holder_collides_part(self):
+        part = Part.makeBox(20.0, 20.0, 20.0, App.Vector(0.0, 0.0, 0.0))
+        tool = {"type": "flat_end_mill", "diameter": 6.0, "flute_length": 2.0,
+                "overall_length": 40.0, "shank_diameter": 6.0,
+                "holder": {"diameter": 30.0, "length": 20.0, "gauge_length": 4.0}}
+        ctx = {"tool": tool, "family": "milling", "part_shape": part, "holder": tool["holder"]}
+        points = [
+            {"index": 0, "move": 0, "type": "cut", "global": (-3.0, 10.0, 0.0),
+             "x": -3.0, "y": 10.0, "z": 0.0},
+        ]
+        scanner = simcheck.PathCollisionScanner(points, lambda i: ctx, part_shape=part, material=None, stride=1)
+        issues = scanner.scan()
+        kinds = [it["kind"] for it in issues]
+        self.assertIn("holder", kinds, issues)
+        self.assertIn("peça", issues[0]["label"])
+        self.assertEqual(issues[0]["point_index"], 0)
 
 if __name__ == "__main__":
     unittest.main()

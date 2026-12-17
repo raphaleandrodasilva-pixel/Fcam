@@ -460,6 +460,15 @@ try:
     sim.panel.scope_combo.setCurrentIndex(sim.panel.scope_combo.findData("setup"))
     process_events()
     assert len(sim.points) >= len(verify_session.points)
+    # V4: lista de ocorrências no painel; clicar leva ao ponto.
+    assert hasattr(sim.panel, "issues_list")
+    sim._v4_issues = [{"point_index": 1, "move_index": 0, "kind": "shank",
+                       "label": "Haste colide com a peça", "point": (0.0, 0.0, 0.0)}]
+    sim.panel.issues_list.clear()
+    sim.panel.issues_list.addItem("P1 · Haste colide com a peça")
+    sim._on_issue_clicked(0)
+    assert sim.current_index == 1, sim.current_index
+    sim.scan_path_collisions()
     sim.close()
     assert sim.panel is None and sim.playback_bar is None
     assert sim.closed
