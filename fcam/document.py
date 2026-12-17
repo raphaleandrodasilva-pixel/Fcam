@@ -284,6 +284,8 @@ class FcamSetup:
         ensure("App::PropertyFloat", "StockBottomOffset", "Folga inferior do estoque relativo (mm)")
         ensure("App::PropertyFloat", "StockRoundUp", "Arredondar o estoque para cima até (mm; 0 = não)")
         ensure("App::PropertyFloat", "SafeZ", "Plano Safe Z (mm)")
+        ensure("App::PropertyFloat", "SafeX", "Plano seguro em X do torno (raio, mm)")
+        ensure("App::PropertyFloat", "StockFaceOffset", "Sobremetal na face do bruto para torneamento (mm)")
         ensure("App::PropertyFloat", "ChuckPlane", "Plano do chuck (mm)")
         ensure("App::PropertyInteger", "ProgramNumber", "Número do programa NC")
         ensure("App::PropertyString", "ProgramComment", "Comentário do programa NC")
@@ -300,6 +302,8 @@ class FcamSetup:
             obj.StockDiameter = 50.0
             obj.WCSName = "G54"
             obj.SafeZ = 10.0
+            obj.SafeX = 0.0
+            obj.StockFaceOffset = 0.0
             obj.ChuckPlane = 0.0
             obj.ProgramNumber = 1001
             obj.StockMode = "FixedBox"

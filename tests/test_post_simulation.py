@@ -218,7 +218,7 @@ class PostSimulationTest(unittest.TestCase):
         self.assertTrue(camdoc.delete_operation(dup))
         self.assertIsNone(self.doc.getObject(name))
         self.assertIn("ainda não foi implementada", tpv.generate_operation(camdoc.add_operation(
-            self.doc, "lathe_face", job=self.job, setup=self.setup, tool=self.tool))["error"])
+            self.doc, "wire_contour", job=self.job, setup=self.setup, tool=self.tool))["error"])
 
 
 if __name__ == "__main__":

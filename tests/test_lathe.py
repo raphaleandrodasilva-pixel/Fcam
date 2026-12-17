@@ -1,0 +1,242 @@
+import math
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import FreeCAD as App  # noqa: E402
+import Part  # noqa: E402
+
+from fcam import document as camdoc  # noqa: E402
+from fcam import models  # noqa: E402
+from fcam import operation_params as opp  # noqa: E402
+from fcam import post  # noqa: E402
+from fcam import toolpath as tpv  # noqa: E402
+from fcam.lathe import geo as lgeo  # noqa: E402
+from fcam.lathe import post as lpost  # noqa: E402
+from fcam.lathe import toolpath as ltp  # noqa: E402
+
+
+def lathe_tool_data(kind="lathe_external", number=1, nose=0.0, **extra):
+    tool = models.empty_tool(kind)
+    tool.update({
+        "name": f"Torno T{number}", "number": number, "corner_radius": nose,
+        "flute_length": 60.0, "overall_length": 120.0, "shank_diameter": 20.0,
+        "flutes": 1,
+        "cutting_data": [{
+            "material": "mild_steel", "rpm": 1200, "feed_per_tooth": 0.05,
+            "stepdown": 2.0, "stepover": 0.0, "coolant": "flood",
+            "surface_speed": 180.0, "feed_per_rev": 0.2, "max_rpm": 2500,
+            "depth_of_cut": 2.0, "speed_mode": "css",
+        }],
+    })
+    tool.update(extra)
+    return models.normalize_tool(tool)
+
+
+class LatheBaseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.doc = App.newDocument("FcamLatheTest")
+        # Eixo escalonado: Ø40 de z=-30..0 e Ø20 de z=-50..-30.
+        c1 = Part.makeCylinder(20.0, 30.0, App.Vector(0, 0, -30.0))
+        c2 = Part.makeCylinder(10.0, 20.0, App.Vector(0, 0, -50.0))
+        self.model = self.doc.addObject("Part::Feature", "Eixo")
+        self.model.Shape = c1.fuse(c2)
+        self.doc.recompute()
+        self.job = camdoc.create_job(self.doc)
+        self.setup = camdoc.add_setup(self.doc, self.job, model=self.model, stock=(50.0, 50.0, 60.0))
+        self.setup.OperationType = "Turning"
+        self.setup.StockDiameter = 45.0
+        self.setup.StockLength = 55.0
+        self.setup.StockFaceOffset = 2.0
+        self.setup.ChuckPlane = -60.0
+        self.setup.SafeZ = 5.0
+        self.setup.SafeX = 26.0
+        self.doc.recompute()
+        self.tool = camdoc.add_tool(self.doc, lathe_tool_data("lathe_external", 1, nose=0.0), self.job, setup=self.setup)
+
+    def tearDown(self):
+        if self.doc.Name in App.listDocuments():
+            App.closeDocument(self.doc.Name)
+        self.tmp.cleanup()
+
+    def _op(self, kind="lathe_profile", tool=None, passes=None, linking=None):
+        params = opp.default_parameters(tool.Proxy.get_tool_data(tool) if tool else self.tool.Proxy.get_tool_data(self.tool))
+        if passes:
+            params["passes"].update(passes)
+        if linking:
+            params["linking"].update(linking)
+        op = camdoc.add_operation(self.doc, kind, job=self.job, setup=self.setup, tool=tool or self.tool, parameters=params)
+        return op
+
+    # ------------------------------------------------------------ T1 base
+    def test_t1_setup_axis_tools_and_profile(self):
+        ctx = lgeo.setup_context(self.setup, self.doc)
+        self.assertEqual((ctx["cx"], ctx["cy"], ctx["face_z"]), (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(ctx["stock_radius"], 22.5)
+        self.assertAlmostEqual(ctx["stock_top"], 2.0)
+        self.assertAlmostEqual(ctx["stock_bottom"], -53.0)
+        prims, warnings = lgeo.extract_profile(self.model.Shape, ctx)
+        self.assertTrue(prims)
+        self.assertTrue(all(p["type"] in ("line", "arc") for p in prims))
+        pts = lgeo.primitives_points(prims)
+        # Perfil externo do eixo escalonado começa em (r=20,z=0) e termina em (r=10,z=-50).
+        self.assertAlmostEqual(pts[0][0], 20.0, places=2)
+        self.assertAlmostEqual(pts[0][1], 0.0, places=2)
+        self.assertAlmostEqual(pts[-1][0], 10.0, places=2)
+        self.assertAlmostEqual(pts[-1][1], -50.0, places=2)
+        self.assertTrue(any(abs(p[0] - 20.0) < 1e-3 and abs(p[1] + 30.0) < 1e-3 for p in pts))
+        self.assertFalse(warnings)
+        # Eixo não paralelo ao Z deve falhar com mensagem clara.
+        bad = self.doc.addObject("Part::Feature", "EixoX")
+        bad.Shape = Part.makeCylinder(10.0, 40.0, App.Vector(0, 0, 0), App.Vector(1, 0, 0))
+        self.doc.recompute()
+        old = self.setup.Model
+        self.setup.Model = bad
+        with self.assertRaises(lgeo.LatheError):
+            lgeo.setup_context(self.setup, self.doc)
+        self.setup.Model = old
+        # Setup de fresamento falha no torneamento.
+        self.setup.OperationType = "Milling"
+        with self.assertRaises(lgeo.LatheError):
+            lgeo.setup_context(self.setup, self.doc)
+        self.setup.OperationType = "Turning"
+        # Tipos de ferramenta de torno existem, validam e mantêm os campos.
+        for kind in ("lathe_external", "lathe_internal", "lathe_groove_tool", "lathe_thread_tool", "lathe_center_drill"):
+            t = lathe_tool_data(kind, 5, nose=0.4)
+            self.assertEqual(models.validate_tool(t), [], kind)
+            self.assertEqual(models.tool_category(t), "turning")
+            self.assertAlmostEqual(t["corner_radius"], 0.4)
+            self.assertIn("tip_orientation", t)
+            self.assertIn("min_bore_diameter", t)
+            self.assertIn("feed_per_rev", t["cutting_data"][0])
+        self.assertEqual(models.validate_tool(lathe_tool_data("lathe_groove_tool", width=0.0)), [
+            "A ferramenta de canal/corte precisa de largura maior que zero."
+        ])
+
+    def test_t1_lathe_face_and_post_header(self):
+        op = self._op("lathe_face", passes={"multiple_depths": True, "max_stepdown": 1.0})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertEqual(op.Status, "Gerada")
+        self.assertEqual(res["kind"], "lathe_face")
+        self.assertAlmostEqual(res["levels"][-1], 0.0, places=3)
+        self.assertAlmostEqual(res["levels"][0], 1.0, places=3)  # 2 níveis de 1 mm (2 -> 1 -> 0)
+        cuts = [m for m in res["moves"] if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        # Faceia do diâmetro do bruto até abaixo do centro (raio de ponta no mínimo).
+        self.assertLess(min(m["x"] for m in cuts), -0.1)
+        text = lpost.fanuc_lathe_gcode(op)
+        self.assertIn("%\nO", text)
+        self.assertIn("G21 G18 G40 G80 G99", text)
+        self.assertIn("G28 U0 W0", text)
+        self.assertIn("T0101", text)
+        self.assertIn("G50 S2500", text)
+        self.assertIn("G96 S180 M03", text)
+        self.assertIn("M08", text)
+        self.assertIn("M09", text)
+        self.assertIn("M30", text)
+        # X do G-code em diâmetro = 2 x raio do primeiro corte.
+        first_cut = cuts[0]
+        self.assertIn(f"X{first_cut['x'] * 2:.3f}".rstrip("0").rstrip("."), text)
+
+    # ------------------------------------------------------------ T2 perfil
+    def test_t2_external_profile_no_gouge_and_diameter_post(self):
+        op = self._op("lathe_profile", passes={
+            "max_stepdown": 2.0, "stock_to_leave_radial": 0.5, "stock_to_leave_axial": 0.0,
+            "finish_passes": 1,
+        }, linking={"lead_in_type": "line", "lead_in_size": 1.0,
+                    "lead_out_type": "line", "lead_out_size": 1.0})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        moves = res["moves"]
+        self.assertTrue(any(m["type"] == "arc_cw" or m["type"] == "arc_ccw" for m in moves) is False)
+        self.assertTrue(len(moves) > 10)
+        # Limite do perfil + sobremetal radial: R=20.5 até z=-30; R=10.5 depois.
+        for m in moves:
+            if m["type"] in ("rapid", "retract"):
+                continue
+            x, z = float(m["x"]), float(m["z"])
+            if -50.0 - 1e-2 <= z <= 1e-2:
+                limit = 20.5 if z >= -30.0 else 10.5
+                self.assertGreaterEqual(x, limit - 0.02, (m, limit))
+        # G-code de perfil: X sempre em diâmetro (2x raio).
+        text = lpost.fanuc_lathe_gcode(op)
+        self.assertIn("G01 ", text)
+        # Confere um movimento linear de corte do resultado contra a linha G-code.
+        linear = next(m for m in moves if m["type"] == "cut" and abs(m["x"]) > 1.0)
+        self.assertIn(f"X{linear['x'] * 2:.3f}".rstrip("0").rstrip("."), text)
+        self.assertIn(f"Z{linear['z']:.3f}".rstrip("0").rstrip("."), text)
+
+    def test_t2_nose_radius_cone_arc_manual_and_program(self):
+        # Cone: perfil (20,0) -> (10,-30). Nose 0.4, orientação 3 externa.
+        cone = self.doc.addObject("Part::Feature", "Cone")
+        cone.Shape = Part.makeCone(10.0, 20.0, 30.0, App.Vector(0, 0, -30.0))
+        self.doc.recompute()
+        self.setup.Model = cone
+        self.tool2 = camdoc.add_tool(self.doc, lathe_tool_data("lathe_external", 2, nose=0.4), self.job, setup=self.setup)
+        op = self._op("lathe_profile", tool=self.tool2, passes={"multiple_depths": False,
+                      "max_stepdown": 5.0, "stock_to_leave_radial": 0.0, "stock_to_leave_axial": 0.0,
+                      "finish_passes": 1}, linking={"lead_in_type": "none", "lead_out_type": "none"})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        # Cálculo manual da compensação de ponta sobre a reta do cone.
+        dr, dz = 10.0 - 20.0, -30.0 - 0.0
+        L = math.hypot(dr, dz)
+        nr, nz = -dz / L, dr / L  # normal à esquerda (externa)
+        nose = 0.4
+        # centro = perfil + nose*n ; ponta = centro + (-nose, -nose)
+        exp_r0 = 20.0 + nr * nose - nose
+        exp_z0 = 0.0 + nz * nose - nose
+        exp_r1 = 10.0 + nr * nose - nose
+        exp_z1 = -30.0 + nz * nose - nose
+        prof = res["profile"]
+        line_prims = [p for p in prof if p["type"] == "line"]
+        target = min(line_prims, key=lambda p: abs((p["r1"] - p["r0"]) - (10.0 - 20.0)) + abs((p["z1"] - p["z0"]) + 30.0))
+        self.assertAlmostEqual(target["r0"], exp_r0, places=3)
+        self.assertAlmostEqual(target["z0"], exp_z0, places=3)
+        self.assertAlmostEqual(target["r1"], exp_r1, places=3)
+        self.assertAlmostEqual(target["z1"], exp_z1, places=3)
+
+        # Arco: esfera Ø40 cortada pelo meio-plano => arco no perfil.
+        sphere = self.doc.addObject("Part::Feature", "Esfera")
+        sphere.Shape = Part.makeSphere(20.0)
+        self.doc.recompute()
+        self.setup.Model = sphere
+        ctx = lgeo.setup_context(self.setup, self.doc)
+        prims, _w = lgeo.extract_profile(sphere.Shape, ctx)
+        arcs = [p for p in prims if p["type"] == "arc"]
+        self.assertTrue(arcs, prims)
+        arc = arcs[0]
+        # Compensação manual de arco: raio externo aumenta com o raio de ponta e sofre shift da ponta.
+        out = lgeo.offset_primitives(prims, nose, internal=False)
+        out_arc = [p for p in out if p["type"] == "arc"][0]
+        self.assertAlmostEqual(out_arc["radius"], arc["radius"] + nose, places=3)
+        tipped = lgeo.shift_primitives(out, -nose, -nose)
+        tap = [p for p in tipped if p["type"] == "arc"][0]
+        self.assertAlmostEqual(tap["radius"], out_arc["radius"], places=3)
+        self.assertAlmostEqual(tap["cr"], arc["cr"] - nose, places=3)
+        self.assertAlmostEqual(tap["cz"], arc["cz"] - nose, places=3)
+
+        # Programa composto de torno e validação de status.
+        self.setup.Model = cone
+        op2 = self._op("lathe_face", tool=self.tool2, passes={"multiple_depths": False},
+                       linking={"lead_in_type": "none", "lead_out_type": "none"})
+        self.assertTrue(tpv.generate_operation(op2)["ok"])
+        prog = lpost.fanuc_lathe_program([op, op2], job=self.job)
+        self.assertIn("G21 G18 G40 G80 G99", prog)
+        self.assertIn("(1.", prog)
+        self.assertIn("(2.", prog)
+        op2.Status = "Desatualizada"
+        with self.assertRaises(lpost.LathePostError):
+            lpost.fanuc_lathe_program([op, op2], job=self.job)
+
+
+if __name__ == "__main__":
+    unittest.main()

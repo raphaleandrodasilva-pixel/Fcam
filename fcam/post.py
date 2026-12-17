@@ -33,6 +33,12 @@ def _safe_comment(text: str) -> str:
 def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
     """Devolve o programa G-code Fanuc da operação (estado Gerada obrigatório)."""
     kind = str(getattr(operation, "Kind", ""))
+    if kind.startswith("lathe_"):
+        from .lathe.post import LathePostError, fanuc_lathe_gcode
+        try:
+            return fanuc_lathe_gcode(operation, program_number=program_number)
+        except LathePostError as exc:
+            raise PostError(str(exc)) from exc
     if not kind:
         raise PostError("Objeto selecionado não é uma operação CAM.")
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
@@ -202,6 +208,9 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
 
 
 def write_gcode(operation: Any, path: str, *, program_number: int | None = None) -> str:
+    if str(getattr(operation, "Kind", "") or "").startswith("lathe_"):
+        from .lathe.post import write_lathe_gcode
+        return write_lathe_gcode(operation, path, program_number=program_number)
     text = fanuc_gcode(operation, program_number=program_number)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -370,6 +379,15 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     ops = [o for o in (operations_list or [])]
     if not ops:
         raise PostError("Nenhuma operação selecionada para pós-processar.")
+    kinds = [str(getattr(o, "Kind", "") or "") for o in ops]
+    if all(k.startswith("lathe_") for k in kinds):
+        from .lathe.post import LathePostError, fanuc_lathe_program
+        try:
+            return fanuc_lathe_program(ops, job=job, program_number=program_number)
+        except LathePostError as exc:
+            raise PostError(str(exc)) from exc
+    if any(k.startswith("lathe_") for k in kinds):
+        raise PostError("Não misture operações de fresamento e torneamento no mesmo programa; gere arquivos separados.")
     # Valida todas antes de gerar qualquer saída (não sai programa parcial).
     sections: list[tuple[Any, list[str]]] = []
     for idx, operation in enumerate(ops, start=1):
@@ -401,6 +419,10 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
 
 def write_program(operations_list: Any, path: str, *, job: Any | None = None,
                   program_number: int | None = None) -> str:
+    ops = [o for o in (operations_list or [])]
+    if ops and all(str(getattr(o, "Kind", "") or "").startswith("lathe_") for o in ops):
+        from .lathe.post import write_lathe_program
+        return write_lathe_program(ops, path, job=job, program_number=program_number)
     text = fanuc_program(operations_list, job=job, program_number=program_number)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)

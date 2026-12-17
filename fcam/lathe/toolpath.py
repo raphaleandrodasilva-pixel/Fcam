@@ -1,0 +1,444 @@
+"""Geração de trajetórias de torneamento (coordenadas x=raio, z=eixo, y=0)."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from .. import operation_params as op
+from .. import toolpath as tpv
+from ..toolpath import ToolpathError
+from . import geo
+from .geo import LatheError
+
+
+def _fnum(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _cutting_data(tool: dict[str, Any]) -> dict[str, Any]:
+    rows = tool.get("cutting_data") or []
+    row = rows[0] if rows and isinstance(rows[0], dict) else {}
+    return {
+        "surface_speed": max(0.0, _fnum(row.get("surface_speed"), 180.0)),
+        "feed_per_rev": max(0.001, _fnum(row.get("feed_per_rev"), 0.15)),
+        "max_rpm": max(1, int(round(_fnum(row.get("max_rpm"), 2500.0)))),
+        "depth_of_cut": max(0.05, _fnum(row.get("depth_of_cut"), 2.0)),
+        "speed_mode": str(row.get("speed_mode", "css") or "css"),
+        "rpm": max(0, int(round(_fnum(row.get("rpm"), 0.0)))),
+        "coolant": str(row.get("coolant", "flood") or "off"),
+    }
+
+
+def _prepare(operation: Any, doc: Any | None = None):
+    kind = str(getattr(operation, "Kind", "") or "")
+    if not kind.startswith("lathe_"):
+        raise ToolpathError("Operação não é de torneamento.")
+    doc = doc or operation.Document
+    setup = getattr(operation, "Setup", None)
+    if setup is None:
+        raise ToolpathError("A operação de torneamento não tem Setup.")
+    tool_obj = getattr(operation, "Tool", None)
+    if tool_obj is None:
+        raise ToolpathError("A operação de torneamento não tem ferramenta selecionada.")
+    try:
+        tool = tool_obj.Proxy.get_tool_data(tool_obj)
+    except Exception as exc:
+        raise ToolpathError(f"Não foi possível ler a ferramenta: {exc}") from exc
+    params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    ctx = geo.setup_context(setup, doc)
+    heights = geo.lathe_heights(params, ctx, setup)
+    return doc, setup, tool, params, ctx, heights, kind
+
+
+def _origin(ctx: dict[str, Any]) -> list[float]:
+    return [float(ctx["origin"][0]), float(ctx["origin"][1]), float(ctx["origin"][2])]
+
+
+def _add(moves: list[dict[str, Any]], type_: str, x: float, z: float, **extra: Any) -> None:
+    if moves:
+        last = moves[-1]
+        if (last.get("type") == type_ and abs(float(last.get("x", 0.0)) - x) < 1e-6
+                and abs(float(last.get("z", 0.0)) - z) < 1e-6 and not extra):
+            return
+    mv: dict[str, Any] = {"type": type_, "x": round(float(x), 4), "y": 0.0, "z": round(float(z), 4)}
+    mv.update(extra)
+    moves.append(mv)
+
+
+def _add_rapid(moves: list[dict[str, Any]], x: float, z: float) -> None:
+    _add(moves, "rapid", x, z)
+
+
+def _audit_lathe(moves: list[dict[str, Any]], ctx: dict[str, Any], heights: dict[str, float]) -> None:
+    chuck = float(ctx["chuck_z"])
+    stock_r = float(ctx["stock_radius"])
+    stock_top = float(ctx["stock_top"])
+    stock_bottom = float(ctx["stock_bottom"])
+    min_z = chuck + 0.5
+    for i, mv in enumerate(moves):
+        x, z = float(mv.get("x", 0.0)), float(mv.get("z", 0.0))
+        if z < min_z - 1e-6:
+            raise ToolpathError(
+                f"Movimento abaixo do plano seguro da placa (Z={z:.2f} < {min_z:.2f}); operação cancelada."
+            )
+        if mv.get("type") in ("rapid", "retract"):
+            if stock_bottom - 1e-6 <= z <= stock_top + 1e-6 and -1e-6 <= x < stock_r - 1e-4:
+                raise ToolpathError(
+                    "Rápido dentro do bruto detectado na trajetória de torneamento; operação cancelada."
+                )
+
+
+def _emit_primitives(moves: list[dict[str, Any]], prims: list[dict[str, Any]], *,
+                     entry_feed: float | None = None) -> float:
+    """Emite as primitivas (linhas/arcos) como movimentos de corte. Devolve comprimento."""
+    cut_len = 0.0
+    if not prims:
+        return cut_len
+    first = prims[0]
+    # posiciona no início da primitiva com corte (ou já está lá)
+    _add(moves, "cut", float(first["r0"]), float(first["z0"]))
+    cur_r, cur_z = float(first["r0"]), float(first["z0"])
+    for prim in prims:
+        r1, z1 = float(prim["r1"]), float(prim["z1"])
+        if prim["type"] == "line":
+            r0, z0 = float(prim["r0"]), float(prim["z0"])
+            if abs(cur_r - r0) > 1e-5 or abs(cur_z - z0) > 1e-5:
+                _add(moves, "cut", r0, z0)
+                cur_r, cur_z = r0, z0
+            _add(moves, "cut", r1, z1)
+            cut_len += math.hypot(r1 - r0, z1 - z0)
+        else:
+            r0, z0 = float(prim["r0"]), float(prim["z0"])
+            cr, cz = float(prim["cr"]), float(prim["cz"])
+            rad = float(prim["radius"])
+            if abs(cur_r - r0) > 1e-5 or abs(cur_z - z0) > 1e-5:
+                _add(moves, "cut", r0, z0)
+            mv_type = "arc_ccw" if prim.get("ccw", True) else "arc_cw"
+            _add(moves, mv_type, r1, z1, i=round(cr - r0, 4), k=round(cz - z0, 4))
+            a0 = math.atan2(z0 - cz, r0 - cr)
+            a1 = math.atan2(z1 - cz, r1 - cr)
+            delta = a1 - a0
+            if prim.get("ccw", True):
+                while delta < 0:
+                    delta += 2.0 * math.pi
+            else:
+                while delta > 0:
+                    delta -= 2.0 * math.pi
+            cut_len += abs(delta) * rad
+            cur_r, cur_z = r1, z1
+    return cut_len
+
+
+def _tangent_at(prims: list[dict[str, Any]], at_end: bool) -> tuple[float, float]:
+    if not prims:
+        return (0.0, -1.0)
+    prim = prims[-1] if at_end else prims[0]
+    if prim["type"] == "line":
+        dr, dz = float(prim["r1"]) - float(prim["r0"]), float(prim["z1"]) - float(prim["z0"])
+    else:
+        cr, cz = float(prim["cr"]), float(prim["cz"])
+        if at_end:
+            px, pz = float(prim["r1"]) - cr, float(prim["z1"]) - cz
+        else:
+            px, pz = float(prim["r0"]) - cr, float(prim["z0"]) - cz
+        if prim.get("ccw", True):
+            dr, dz = -pz, px
+        else:
+            dr, dz = pz, -px
+    L = math.hypot(dr, dz) or 1.0
+    return (dr / L, dz / L)
+
+
+def _tip_profile(prims: list[dict[str, Any]], tool: dict[str, Any], *,
+                 internal: bool = False, extra_radial: float = 0.0,
+                 axial: float = 0.0, compensate: bool = True) -> list[dict[str, Any]]:
+    nose = max(0.0, _fnum(tool.get("corner_radius"), 0.0))
+    dist = nose + max(0.0, extra_radial)
+    out = prims
+    if compensate and dist > 1e-12:
+        out = geo.offset_primitives(out, dist, internal=internal)
+    elif abs(axial) > 1e-12:
+        out = [dict(p) for p in out]
+    if compensate and nose > 1e-12:
+        # Ponta imaginária: orientação 3 (externo) = centro + (-nose, -nose);
+        # orientação 2 (interno) = centro + (+nose, -nose).
+        orientation = int(round(_fnum(tool.get("tip_orientation"), 3)))
+        if internal or orientation == 2:
+            shift = (nose, -nose)
+        else:
+            shift = (-nose, -nose)
+        out = geo.shift_primitives(out, shift[0], shift[1] + axial)
+    elif abs(axial) > 1e-12:
+        out = geo.shift_primitives(out, 0.0, axial)
+    else:
+        out = [dict(p) for p in out]
+    return out
+
+
+def _subdivide_profile(prims: list[dict[str, Any]], max_seg: float = 0.1) -> list[tuple[float, float]]:
+    pts = geo.primitives_points(prims, arc_step=0.05)
+    if not pts:
+        return []
+    out = [pts[0]]
+    for q in pts[1:]:
+        p = out[-1]
+        L = math.hypot(q[0] - p[0], q[1] - p[1])
+        if L > max_seg:
+            n = int(math.ceil(L / max_seg))
+            for i in range(1, n + 1):
+                t = i / n
+                out.append((p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t))
+        else:
+            out.append(q)
+    return out
+
+
+def _level_intervals(poly: list[tuple[float, float]], level: float) -> list[tuple[float, float]]:
+    """Intervalos em Z (do topo para a placa) onde o perfil limite fica abaixo do nível radial."""
+    if len(poly) < 2:
+        return []
+    raw: list[float] = []
+    for i in range(len(poly) - 1):
+        r0, z0 = poly[i]
+        r1, z1 = poly[i + 1]
+        a, b = r0 - level, r1 - level
+        if abs(a) <= 1e-9 and abs(b) <= 1e-9:
+            continue
+        if abs(a) <= 1e-9:
+            raw.append(z0)
+        elif a * b < 0.0:
+            t = a / (a - b)
+            raw.append(z0 + (z1 - z0) * t)
+    # Ordena por Z decrescente (do topo para a placa) e identifica onde o perfil está abaixo do nível.
+    zs = sorted(set(round(z, 6) for z in raw), reverse=True)
+    # amostra entre cruzamentos consecutivos; também inclui as extremidades do perfil
+    z_top = max(p[1] for p in poly)
+    z_bot = min(p[1] for p in poly)
+    bounds = [z_top] + [z for z in zs if z_bot + 1e-7 < z < z_top - 1e-7] + [z_bot]
+    bounds = sorted(set(bounds), reverse=True)
+
+    def radius_at(zq: float) -> float | None:
+        best = None
+        for i in range(len(poly) - 1):
+            r0, z0 = poly[i]
+            r1, z1 = poly[i + 1]
+            lo, hi = min(z0, z1), max(z0, z1)
+            if lo - 1e-9 <= zq <= hi + 1e-9:
+                if abs(z1 - z0) <= 1e-12:
+                    val = max(r0, r1)
+                else:
+                    t = (zq - z0) / (z1 - z0)
+                    val = r0 + (r1 - r0) * t
+                best = val if best is None else max(best, val)
+        return best
+
+    intervals: list[tuple[float, float]] = []
+    for i in range(len(bounds) - 1):
+        z_hi, z_lo = bounds[i], bounds[i + 1]
+        z_mid = (z_hi + z_lo) / 2.0
+        r_mid = radius_at(z_mid)
+        if r_mid is not None and r_mid < level - 1e-5:
+            if intervals and abs(intervals[-1][1] - z_hi) < 1e-5:
+                intervals[-1] = (intervals[-1][0], z_lo)
+            else:
+                intervals.append((z_hi, z_lo))
+    return intervals
+
+
+def _levels_by_depth(start: float, stop: float, step: float) -> list[float]:
+    if step <= 1e-9:
+        raise ToolpathError("A profundidade de corte precisa ser maior que zero.")
+    out: list[float] = []
+    cur = start - step
+    guard = 0
+    while cur > stop + 1e-6 and guard < 5000:
+        guard += 1
+        out.append(cur)
+        cur -= step
+    return out
+
+
+def generate_lathe_face(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, kind = _prepare(operation, doc)
+    clearance = float(heights["clearance"])
+    safe_x = max(float(ctx["safe_x"]), float(ctx["stock_radius"]) + 2.0)
+    nose = max(0.0, _fnum(tool.get("corner_radius"), 0.0))
+    passes_cfg = params.get("passes", {})
+    stock_axial = max(0.0, _fnum(passes_cfg.get("stock_to_leave_axial"), 0.0))
+    z_start = float(ctx["stock_top"])
+    z_target = float(heights["top"]) + stock_axial
+    if z_start - z_target <= 1e-9:
+        raise ToolpathError(
+            "Não há material acima da face para facear (aumente o sobremetal na face do bruto ou reduza a altura do topo)."
+        )
+    depth = z_start - z_target
+    cd = _cutting_data(tool)
+    step = max(0.05, float(passes_cfg.get("max_stepdown", 0.0) or 0.0) or cd["depth_of_cut"])
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    if multiple:
+        n = max(1, int(math.ceil(depth / step - 1e-9)))
+        levels = [z_start - depth * (i + 1) / n for i in range(n)]
+    else:
+        levels = [z_target]
+    x_end = -max(nose, 0.2)
+    feed = cd["feed_per_rev"]
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    _add_rapid(moves, safe_x, clearance)
+    for li, z in enumerate(levels):
+        _add_rapid(moves, safe_x, clearance)
+        _add_rapid(moves, safe_x, z)
+        _add(moves, "plunge", safe_x, z, feed=feed)
+        _add(moves, "cut", x_end, z, feed=feed)
+        cut_length += abs(safe_x - x_end)
+        _add(moves, "lead_out", safe_x, z, feed=feed)
+    _add_rapid(moves, safe_x, clearance)
+    _audit_lathe(moves, ctx, heights)
+    summary = op.computed_summary(params, tool, tpv.stock_context_for_setup(setup), setup=setup)
+    return {
+        "kind": "lathe_face", "moves": moves, "warnings": list(summary.get("warnings", [])),
+        "levels": [round(z, 4) for z in levels], "passes": len(levels),
+        "cut_length": round(cut_length, 3), "origin": _origin(ctx),
+        "stock_diameter": round(float(ctx["stock_diameter"]), 4),
+        "stock_length": round(float(ctx["stock_length"]), 4),
+        "feed_per_rev": feed, "surface_speed": cd["surface_speed"], "max_rpm": cd["max_rpm"],
+    }
+
+
+def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: bool = False,
+                           kind_override: str | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, kind = _prepare(operation, doc)
+    kind = kind_override or kind
+    shape = geo._shape_of(setup, doc)
+    prims, warnings = geo.extract_profile(shape, ctx)
+    passes_cfg = params.get("passes", {})
+    ext0 = max(0.0, _fnum(passes_cfg.get("profile_start_ext", 0.0), 0.0))
+    ext1 = max(0.0, _fnum(passes_cfg.get("profile_end_ext", 0.0), 0.0))
+    prims = geo.apply_profile_extensions(prims, ext0, ext1)
+    stock_radial = max(0.0, _fnum(passes_cfg.get("stock_to_leave_radial"), 0.0))
+    stock_axial = max(0.0, _fnum(passes_cfg.get("stock_to_leave_axial"), 0.0))
+    cd = _cutting_data(tool)
+    feed = cd["feed_per_rev"]
+    clearance = float(heights["clearance"])
+    safe_x = max(float(ctx["safe_x"]), float(ctx["stock_radius"]) + 2.0)
+    if internal:
+        safe_x = min(safe_x, max(1.0, float(tool.get("min_bore_diameter", 0.0)) / 2.0 - 0.5))
+    # Perfil limite (com sobremetal) e perfil final (ponta compensada).
+    limit_prims = _tip_profile(prims, tool, internal=internal, extra_radial=stock_radial,
+                               axial=stock_axial, compensate=True)
+    finish_prims = _tip_profile(prims, tool, internal=internal, extra_radial=0.0,
+                                axial=0.0, compensate=True)
+    # Aviso de rebaixo (Z volta a subir no perfil).
+    pts_limit = _subdivide_profile(limit_prims)
+    poly = pts_limit
+    intervals_z = [p[1] for p in poly]
+    if any(poly[i + 1][1] > poly[i][1] + 0.05 for i in range(len(poly) - 1)):
+        warnings.append("Perfil com rebaixo (Z volta a subir): rebaixos não são usinados no torneamento v1.")
+    r_values = [p[0] for p in poly]
+    min_r = min(r_values)
+    stock_r = float(ctx["stock_radius"])
+    step = max(0.05, _fnum(passes_cfg.get("max_stepdown", 0.0), 0.0) or cd["depth_of_cut"])
+    # Níveis radiais de desbaste: do bruto até o menor raio do perfil limite.
+    levels = _levels_by_depth(stock_r + stock_radial, min_r, step)
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    _add_rapid(moves, safe_x, clearance)
+    z_initial = max(intervals_z)
+    # Desbaste por níveis radiais com intervalos em Z onde o limite fica abaixo do nível.
+    for level in levels:
+        if level <= min_r + 1e-5:
+            continue
+        intervals = _level_intervals(poly, level)
+        for (z_hi, z_lo) in intervals:
+            if z_hi - z_lo <= 1e-4:
+                continue
+            _add_rapid(moves, safe_x, clearance)
+            _add_rapid(moves, safe_x, z_hi)
+            _add(moves, "plunge", safe_x, z_hi, feed=feed)
+            _add(moves, "cut", level, z_hi, feed=feed)
+            _add(moves, "cut", level, z_lo, feed=feed)
+            cut_length += abs(safe_x - level) + abs(z_hi - z_lo)
+            # Saída a 45° (afastando em X e para fora em Z), depois recuo seguro.
+            delta = max(0.25, min(step * 0.5, 2.0))
+            r_exit = level + delta
+            z_exit = z_lo - delta
+            _add(moves, "lead_out", r_exit, z_exit, feed=feed)
+            cut_length += math.hypot(delta, delta)
+            _add(moves, "lead_out", safe_x, z_exit, feed=feed)
+            _add_rapid(moves, safe_x, clearance)
+            _add_rapid(moves, safe_x, z_initial)
+    # Semi-acabamento / acabamento seguindo o perfil limite (ou final quando sem sobremetal).
+    use_final = stock_radial <= 1e-9 and stock_axial <= 1e-9
+    path_prims = finish_prims if use_final else limit_prims
+    finish_passes = max(1, int(passes_cfg.get("finish_passes", 1) or 1))
+    if not use_final:
+        finish_passes = 1
+    linking = params.get("linking", {})
+    lead_in_size = max(0.0, _fnum(linking.get("lead_in_size"), 0.0))
+    lead_out_size = max(0.0, _fnum(linking.get("lead_out_size"), 0.0))
+    if str(linking.get("lead_in_type", "none")) == "none":
+        lead_in_size = 0.0
+    if str(linking.get("lead_out_type", "none")) == "none":
+        lead_out_size = 0.0
+    t_in = _tangent_at(path_prims, False)
+    t_out = _tangent_at(path_prims, True)
+    p_start = (float(path_prims[0]["r0"]), float(path_prims[0]["z0"]))
+    p_end = (float(path_prims[-1]["r1"]), float(path_prims[-1]["z1"]))
+    lead_start = (p_start[0] - t_in[0] * lead_in_size, p_start[1] - t_in[1] * lead_in_size)
+    lead_end = (p_end[0] + t_out[0] * lead_out_size, p_end[1] + t_out[1] * lead_out_size)
+    for _pass in range(finish_passes):
+        _add_rapid(moves, safe_x, clearance)
+        _add_rapid(moves, safe_x, lead_start[1])
+        _add(moves, "plunge", lead_start[0], lead_start[1], feed=feed)
+        if lead_in_size > 0.0:
+            _add(moves, "lead_in", p_start[0], p_start[1], feed=feed)
+            cut_length += lead_in_size
+        else:
+            _add(moves, "lead_in", p_start[0], p_start[1], feed=feed)
+        cut_length += _emit_primitives(moves, path_prims)
+        if lead_out_size > 0.0:
+            _add(moves, "lead_out", lead_end[0], lead_end[1], feed=feed)
+            cut_length += lead_out_size
+        # Recuo radial em avanço até X seguro e rápido em Z seguro.
+        last = moves[-1]
+        _add(moves, "lead_out", safe_x, float(last["z"]), feed=feed)
+        _add_rapid(moves, safe_x, clearance)
+    _audit_lathe(moves, ctx, heights)
+    summary = op.computed_summary(params, tool, tpv.stock_context_for_setup(setup), setup=setup)
+    warnings = list(summary.get("warnings", [])) + warnings
+    return {
+        "kind": kind, "moves": moves, "warnings": warnings,
+        "levels": sorted({round(v, 4) for v in levels} | {round(min_r, 4)}, reverse=True),
+        "passes": len(levels) + finish_passes, "cut_length": round(cut_length, 3),
+        "origin": _origin(ctx),
+        "profile": path_prims, "limit_profile": limit_prims,
+        "stock_diameter": round(float(ctx["stock_diameter"]), 4),
+        "stock_length": round(float(ctx["stock_length"]), 4),
+        "feed_per_rev": feed, "surface_speed": cd["surface_speed"], "max_rpm": cd["max_rpm"],
+    }
+
+
+def generate_lathe(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    kind = str(getattr(operation, "Kind", "") or "")
+    try:
+        if kind == "lathe_face":
+            return generate_lathe_face(operation, doc)
+        if kind == "lathe_profile":
+            return generate_lathe_profile(operation, doc, internal=False)
+        if kind == "lathe_bore":
+            return generate_lathe_profile(operation, doc, internal=True, kind_override="lathe_bore")
+        if kind == "lathe_drill":
+            return generate_lathe_drill(operation, doc)
+        if kind == "lathe_groove":
+            return generate_lathe_groove(operation, doc)
+        if kind == "lathe_partoff":
+            return generate_lathe_partoff(operation, doc)
+        if kind == "lathe_thread":
+            return generate_lathe_thread(operation, doc)
+        raise ToolpathError(f"Tipo de torneamento não suportado: {kind}")
+    except LatheError as exc:
+        raise ToolpathError(str(exc)) from exc

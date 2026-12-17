@@ -1264,7 +1264,7 @@ class DrillToolpathTest(unittest.TestCase):
 
     def test_unsupported_family_generation_message(self):
         params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool))
-        op = camdoc.add_operation(self.doc, "lathe_face", job=self.job, setup=self.setup, tool=self.tool, parameters=params)
+        op = camdoc.add_operation(self.doc, "wire_contour", job=self.job, setup=self.setup, tool=self.tool, parameters=params)
         res = tpv.generate_operation(op)
         self.assertFalse(res["ok"])
         self.assertIn("ainda não foi implementada", res["error"])

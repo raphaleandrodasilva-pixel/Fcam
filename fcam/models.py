@@ -36,6 +36,23 @@ _MILL_FIELDS = [
     "neck_length",
 ]
 
+_LATHE_FIELDS = [
+    "diameter",
+    "corner_radius",
+    "tip_angle",
+    "lead_angle",
+    "width",
+    "min_bore_diameter",
+    "insert_shape",
+    "hand",
+    "tip_orientation",
+    "flute_length",
+    "overall_length",
+    "shank_diameter",
+    "flutes",
+    "offset_number",
+]
+
 TOOL_TYPES: dict[str, dict[str, Any]] = {
     "flat_end_mill": {
         "label": "Fresa de topo reta",
@@ -115,6 +132,56 @@ TOOL_TYPES: dict[str, dict[str, Any]] = {
         ],
         "defaults": {"pitch": 1.0, "flutes": 4},
     },
+    "lathe_external": {
+        "label": "Torno externo",
+        "category": "turning",
+        "icon": "lathe_profile",
+        "fields": _LATHE_FIELDS,
+        "defaults": {"corner_radius": 0.4, "tip_angle": 80.0, "lead_angle": 90.0,
+                     "width": 0.0, "min_bore_diameter": 0.0, "flute_length": 60.0,
+                     "overall_length": 120.0, "shank_diameter": 20.0, "flutes": 1,
+                     "tip_orientation": 3},
+    },
+    "lathe_internal": {
+        "label": "Torno interno (barra)",
+        "category": "turning",
+        "icon": "lathe_face",
+        "fields": _LATHE_FIELDS,
+        "defaults": {"diameter": 8.0, "corner_radius": 0.4, "tip_angle": 80.0,
+                     "lead_angle": 90.0, "width": 0.0, "min_bore_diameter": 16.0,
+                     "flute_length": 60.0, "overall_length": 140.0, "shank_diameter": 16.0,
+                     "flutes": 1, "tip_orientation": 2, "hand": "left"},
+    },
+    "lathe_groove_tool": {
+        "label": "Canal / corte (torno)",
+        "category": "turning",
+        "icon": "lathe_groove",
+        "fields": _LATHE_FIELDS,
+        "defaults": {"diameter": 3.0, "corner_radius": 0.2, "tip_angle": 90.0,
+                     "lead_angle": 90.0, "width": 3.0, "min_bore_diameter": 0.0,
+                     "flute_length": 20.0, "overall_length": 120.0, "shank_diameter": 16.0,
+                     "flutes": 1, "tip_orientation": 3},
+    },
+    "lathe_thread_tool": {
+        "label": "Rosca (torno)",
+        "category": "turning",
+        "icon": "lathe_thread",
+        "fields": _LATHE_FIELDS,
+        "defaults": {"diameter": 6.0, "corner_radius": 0.1, "tip_angle": 60.0,
+                     "lead_angle": 90.0, "width": 0.0, "min_bore_diameter": 0.0,
+                     "flute_length": 30.0, "overall_length": 120.0, "shank_diameter": 16.0,
+                     "flutes": 1, "tip_orientation": 3, "pitch": 1.5},
+    },
+    "lathe_center_drill": {
+        "label": "Broca de centro (torno)",
+        "category": "turning",
+        "icon": "mill_drill",
+        "fields": _LATHE_FIELDS,
+        "defaults": {"diameter": 4.0, "corner_radius": 0.0, "tip_angle": 90.0,
+                     "lead_angle": 90.0, "width": 0.0, "min_bore_diameter": 0.0,
+                     "flute_length": 20.0, "overall_length": 80.0, "shank_diameter": 8.0,
+                     "flutes": 2, "tip_orientation": 3},
+    },
 }
 
 MATERIALS: dict[str, str] = {
@@ -169,6 +236,13 @@ TOOL_TEMPLATE: dict[str, Any] = {
     "neck_diameter": 0.0,
     "neck_length": 0.0,
     "pitch": 1.0,
+    "insert_shape": "diamond_80",
+    "lead_angle": 90.0,
+    "hand": "right",
+    "tip_orientation": 3,
+    "width": 0.0,
+    "min_bore_diameter": 0.0,
+    "offset_number": 0,
     "holder": {"name": "", "diameter": 0.0, "length": 0.0, "gauge_length": 0.0},
     "cutting_data": [],
 }
@@ -183,8 +257,11 @@ _NUMERIC_FIELDS = (
     "neck_diameter",
     "neck_length",
     "pitch",
+    "lead_angle",
+    "width",
+    "min_bore_diameter",
 )
-_INT_FIELDS = ("number", "flutes")
+_INT_FIELDS = ("number", "flutes", "tip_orientation", "offset_number")
 _HOLDER_NUMERIC = ("diameter", "length", "gauge_length")
 
 
@@ -267,6 +344,8 @@ def normalize_tool(data: dict[str, Any]) -> dict[str, Any]:
     tool["notes"] = str(tool.get("notes", "") or "").strip()
     tool["favorite"] = bool(tool.get("favorite", False))
     tool["id"] = str(tool.get("id", "") or "")
+    tool["insert_shape"] = str(tool.get("insert_shape", "diamond_80") or "diamond_80")
+    tool["hand"] = str(tool.get("hand", "right") or "right")
 
     for key in _NUMERIC_FIELDS:
         tool[key] = _as_float(tool.get(key), 0.0)
@@ -299,6 +378,12 @@ def normalize_tool(data: dict[str, Any]) -> dict[str, Any]:
                 "stepdown": max(0.0, _as_float(row.get("stepdown"), 0.0)),
                 "stepover": max(0.0, _as_float(row.get("stepover"), 0.0)),
                 "coolant": str(row.get("coolant", "flood") or "off"),
+                "surface_speed": max(0.0, _as_float(row.get("surface_speed"), 0.0)),
+                "feed_per_rev": max(0.0, _as_float(row.get("feed_per_rev"), 0.0)),
+                "max_rpm": max(0, _as_int(row.get("max_rpm"), 0)),
+                "depth_of_cut": max(0.0, _as_float(row.get("depth_of_cut"), 0.0)),
+                "speed_mode": str(row.get("speed_mode", "css") or "css"),
+                "rpm": max(0, _as_int(row.get("rpm"), 0)),
             }
         )
     tool["cutting_data"] = normalized_rows
@@ -363,6 +448,21 @@ def validate_tool(tool: dict[str, Any]) -> list[str]:
             errors.append("O ângulo da ponta precisa estar entre 10° e 180°.")
     if "pitch" in fields and float(tool.get("pitch", 0.0)) <= 0.0:
         errors.append("O passo da rosca precisa ser maior que zero.")
+    if spec.get("category") == "turning":
+        if float(tool.get("corner_radius", 0.0)) < 0.0:
+            errors.append("O raio de ponta não pode ser negativo.")
+        if not (10.0 <= float(tool.get("tip_angle", 60.0)) <= 180.0):
+            errors.append("O ângulo de ponta precisa estar entre 10° e 180°.")
+        if not (0.0 < float(tool.get("lead_angle", 90.0)) <= 180.0):
+            errors.append("O ângulo de posição precisa estar entre 0° e 180°.")
+        if int(tool.get("tip_orientation", 3)) not in range(1, 10):
+            errors.append("A orientação da ponta precisa estar entre 1 e 9.")
+        if tool.get("hand") not in ("right", "left", "neutral"):
+            errors.append("A mão da ferramenta de torno precisa ser direita, esquerda ou neutra.")
+        if float(tool.get("width", 0.0)) < 0.0 or float(tool.get("min_bore_diameter", 0.0)) < 0.0:
+            errors.append("Largura e diâmetro mínimo da barra não podem ser negativos.")
+        if tool.get("type") == "lathe_groove_tool" and float(tool.get("width", 0.0)) <= 0.0:
+            errors.append("A ferramenta de canal/corte precisa de largura maior que zero.")
 
     if "neck_diameter" in fields:
         neck_d = float(tool.get("neck_diameter", 0.0))
@@ -393,6 +493,9 @@ def validate_tool(tool: dict[str, Any]) -> list[str]:
             ("feed_per_tooth", "avanço por dente"),
             ("stepdown", "profundidade"),
             ("stepover", "passo lateral"),
+            ("surface_speed", "velocidade de corte"),
+            ("feed_per_rev", "avanço por rotação"),
+            ("depth_of_cut", "profundidade de corte"),
         ):
             if float(row.get(key, 0.0)) < 0.0:
                 errors.append(f"Linha {index} dos dados de corte: {label} negativo.")

@@ -3080,6 +3080,9 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         elif kind == "mill_adaptive":
             from .strategies_extra import generate_adaptive_toolpath
             result = generate_adaptive_toolpath(operation, doc)
+        elif kind.startswith("lathe_"):
+            from .lathe.toolpath import generate_lathe
+            result = generate_lathe(operation, doc)
         else:
             from . import operations
             raise ToolpathError(

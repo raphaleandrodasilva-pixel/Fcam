@@ -26,6 +26,9 @@ OP_TYPES: dict[str, dict[str, str]] = {
     "lathe_profile": {"label": "Perfil externo", "icon": "lathe_profile", "family": "turning"},
     "lathe_groove": {"label": "Canal (torno)", "icon": "lathe_groove", "family": "turning"},
     "lathe_thread": {"label": "Rosca (torno)", "icon": "lathe_thread", "family": "turning"},
+    "lathe_drill": {"label": "Furar (torno)", "icon": "mill_drill", "family": "turning"},
+    "lathe_bore": {"label": "Mandrilar (torno)", "icon": "lathe_face", "family": "turning"},
+    "lathe_partoff": {"label": "Corte (torno)", "icon": "lathe_groove", "family": "turning"},
     # Fio
     "wire_contour": {"label": "Contorno (fio)", "icon": "wire_contour", "family": "wire"},
 }
