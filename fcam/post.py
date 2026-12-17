@@ -10,6 +10,7 @@ from typing import Any
 
 from . import operation_params as op
 from . import operations
+from . import units as unit_util
 from .toolpath import operation_toolpath, stock_context_for_setup
 
 
@@ -54,12 +55,18 @@ def _resolve_post_fields(setup: Any, operation: Any, *, program_number: int | No
         wcs_value = str(getattr(setup, "WCSName", "G54") or "G54").strip().upper()
     if wcs_value not in _VALID_WCS:
         wcs_value = "G54"
-    unit_value = str(unit or "").strip().lower()
+    try:
+        unit_value = unit_util.normalize_unit(unit, default="")
+    except ValueError:
+        unit_value = ""
     if unit_value not in ("mm", "in"):
-        unit_value = str(getattr(setup, "ProgramUnit", "mm") or "mm").strip().lower()
+        try:
+            unit_value = unit_util.normalize_unit(getattr(setup, "ProgramUnit", "mm"), default="mm")
+        except ValueError:
+            unit_value = "mm"
     if unit_value not in ("mm", "in"):
         unit_value = "mm"
-    factor = 1.0 if unit_value == "mm" else (1.0 / 25.4)
+    factor = unit_util.unit_factor(unit_value)
     safe = None
     if safe_z is not None:
         try:
@@ -74,7 +81,7 @@ def _resolve_post_fields(setup: Any, operation: Any, *, program_number: int | No
     return {
         "program_number": program_number, "comment": str(comment_value or ""),
         "wcs": wcs_value, "unit": unit_value, "factor": factor,
-        "unit_code": "G21" if unit_value == "mm" else "G20", "safe_z": safe,
+        "unit_code": unit_util.unit_code(unit_value), "safe_z": safe,
     }
 
 
@@ -377,7 +384,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
     }.get(coolant, ("M08", "M09"))
     prefix = f"{index}. " if index is not None else ""
     lines = [f"({prefix}{_safe_comment(label)} - {_safe_comment(operations.op_type_label(kind))})"]
-    lines.append(f"({_safe_comment(tool.get('name', 'Ferramenta'))} D{n(tool.get('diameter', 0.0))} mm)")
+    lines.append(f"({_safe_comment(tool.get('name', 'Ferramenta'))} D{n(tool.get('diameter', 0.0))} {pf['unit']})")
     lines.append(f"G00 Z{n(clearance)}")
     lines.append(f"T{tool_number:02d} M06")
     lines.append(f"G43 H{tool_number:02d}")

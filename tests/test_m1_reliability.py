@@ -109,3 +109,239 @@ class M1FeedTest(M1BaseTest):
         self.assertAlmostEqual(units.surface_speed_to_unit(100.0, "in"), 328.0839895, places=5)
         with self.assertRaises(ValueError):
             units.normalize_unit("cm")
+
+
+def lathe_tool_data(kind="lathe_external", number=1, nose=0.0):
+    tool = models.empty_tool(kind)
+    tool.update({
+        "name": f"Torno M1 T{number}", "number": number, "corner_radius": nose,
+        "flute_length": 60.0, "overall_length": 120.0, "shank_diameter": 20.0,
+        "flutes": 1,
+        "cutting_data": [{
+            "material": "mild_steel", "rpm": 1200, "feed_per_tooth": 0.05,
+            "stepdown": 2.0, "stepover": 0.0, "coolant": "flood",
+            "surface_speed": 180.0, "feed_per_rev": 0.2, "max_rpm": 2500,
+            "depth_of_cut": 2.0, "speed_mode": "css",
+        }],
+    })
+    return models.normalize_tool(tool)
+
+
+class M1UnitsTest(M1BaseTest):
+    @staticmethod
+    def _word_values(line):
+        import re
+        return [(m.group(1), float(m.group(2)))
+                for m in re.finditer(r"([XYZIJKQRUF])(-?\d+(?:\.\d+)?)", line)]
+
+    def test_mill_inch_scales_coordinates_feed_safe_z_and_comment(self):
+        p = self.op.Proxy.get_parameters(self.op)
+        p["cutting"].update({"speed_mode": "surface_speed", "surface_speed": 100.0, "rpm": 500})
+        self.op.Proxy.set_parameters(self.op, p)
+        self.assertTrue(tpv.generate_operation(self.op)["ok"])
+        mm = post.fanuc_gcode(self.op, unit="mm", safe_z=25.4)
+        inch = post.fanuc_gcode(self.op, unit="in", safe_z=25.4)
+        self.assertIn("G20 G17", inch)
+        self.assertIn("G00 Z1", inch)
+        self.assertIn(" in)", inch)
+        mm_lines = [ln for ln in mm.splitlines() if ln.startswith(("G00 ", "G01 "))]
+        in_lines = [ln for ln in inch.splitlines() if ln.startswith(("G00 ", "G01 "))]
+        self.assertEqual(len(mm_lines), len(in_lines))
+        checked = 0
+        for a, b in zip(mm_lines, in_lines):
+            wa, wb = self._word_values(a), self._word_values(b)
+            self.assertEqual([w[0] for w in wa], [w[0] for w in wb])
+            for (word, va), (_word, vb) in zip(wa, wb):
+                if word == "F":
+                    expected = post._num(va / 25.4, 1)
+                    self.assertEqual(post._num(vb, 1), expected, (a, b))
+                else:
+                    expected = post._num(va / 25.4, 3)
+                    self.assertEqual(post._num(vb), expected, (a, b))
+                checked += 1
+        self.assertGreater(checked, 20)
+        compound = post.fanuc_program([self.op], job=self.job, unit="in", safe_z=25.4)
+        self.assertIn("G20 G17", compound)
+        self.assertIn(" in)", compound)
+        self.assertNotIn(" D0.394 mm)", compound)
+
+    def test_mill_drill_inch_scales_cycle_parameters(self):
+        doc = App.newDocument("FcamM1Drill")
+        try:
+            plate_shape = Part.makeBox(60.0, 40.0, 10.0).cut(
+                Part.makeCylinder(3.0, 12.0, App.Vector(15.0, 20.0, -1.0))
+            )
+            box = doc.addObject("Part::Feature", "Placa")
+            box.Shape = plate_shape
+            doc.recompute()
+            job = camdoc.create_job(doc)
+            setup = camdoc.add_setup(doc, job, model=box, stock=(64.0, 44.0, 12.0))
+            td = models.empty_tool("drill")
+            td.update({"name": "Broca M1", "number": 6, "diameter": 6.0, "tip_angle": 118.0,
+                       "flute_length": 30.0, "overall_length": 80.0, "shank_diameter": 6.0,
+                       "cutting_data": [{"material": "mild_steel", "rpm": 1800,
+                                         "feed_per_tooth": 0.05, "coolant": "flood"}]})
+            tool = camdoc.add_tool(doc, td, job, setup=setup)
+            params = opp.default_parameters(tool.Proxy.get_tool_data(tool),
+                                            tpv.stock_context_for_setup(setup))
+            params["passes"].update({"drill_cycle": "peck", "peck_depth": 2.0,
+                                     "drill_return_plane": "G99", "drill_tip_through": True})
+            op = camdoc.add_operation(doc, "mill_drill", job=job, setup=setup,
+                                      tool=tool, parameters=params)
+            cyl = None
+            for i, face in enumerate(plate_shape.Faces):
+                surf = getattr(face, "Surface", None)
+                if surf is not None and hasattr(surf, "Radius") and abs(float(surf.Radius) - 3.0) < 1e-6:
+                    cyl = ["Placa", f"Face{i + 1}"]
+                    break
+            self.assertIsNotNone(cyl)
+            op.Proxy.set_geometry(op, {
+                "holes_source": {"refs": [cyl]},
+                "holes": tpv.detect_holes(doc, [cyl]),
+                "diameter_min": 0.0, "diameter_max": 1000.0,
+            })
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            mm = post.fanuc_gcode(op, unit="mm", safe_z=10.0)
+            inch = post.fanuc_gcode(op, unit="in", safe_z=25.4)
+            cyc_mm = next(ln for ln in mm.splitlines() if ln.startswith("G83 "))
+            cyc_in = next(ln for ln in inch.splitlines() if ln.startswith("G83 "))
+            for word, mm_val in self._word_values(cyc_mm):
+                if word == "F":
+                    expect = post._num(mm_val / 25.4, 1)
+                    got = post._num(dict(self._word_values(cyc_in))[word], 1)
+                else:
+                    expect = post._num(mm_val / 25.4)
+                    got = post._num(dict(self._word_values(cyc_in))[word])
+                self.assertEqual(got, expect, (word, cyc_mm, cyc_in))
+            self.assertIn("G98", mm) if "G98" in mm else None
+            self.assertIn("G99", inch)
+        finally:
+            App.closeDocument(doc.Name)
+
+    def _lathe_doc(self, name):
+        doc = App.newDocument(name)
+        c1 = Part.makeCylinder(20.0, 30.0, App.Vector(0, 0, -30.0))
+        c2 = Part.makeCylinder(10.0, 20.0, App.Vector(0, 0, -50.0))
+        model = doc.addObject("Part::Feature", "Eixo")
+        model.Shape = c1.fuse(c2)
+        doc.recompute()
+        job = camdoc.create_job(doc)
+        setup = camdoc.add_setup(doc, job, model=model, stock=(50.0, 50.0, 60.0))
+        setup.OperationType = "Turning"
+        setup.StockDiameter = 45.0
+        setup.StockLength = 55.0
+        setup.StockFaceOffset = 2.0
+        setup.ChuckPlane = -60.0
+        setup.SafeZ = 5.0
+        setup.SafeX = 26.0
+        doc.recompute()
+        return doc, job, setup
+
+    def test_lathe_inch_scales_coordinates_feed_and_surface_speed(self):
+        doc, job, setup = self._lathe_doc("FcamM1Lathe")
+        try:
+            tool = camdoc.add_tool(doc, lathe_tool_data(), job, setup=setup)
+            params = opp.default_parameters(tool.Proxy.get_tool_data(tool))
+            op = camdoc.add_operation(doc, "lathe_face", job=job, setup=setup,
+                                      tool=tool, parameters=params)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            mm = post.fanuc_gcode(op, unit="mm")
+            inch = post.fanuc_gcode(op, unit="in")
+            self.assertIn("G21 G18", mm)
+            self.assertIn("G20 G18", inch)
+            self.assertIn("G96 S180 M03", mm)
+            self.assertIn("G96 S591 M03", inch)
+            mm_lines = [ln for ln in mm.splitlines() if ln.startswith(("G00 ", "G01 "))]
+            in_lines = [ln for ln in inch.splitlines() if ln.startswith(("G00 ", "G01 "))]
+            self.assertTrue(mm_lines)
+            self.assertEqual(len(mm_lines), len(in_lines))
+            checked = 0
+            for a, b in zip(mm_lines, in_lines):
+                wa, wb = self._word_values(a), self._word_values(b)
+                self.assertEqual([w[0] for w in wa], [w[0] for w in wb])
+                for (word, va), (_w, vb) in zip(wa, wb):
+                    self.assertAlmostEqual(vb * 25.4, va, delta=0.03, msg=(word, a, b))
+                    checked += 1
+            self.assertGreater(checked, 10)
+            # Linha G01 de corte e avanço também escalam; não é só cabeçalho.
+            self.assertNotEqual(mm_lines, in_lines)
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_lathe_thread_inch_blocked_with_clear_error(self):
+        doc, job, setup = self._lathe_doc("FcamM1Thread")
+        try:
+            tool = camdoc.add_tool(doc, lathe_tool_data("lathe_thread_tool", 8, nose=0.1),
+                                   job, setup=setup)
+            params = opp.default_parameters(tool.Proxy.get_tool_data(tool))
+            params["passes"].update({
+                "thread_mode": "external", "thread_diameter": 10.0, "thread_pitch": 1.5,
+                "lathe_thread_length": 20.0, "thread_starts": 1,
+                "lathe_thread_finish_passes": 1, "lathe_thread_chamfer": 0,
+                "lathe_thread_spring_passes": 0, "lathe_thread_clearance": 2.0,
+            })
+            op = camdoc.add_operation(doc, "lathe_thread", job=job, setup=setup,
+                                      tool=tool, parameters=params)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            from fcam.lathe import post as lpost
+            with self.assertRaises(lpost.LathePostError) as ctx:
+                lpost.fanuc_lathe_gcode(op, unit="in")
+            self.assertIn("polegadas", str(ctx.exception).lower())
+            self.assertIn("G21", str(ctx.exception))
+            with self.assertRaises(post.PostError):
+                post.fanuc_gcode(op, unit="in")
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_wire_inch_scales_coordinates_feed_and_metadata(self):
+        doc = App.newDocument("FcamM1Wire")
+        try:
+            plate = doc.addObject("Part::Feature", "Placa")
+            plate.Shape = Part.makeBox(20.0, 20.0, 20.0, App.Vector(-10.0, -10.0, -10.0))
+            doc.recompute()
+            job = camdoc.create_job(doc)
+            setup = camdoc.add_setup(doc, job, model=plate, stock=(20.0, 20.0, 20.0),
+                                     operation_type="Wire")
+            setup.WireThickness = 20.0
+            setup.WireZeroZ = 0.0
+            setup.WireGuideUpperZ = 30.0
+            setup.WireGuideLowerZ = -25.0
+            doc.recompute()
+            tw = models.empty_tool("wire")
+            tw.update({"name": "Fio M1", "number": 9, "diameter": 0.25})
+            tool = camdoc.add_tool(doc, tw, job, setup=setup)
+            top_face = None
+            for i, face in enumerate(plate.Shape.Faces):
+                if (abs(face.CenterOfMass.z - 10.0) < 1e-5
+                        and face.normalAt(0, 0).z > 0.99):
+                    top_face = ["Placa", f"Face{i + 1}"]
+                    break
+            params = opp.default_parameters(tool.Proxy.get_tool_data(tool),
+                                            tpv.stock_context_for_setup(setup))
+            params["passes"].update({"wire_skim_passes": 0, "wire_entry_type": "arc",
+                                     "wire_entry_radius": 5.0})
+            op = camdoc.add_operation(doc, "wire_contour", job=job, setup=setup,
+                                      tool=tool, parameters=params)
+            op.Proxy.set_geometry(op, {"contour": {"refs": [top_face]}, "side": "inside",
+                                       "direction": "climb", "start_hole": {"x": 0.0, "y": 0.0}})
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            mm = post.fanuc_gcode(op, unit="mm")
+            inch = post.fanuc_gcode(op, unit="in")
+            self.assertIn("G21 G17", mm)
+            self.assertIn("G20 G17", inch)
+            self.assertIn("(FIO D0.25", mm)
+            self.assertIn("(FIO D0.01", inch)
+            mm_lines = [ln for ln in mm.splitlines() if ln.startswith(("G00 ", "G01 ", "G02 ", "G03 ", "G92 "))]
+            in_lines = [ln for ln in inch.splitlines() if ln.startswith(("G00 ", "G01 ", "G02 ", "G03 ", "G92 "))]
+            self.assertTrue(mm_lines)
+            self.assertEqual(len(mm_lines), len(in_lines))
+            for a, b in zip(mm_lines, in_lines):
+                wa, wb = self._word_values(a), self._word_values(b)
+                self.assertEqual([w[0] for w in wa], [w[0] for w in wb])
+                for (word, va), (_w, vb) in zip(wa, wb):
+                    if word == "F":
+                        self.assertEqual(post._num(vb, 2), post._num(va / 25.4, 2), (a, b))
+                    else:
+                        self.assertEqual(post._num(vb), post._num(va / 25.4), (a, b))
+        finally:
+            App.closeDocument(doc.Name)

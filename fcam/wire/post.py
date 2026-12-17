@@ -13,6 +13,7 @@ from typing import Any
 
 from .. import operation_params as op
 from .. import operations
+from .. import units as unit_util
 from ..toolpath import operation_toolpath
 
 
@@ -31,6 +32,15 @@ def _num(value: float, decimals: int = 3) -> str:
 
 def _safe(text: str) -> str:
     return str(text or "").replace("(", "[").replace(")", "]").replace("\n", " ").strip()
+
+
+def _resolve_unit(unit: str | None, setup: Any) -> tuple[str, float]:
+    raw = unit if unit is not None else getattr(setup, "ProgramUnit", "mm")
+    try:
+        unit_v = unit_util.normalize_unit(raw, default="mm")
+    except ValueError as exc:
+        raise WirePostError(str(exc)) from exc
+    return unit_v, unit_util.unit_factor(unit_v)
 
 
 def _validate_wire(operation: Any) -> dict[str, Any]:
@@ -75,7 +85,8 @@ def incomplete_gcode_reason(operation: Any) -> str:
     return ""
 
 
-def _wire_pass_lines(pass_info: dict[str, Any], wire_meta: dict[str, Any]) -> list[str]:
+def _wire_pass_lines(pass_info: dict[str, Any], wire_meta: dict[str, Any],
+                     *, factor: float = 1.0, unit: str = "mm") -> list[str]:
     lines: list[str] = []
     comp = str(pass_info.get("compensation", wire_meta.get("compensation", "control")))
     code = str(pass_info.get("compensation_code", "") or "")
@@ -85,7 +96,7 @@ def _wire_pass_lines(pass_info: dict[str, Any], wire_meta: dict[str, Any]) -> li
     kind = str(pass_info.get("kind", "rough"))
     d_txt = f" D{d_num:02d}" if comp == "control" else " CAM"
     lines.append(
-        f"(PASSADA {kind.upper()} OFF {_num(pass_info.get('offset', 0.0))}{d_txt} "
+        f"(PASSADA {kind.upper()} OFF {_num(float(pass_info.get('offset', 0.0)) * factor)}{d_txt} "
         f"COND {cond} DIR {str(pass_info.get('direction', 'ccw')).upper()})"
     )
     stop_before = str(pass_info.get("stop_before", "") or "")
@@ -98,36 +109,39 @@ def _wire_pass_lines(pass_info: dict[str, Any], wire_meta: dict[str, Any]) -> li
         comp_active = True
     for mv in pass_info.get("moves", []):
         mtype = str(mv.get("type", "cut"))
+        xf = float(mv.get("x", 0.0)) * factor
+        yf = float(mv.get("y", 0.0)) * factor
         if mtype in ("rapid", "retract"):
-            lines.append(f"G00 X{_num(mv.get('x', 0.0))} Y{_num(mv.get('y', 0.0))}")
+            lines.append(f"G00 X{_num(xf)} Y{_num(yf)}")
             continue
         if mtype in ("program_stop", "dwell"):
             if mtype == "program_stop":
                 lines.append(str(mv.get("code", "M00")))
             continue
-        x = float(mv.get("x", 0.0))
-        y = float(mv.get("y", 0.0))
         uv = ""
         if "u" in mv or "v" in mv:
-            uv = f" U{_num(mv.get('u', 0.0))} V{_num(mv.get('v', 0.0))}"
+            uv = f" U{_num(float(mv.get('u', 0.0)) * factor)} V{_num(float(mv.get('v', 0.0)) * factor)}"
         arc = str(mv.get("arc", "") or "")
         if arc or mtype in ("arc_cw", "arc_ccw"):
             g = "G02" if arc in ("cw", "arc_cw", "G02") or mtype == "arc_cw" else "G03"
-            i = float(mv.get("i", 0.0) or 0.0)
-            j = float(mv.get("j", 0.0) or 0.0)
+            i = float(mv.get("i", 0.0) or 0.0) * factor
+            j = float(mv.get("j", 0.0) or 0.0) * factor
             lines.append(
-                f"{g} X{_num(x)} Y{_num(y)}{uv} I{_num(i)} J{_num(j)} F{_num(feed, 2)}"
+                f"{g} X{_num(xf)} Y{_num(yf)}{uv} I{_num(i)} J{_num(j)} F{_num(feed * factor, 2)}"
             )
         else:
-            lines.append(f"G01 X{_num(x)} Y{_num(y)}{uv} F{_num(feed, 2)}")
+            lines.append(f"G01 X{_num(xf)} Y{_num(yf)}{uv} F{_num(feed * factor, 2)}")
     if comp_active:
         lines.append("G40")
     return lines
 
 
-def wire_section_lines(operation: Any, index: int | None = None) -> list[str]:
+def wire_section_lines(operation: Any, index: int | None = None,
+                       *, unit: str | None = None) -> list[str]:
     data = _validate_wire(operation)
     meta = data.get("wire") or {}
+    setup = getattr(operation, "Setup", None)
+    unit_v, factor = _resolve_unit(unit, setup)
     label = _safe(getattr(operation, "Label", "Operação"))
     kind = str(getattr(operation, "Kind", "") or "")
     prefix = f"{index}. " if index is not None else ""
@@ -138,12 +152,13 @@ def wire_section_lines(operation: Any, index: int | None = None) -> list[str]:
     setup_m = meta.get("setup") or {}
     diam = float(meta.get("wire_diameter", 0.25) or 0.25)
     lines.append(
-        f"(FIO D{_num(diam)} GAP {_num(meta.get('gap', 0.0))} "
-        f"ESP {_num(setup_m.get('thickness', 0.0))} GUIAS Z{_num(setup_m.get('guide_upper', 0.0))}/"
-        f"Z{_num(setup_m.get('guide_lower', 0.0))})"
+        f"(FIO D{_num(diam * factor)} GAP {_num(float(meta.get('gap', 0.0)) * factor)} "
+        f"ESP {_num(float(setup_m.get('thickness', 0.0)) * factor)} "
+        f"GUIAS Z{_num(float(setup_m.get('guide_upper', 0.0)) * factor)}/"
+        f"Z{_num(float(setup_m.get('guide_lower', 0.0)) * factor)})"
     )
     g92 = meta.get("g92") or [0.0, 0.0]
-    lines.append(f"G92 X{_num(g92[0])} Y{_num(g92[1])}")
+    lines.append(f"G92 X{_num(float(g92[0]) * factor)} Y{_num(float(g92[1]) * factor)}")
     lines.append("M60 (ENFIAR FIO)")
     taper = float(meta.get("taper_angle", 0.0) or 0.0)
     taper_on = False
@@ -154,7 +169,7 @@ def wire_section_lines(operation: Any, index: int | None = None) -> list[str]:
         lines.append(f"{gcode} A{_num(taper)}")
         taper_on = True
     for pass_info in data.get("wire_passes", []):
-        lines.extend(_wire_pass_lines(pass_info, meta))
+        lines.extend(_wire_pass_lines(pass_info, meta, factor=factor, unit=unit_v))
     if taper_on:
         lines.append("G50")
     lines.append("M50 (CORTAR FIO)")
@@ -167,6 +182,7 @@ def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None,
     data = _validate_wire(operation)
     meta = data.get("wire") or {}
     setup = getattr(operation, "Setup", None)
+    unit_v, _factor = _resolve_unit(unit, setup)
     label = _safe(getattr(operation, "Label", "Fcam Fio"))
     kind = str(getattr(operation, "Kind", "") or "")
     if program_number is None:
@@ -177,13 +193,12 @@ def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None,
     program_number = max(1, min(9999, int(program_number)))
     if comment is None:
         comment = str(getattr(setup, "ProgramComment", "") or "").strip() or str(getattr(operation, "Label", "Fcam Fio"))
-    unit_v = str(unit or getattr(setup, "ProgramUnit", "mm") or "mm").lower()
-    unit_code = "G20" if unit_v == "in" else "G21"
+    unit_code = unit_util.unit_code(unit_v)
     lines = ["%"]
     lines.append(f"O{program_number:04d} ({_safe(str(comment))})")
     lines.append(f"({_safe(operations.op_type_label(kind))} - FCam FIO)")
     lines.append(f"{unit_code} G17 G49 G80 G90 G94")
-    lines.extend(wire_section_lines(operation))
+    lines.extend(wire_section_lines(operation, unit=unit_v))
     lines.append("G00 X0 Y0")
     lines.append("M30")
     lines.append("%")
@@ -208,6 +223,7 @@ def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
     if not ops:
         raise WirePostError("Nenhuma operação ativa de fio selecionada para pós-processar.")
     setup0 = getattr(ops[0], "Setup", None) or getattr(job, "ActiveSetup", None)
+    unit_v, _factor = _resolve_unit(unit, setup0)
     if program_number is None:
         program_number = int(getattr(setup0, "ProgramNumber", 0) or 0)
         if not program_number:
@@ -221,13 +237,12 @@ def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
     program_number = max(1, min(9999, int(program_number)))
     if comment is None:
         comment = str(getattr(setup0, "ProgramComment", "") or "").strip() or str(getattr(job, "Label", "Programa Fio") or "Programa Fio")
-    unit_v = str(unit or getattr(setup0, "ProgramUnit", "mm") or "mm").lower()
-    unit_code = "G20" if unit_v == "in" else "G21"
+    unit_code = unit_util.unit_code(unit_v)
     label = _safe(str(comment))
     lines = ["%", f"O{program_number:04d} ({label})", f"({len(ops)} OPERACAO(OES) - FCam FIO)",
              f"{unit_code} G17 G49 G80 G90 G94"]
     for idx, operation in enumerate(ops, start=1):
-        lines.extend(wire_section_lines(operation, index=idx))
+        lines.extend(wire_section_lines(operation, index=idx, unit=unit_v))
     lines.extend(["G00 X0 Y0", "M30", "%"])
     return "\n".join(lines) + "\n"
 
