@@ -41,6 +41,53 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E9 — Preparar o addon (FEITO com parciais)
+
+**Feito**
+- **Licença**: criado `LICENSE` com o texto completo da **GNU Lesser General
+  Public License v2.1** (`LGPL-2.1-or-later`), escolha comum para addons do
+  FreeCAD; `package.xml` referencia `license file="LICENSE"`.
+- **Metadados do addon**: criado `package.xml` no formato do Addon Manager
+  (`format="1"`, namespace `https://wiki.freecad.org/Package_Metadata`) com
+  nome **FCam**, descrição, versão `0.1.0` (igual a `fcam/version.py`), data,
+  mantenedor/autor, licença, URLs de repositório/bugtracker/README e conteúdo
+  `workbench` (`FCam`, `subdirectory=./`, ícone
+  `resources/icons/fcam_workbench.svg`, `freecadmin=0.21.0`).
+- **README atualizado**: estado E0–E9, capturas reais referenciadas
+  (`docs/capturas/1_aba_fresamento.png`, `2_aba_torneamento.png`,
+  `3_aba_fio.png` e `proposta_painel_simulacao.png`), lista do que funciona
+  (fresamento 2D/3D, torno, fio, simulação, comparação, colisão, pós Fanuc,
+  editor de modelos de furação etc.), seção **Limitações declaradas na tela**,
+  instalação, uso, testes e estrutura atualizada.
+- **Limitações declaradas na tela**:
+  - mapa de alturas 3 eixos não representa rebaixos — já aparecia no painel de
+    simulação (`HeightmapRemoval.warnings` → `material_warning_label`);
+  - **rosca no torno usa perfil simplificado na simulação** — `LatheRemoval`
+    ganhou `operation_kind` e adiciona o aviso quando a operação é
+    `lathe_thread`; `Simulation3DSession._init_material` passa o Kind e o
+    painel exibe o texto;
+  - **OpenCamLib real não validada** — `missing_ocl_warning()` agora diz “não
+    validada; testar na máquina do autor”, o caminho com OpenCamLib disponível
+    adiciona `opencamlib_unvalidated_warning()` ao resultado/StatusMessage da
+    operação 3D, e o painel de operação 3D acrescenta esse aviso ao
+    `warning_label` (visível/tooltip) ao editar estratégias `mill_3d_*`.
+- **Testes**: novo `tests/test_e9.py` valida `package.xml`/`LICENSE`/README
+  (capturas existentes e limitações), textos dos avisos e o painel de
+  simulação de rosca exibindo o perfil simplificado; `tests/ui_smoke.py`
+  confirma o aviso de OpenCamLib no painel 3D. `scripts/test.sh` com **133
+  testes OK** (147 s), `scripts/test_ui.sh` OK e `scripts/test_gui.sh` OK.
+
+**Parcial / não fechado**
+- `package.xml` foi validado por teste de estrutura/XML, não por instalação
+  real pelo Addon Manager nem publicação em catálogo remoto.
+- As capturas do README são reais da interface offscreen (sem contexto GL);
+  não há captura do viewport 3D com OpenGL real neste ambiente.
+- A declaração de aviso de rosca do torno foi testada no fluxo de
+  `_init_material` com painel simulado; a abertura visual de uma operação de
+  rosca na sessão 3D completa com GL segue para conferência em desktop.
+- Os ícones são autorais e aproximam paleta/estilo das maquetes; nenhuma
+  comparação pixel a pixel foi automatizada (já registrado em E8).
+
 ### E8 — Interface (FEITO com parciais)
 
 **Feito**

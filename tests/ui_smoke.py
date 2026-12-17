@@ -1811,6 +1811,20 @@ def main_tolerance_boundary_open_chain():
         assert de7.drill_template_edit_btn.isVisible()
         de7.close()
         app.processEvents()
+        # E9: limitação de OpenCamLib declarada na tela do painel 3D.
+        de9 = OperationDialog(doc, job, None, initial_kind="mill_3d_parallel", family="milling",
+                              freecad_gui=None)
+        de9.show()
+        try:
+            de9._on_changed()
+            app.processEvents()
+            tip = de9.warning_label.toolTip()
+            assert "OpenCamLib" in tip and "não validada" in tip, tip
+            assert "máquina do autor" in " ".join(tip.split())
+            assert de9.warning_label.isVisible()
+        finally:
+            de9.close()
+            app.processEvents()
     finally:
         QtWidgets.QMessageBox.warning = orig_warning
         if doc.Name in App.listDocuments():

@@ -384,8 +384,11 @@ class LatheRemoval(MaterialSimulation):
     kind = "lathe"
 
     def __init__(self, axis_cx: float, axis_cy: float, face_z: float, stock_radius: float,
-                 stock_top: float, stock_bottom: float, resolution: float = 1.0):
+                 stock_top: float, stock_bottom: float, resolution: float = 1.0,
+                 operation_kind: str = ""):
         super().__init__(resolution)
+        if str(operation_kind or "") == "lathe_thread":
+            self.warnings = ["Rosca no torno usa perfil simplificado na simulação."]
         self.cx = float(axis_cx)
         self.cy = float(axis_cy)
         self.face_z = float(face_z)

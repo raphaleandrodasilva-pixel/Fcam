@@ -242,11 +242,17 @@ def ocl_probe_state() -> bool | None:
     return _OCL_PROBE
 
 
+def opencamlib_unvalidated_warning() -> str:
+    return ("OpenCamLib real em uso, mas ainda não validada: conferir o percurso e testar na máquina do autor.")
+
+
 def missing_ocl_warning() -> str:
+    tail = " OpenCamLib real não validada; testar na máquina do autor."
     if _OCL_PROBE is False:
         return ("OpenCamLib instalada mas instável/indisponível neste ambiente: usando cálculo próprio "
-                "(fallback) para drop-cutter/waterline 3D.")
-    return "OpenCamLib não instalada: usando cálculo próprio (fallback) para drop-cutter/waterline 3D."
+                "(fallback) para drop-cutter/waterline 3D." + tail)
+    return ("OpenCamLib não instalada: usando cálculo próprio (fallback) para drop-cutter/waterline 3D."
+            + tail)
 
 
 def _is_real_ocl(ocl_mod: Any) -> bool:

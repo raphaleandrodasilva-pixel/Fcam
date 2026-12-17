@@ -590,6 +590,7 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                 self.material = simmat.LatheRemoval(
                     ctx["cx"], ctx["cy"], ctx["face_z"], ctx["stock_radius"],
                     ctx["stock_top"], ctx["stock_bottom"], resolution=res,
+                    operation_kind=str(getattr(self.operation, "Kind", "") or ""),
                 )
             else:
                 self.material = simmat.HeightmapRemoval(self.stock_shape, resolution=res)

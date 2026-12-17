@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>FCam</name>
+  <description>Bancada CAM para FreeCAD: fresamento 2D/3D, torneamento, fio (erosão), prévia 3D, simulação com remoção de material, verificação de colisão e pós-processador Fanuc.</description>
+  <icon>resources/icons/fcam_workbench.svg</icon>
+  <version>0.1.0</version>
+  <date>2026-12-17</date>
+  <maintainer email="raphaleandrodasilva@gmail.com">Rafael Leandro da Silva</maintainer>
+  <author email="raphaleandrodasilva@gmail.com">Rafael Leandro da Silva</author>
+  <license file="LICENSE">LGPL-2.1-or-later</license>
+  <url type="repository" branch="main">https://github.com/raphaleandrodasilva-pixel/Fcam</url>
+  <url type="bugtracker">https://github.com/raphaleandrodasilva-pixel/Fcam/issues</url>
+  <url type="readme">https://github.com/raphaleandrodasilva-pixel/Fcam/blob/main/README.md</url>
+  <content>
+    <workbench>
+      <name>FCam</name>
+      <subdirectory>./</subdirectory>
+      <icon>resources/icons/fcam_workbench.svg</icon>
+      <freecadmin>0.21.0</freecadmin>
+    </workbench>
+  </content>
+</package>

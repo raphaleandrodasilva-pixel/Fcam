@@ -3974,6 +3974,9 @@ def generate_operation(operation: Any) -> dict[str, Any]:
                     result["backend"] = "fallback"
                 else:
                     result["backend"] = "opencamlib"
+                    warns = list(result.get("warnings", []) or [])
+                    warns.insert(0, m3base.opencamlib_unvalidated_warning())
+                    result["warnings"] = warns
             except Exception:
                 pass
         if result.get("moves") and (

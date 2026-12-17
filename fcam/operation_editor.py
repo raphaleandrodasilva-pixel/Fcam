@@ -3391,7 +3391,17 @@ class OperationDialog(QtWidgets.QDialog):
                 if self._height_overrides.get(key, False)
                 else f"{op.HEIGHT_LABELS[key]}: usando o padrão do Setup."
             )
-        warnings = summary["warnings"]
+        warnings = list(summary["warnings"])
+        kind_now = self._kind()
+        if kind_now.startswith("mill_3d_"):
+            try:
+                from .mill3d import base as m3base
+                if m3base.ocl_available():
+                    warnings.append(m3base.opencamlib_unvalidated_warning())
+                else:
+                    warnings.append(m3base.missing_ocl_warning())
+            except Exception:
+                pass
 
         # Alturas resolvidas e diagrama
         for key, z in summary["heights"].items():
