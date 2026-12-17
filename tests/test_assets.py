@@ -3,6 +3,7 @@ import os
 import sys
 import unittest
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -79,6 +80,13 @@ class AssetsTest(unittest.TestCase):
         self.assertFalse(operations.is_valid_kind("nao_existe"))
         self.assertEqual(operations.op_type_label("mill_drill"), "Furação")
         self.assertEqual(operations.op_family("wire_contour"), "wire")
+
+    def test_init_gui_preloads_document_module_for_document_restore(self):
+        # Abrir um .FCStd direto pelo FreeCAD/duplo clique restaura objetos
+        # Python antes de a workbench ativar; InitGui precisa deixar
+        # fcam.document já importado para o restore não ser bloqueado.
+        init_gui = (Path(ROOT) / "InitGui.py").read_text(encoding="utf-8")
+        self.assertIn("import fcam.document", init_gui)
 
 
 if __name__ == "__main__":

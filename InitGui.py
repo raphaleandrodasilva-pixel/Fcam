@@ -40,6 +40,15 @@ _root = _fcam_root()
 if _root not in sys.path:
     sys.path.insert(0, _root)
 
+# Pré-carrega o módulo dos objetos persistentes antes de o FreeCAD restaurar
+# documentos abertos pela linha de comando/duplo clique. Sem isso o
+# PropertyPythonObject::Restore bloqueia a importação de fcam.document durante
+# o restore (o addon ainda não está carregado como workbench).
+try:
+    import fcam.document as _fcam_document  # noqa: F401
+except Exception:
+    pass
+
 import FreeCADGui as Gui  # noqa: E402
 
 

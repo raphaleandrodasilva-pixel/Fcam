@@ -41,6 +41,29 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### Correção — abrir .FCStd salvo direto no FreeCAD (restore bloqueado de `fcam.document`)
+
+**Problema reproduzido**
+- Ao abrir um `.FCStd` com objetos FCam diretamente pela linha de comando/duplo clique
+  (sem ativar a bancada antes), o FreeCAD restaurava os `PropertyPythonObject` antes de
+  `fcam.document` estar carregado e registrava:
+  `PropertyPythonObject::Restore: blocked import of module 'fcam.document' during document restore`
+  e depois `AttributeError: 'FcamSetupViewProvider' object has no attribute '_icon'` em
+  `getIcon()`.
+
+**Feito**
+- `InitGui.py`: pré-carrega `fcam.document` assim que o addon é carregado no FreeCAD,
+  antes de o documento ser restaurado. Confirmado em abertura a frio do `.FCStd`: o
+  erro de import bloqueado não aparece mais.
+- `fcam/document.py`: ViewProviders com ícone padrão seguro (`_default_icon`) e
+  `getIcon()` tolerante a chamada antes de `__init__`/`attach` ou com `Object` ausente
+  (Job, Setup, Ferramenta, Pasta de ferramentas e Operação), evitando `AttributeError`
+  durante restore/reabertura.
+- **Testes**: `tests/test_document.py` verifica `getIcon()` em instâncias criadas via
+  `__new__` (sem estado) para todos os ViewProviders; `tests/test_assets.py` garante que
+  `InitGui.py` pré-carrega `fcam.document`. `scripts/test.sh` (138 testes), `test_ui.sh`
+  e `test_gui.sh` OK.
+
 ### Ajustes de UI pós-Fusion — diálogo de seleção limpo, Adaptive sempre concordante e revisão das outras operações
 
 **Feito**

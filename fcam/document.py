@@ -470,6 +470,8 @@ def _set_children_visibility(vobj: Any, visible: bool) -> None:
 
 
 class _BaseViewProvider:
+    _default_icon = "fcam_operation"
+
     def __init__(self, vobj: Any | None = None, icon: str = "fcam_operation"):
         self._icon = icon
         self.Object = None
@@ -483,7 +485,10 @@ class _BaseViewProvider:
         self.Object = vobj.Object
 
     def getIcon(self) -> str:
-        return icon_path(self._icon)
+        # Restauração de documento pode chamar o ícone antes de attach/__init__
+        # (ou com import bloqueado); nunca deixar faltar o ícone padrão.
+        icon = getattr(self, "_icon", None) or getattr(self, "_default_icon", "fcam_operation")
+        return icon_path(str(icon))
 
     def isShow(self) -> bool:
         """Controla o estado do ícone/olho na árvore: colorido quando visível, apagado quando oculto."""
@@ -531,6 +536,8 @@ class _BaseViewProvider:
 
 
 class FcamJobViewProvider(_BaseViewProvider):
+    _default_icon = "fcam_job"
+
     def __init__(self, vobj: Any | None = None):
         super().__init__(vobj, icon="fcam_job")
 
@@ -628,11 +635,15 @@ class FcamJobViewProvider(_BaseViewProvider):
 
 
 class FcamToolsGroupViewProvider(_BaseViewProvider):
+    _default_icon = "fcam_tools_folder"
+
     def __init__(self, vobj: Any | None = None):
         super().__init__(vobj, icon="fcam_tools_folder")
 
 
 class FcamToolViewProvider(_BaseViewProvider):
+    _default_icon = "fcam_tool"
+
     def __init__(self, vobj: Any | None = None):
         super().__init__(vobj, icon="fcam_tool")
 
@@ -656,7 +667,8 @@ class FcamToolViewProvider(_BaseViewProvider):
         return self._open_editor()
 
     def _refresh_icon(self) -> None:
-        data = _loads(getattr(self.Object, "Definition", ""), {})
+        obj = getattr(self, "Object", None)
+        data = _loads(getattr(obj, "Definition", "") if obj is not None else "", {})
         if isinstance(data, dict):
             self._icon = models.tool_icon_name(data)
 
@@ -669,11 +681,16 @@ class FcamToolViewProvider(_BaseViewProvider):
             self._refresh_icon()
 
     def getIcon(self) -> str:
-        self._refresh_icon()
-        return icon_path(self._icon)
+        try:
+            self._refresh_icon()
+        except Exception:
+            pass
+        return icon_path(str(getattr(self, "_icon", None) or self._default_icon))
 
 
 class FcamSetupViewProvider(_BaseViewProvider):
+    _default_icon = "fcam_setup"
+
     def __init__(self, vobj: Any | None = None):
         super().__init__(vobj, icon="fcam_setup")
 
@@ -707,24 +724,30 @@ class FcamSetupViewProvider(_BaseViewProvider):
 
 
 class FcamOperationViewProvider(_BaseViewProvider):
+    _default_icon = "fcam_operation"
+
     def __init__(self, vobj: Any | None = None):
         super().__init__(vobj, icon="fcam_operation")
 
     def _status_icon(self) -> str:
-        status = getattr(self.Object, "Status", "Rascunho") if self.Object else "Rascunho"
+        obj = getattr(self, "Object", None)
+        status = getattr(obj, "Status", "Rascunho") if obj is not None else "Rascunho"
         if status == "Erro":
             return "status_error"
         if status == "Desatualizada":
             return "status_stale"
         if status == "Gerada":
             return "status_ok"
-        return operations.op_icon_name(getattr(self.Object, "Kind", ""))
+        return operations.op_icon_name(getattr(obj, "Kind", "") if obj is not None else "")
 
     def attach(self, vobj: Any) -> None:
         super().attach(vobj)
 
     def getIcon(self) -> str:
-        return icon_path(self._status_icon())
+        try:
+            return icon_path(self._status_icon())
+        except Exception:
+            return icon_path(str(getattr(self, "_icon", None) or self._default_icon))
 
     def getToolTip(self) -> str:
         obj = self.Object

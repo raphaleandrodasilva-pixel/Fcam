@@ -268,6 +268,22 @@ class DocumentTest(unittest.TestCase):
         camdoc.add_setup(self.doc, j1)
         self.assertIsNone(j2.ActiveSetup)
 
+    def test_view_provider_icons_safe_before_attach_or_restore(self):
+        # Durante a restauração do .FCStd o FreeCAD pode consultar getIcon()
+        # antes de __init__/attach; nunca pode levantar AttributeError.
+        for cls, expected in (
+            (camdoc.FcamJobViewProvider, "fcam_job.svg"),
+            (camdoc.FcamSetupViewProvider, "fcam_setup.svg"),
+            (camdoc.FcamToolViewProvider, "fcam_tool.svg"),
+            (camdoc.FcamToolsGroupViewProvider, "fcam_tools_folder.svg"),
+            (camdoc.FcamOperationViewProvider, "fcam_operation.svg"),
+        ):
+            inst = cls.__new__(cls)
+            self.assertTrue(inst.getIcon().endswith(expected), (cls.__name__, inst.getIcon()))
+        op = camdoc.FcamOperationViewProvider.__new__(camdoc.FcamOperationViewProvider)
+        op.Object = None
+        self.assertTrue(op.getIcon().endswith("fcam_operation.svg"))
+
 
 if __name__ == "__main__":
     unittest.main()
