@@ -169,15 +169,15 @@ def _make_group(group: dict[str, Any], owner: QtWidgets.QWidget | None = None) -
         btn.setObjectName(f"RibbonBtn_{item['command']}")
         btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
         btn.setIcon(QtGui.QIcon(icon_path(item["icon"])))
-        btn.setIconSize(QtCore.QSize(36, 36))
+        btn.setIconSize(QtCore.QSize(40, 40))
         display = str(item.get("short") or item.get("label") or "")
         btn.setText(display)
         btn.ensurePolished()
         fm = btn.fontMetrics()
         # Largura suficiente para a linha mais longa; nada de texto cortado.
         line_widths = [fm.horizontalAdvance(line) for line in display.split("\n")] or [fm.horizontalAdvance(display)]
-        text_w = max(line_widths) + 16
-        btn.setFixedSize(max(64, text_w), 76)
+        text_w = max(line_widths) + 18
+        btn.setFixedSize(max(70, text_w), 80)
         btn.setToolTip(str(item["label"]))
         available = _command_available(item["command"])
         btn.setEnabled(available)
@@ -191,7 +191,7 @@ def _make_group(group: dict[str, Any], owner: QtWidgets.QWidget | None = None) -
         menu_btn.setText("▾")
         menu_btn.setToolTip(f"Todos os itens: {title}")
         menu_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        menu_btn.setFixedSize(22, 76)
+        menu_btn.setFixedSize(24, 80)
         menu = QtWidgets.QMenu(menu_btn)
         for item in items:
             act = menu.addAction(QtGui.QIcon(icon_path(item["icon"])), str(item.get("label", "")))
@@ -217,7 +217,7 @@ def build_ribbon(parent: Any) -> QtWidgets.QToolBar:
     toolbar.setObjectName("FcamRibbonToolbar")
     toolbar.setMovable(False)
     toolbar.setFloatable(False)
-    toolbar.setIconSize(QtCore.QSize(28, 28))
+    toolbar.setIconSize(QtCore.QSize(40, 40))
     _style_ribbon(toolbar)
     tabs = QtWidgets.QTabWidget()
     tabs.setObjectName("FcamRibbonTabs")
@@ -230,18 +230,41 @@ def build_ribbon(parent: Any) -> QtWidgets.QToolBar:
     for tab in TABS:
         page = QtWidgets.QWidget()
         page.setObjectName(f"RibbonTab_{tab['title']}")
-        row = QtWidgets.QHBoxLayout(page)
+        page_layout = QtWidgets.QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(0)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setObjectName(f"RibbonScroll_{tab['title']}")
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(
+            "QScrollArea { background:transparent; border:none; }"
+            "QScrollArea > QWidget > QWidget { background:transparent; }"
+            "QScrollBar:horizontal { height:8px; background:#EEF3F8; margin:0; }"
+            "QScrollBar::handle:horizontal { background:#B6C3D2; border-radius:4px; min-width:24px; }"
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }"
+        )
+        content = QtWidgets.QWidget()
+        content.setObjectName(f"RibbonContent_{tab['title']}")
+        row = QtWidgets.QHBoxLayout(content)
         row.setContentsMargins(6, 2, 6, 0)
         row.setSpacing(0)
         groups = tab["groups"]
         for gi, group in enumerate(groups):
-            row.addWidget(_make_group(group, page))
+            row.addWidget(_make_group(group, content))
             if gi < len(groups) - 1:
                 sep = QtWidgets.QFrame()
                 sep.setObjectName("RibbonSeparator")
                 sep.setFrameShape(QtWidgets.QFrame.VLine)
                 row.addWidget(sep)
         row.addStretch(1)
+        content.adjustSize()
+        ch = max(96, int(content.sizeHint().height()) + 10)
+        scroll.setFixedHeight(ch)
+        scroll.setWidget(content)
+        page_layout.addWidget(scroll)
         tabs.addTab(page, tab["title"])
     toolbar.addWidget(tabs)
     try:
@@ -351,6 +374,29 @@ def _tasks_dock() -> Any | None:
     return None
 
 
+def _guard_tasks_dock(*_args: Any) -> None:
+    """Se algum comando nativo tentar reabrir o dock Tasks na bancada FCam, esconde."""
+    if not _RIBBON.get("active"):
+        return
+    try:
+        QtCore.QTimer.singleShot(0, _hide_tasks_force)
+    except Exception:
+        _hide_tasks_force()
+
+
+def _hide_tasks_force() -> None:
+    if not _RIBBON.get("active"):
+        return
+    dock = _tasks_dock()
+    if dock is None:
+        return
+    try:
+        if dock.isVisible():
+            dock.hide()
+    except Exception:
+        pass
+
+
 def _hide_tasks_dock() -> None:
     """Esconde o painel Tasks nativo somente enquanto a bancada FCam está ativa."""
     dock = _tasks_dock()
@@ -361,6 +407,12 @@ def _hide_tasks_dock() -> None:
             _RIBBON["tasks_was_visible"] = bool(dock.isVisible())
         except Exception:
             _RIBBON["tasks_was_visible"] = False
+    try:
+        if not _RIBBON.get("tasks_guard_connected"):
+            dock.visibilityChanged.connect(_guard_tasks_dock)
+            _RIBBON["tasks_guard_connected"] = True
+    except Exception:
+        pass
     try:
         dock.hide()
     except Exception:
@@ -418,10 +470,12 @@ def show_ribbon() -> Any | None:
             _RIBBON["menu"].menuAction().setVisible(True)
     except Exception:
         pass
+    _RIBBON["active"] = True
     _hide_tasks_dock()
     try:
         QtCore.QTimer.singleShot(0, _hide_tasks_dock)
         QtCore.QTimer.singleShot(250, _hide_tasks_dock)
+        QtCore.QTimer.singleShot(700, _hide_tasks_dock)
     except Exception:
         pass
     return toolbar
@@ -470,6 +524,7 @@ def hide_ribbon(*, restore_tasks: bool = True) -> None:
         except Exception:
             pass
     _RIBBON["menu"] = None
+    _RIBBON["active"] = False
     if restore_tasks:
         _restore_tasks_dock()
 

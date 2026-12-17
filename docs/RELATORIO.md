@@ -41,6 +41,46 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E8 — Interface (FEITO com parciais)
+
+**Feito**
+- **Faixa rolável em telas estreitas/DPI alto**: cada aba da faixa agora tem
+  um `QScrollArea` horizontal (`RibbonScroll_<aba>`, sem barra vertical,
+  barra horizontal de 8 px) ao redor do conteúdo de grupos; os botões mantêm
+  tamanho fixo (ícone 40 px, botão >=70×80) e não são mais espremidos; a
+  rolagem aparece só quando o conteúdo excede o viewport. O painel de abas
+  continua com a mesma estrutura (`FcamRibbonTabs`) e os testes existentes.
+- **Teste de janela estreita/125%**: `tests/gui_smoke.py` redimensiona a
+  janela para 1093×614 lógicos (≈1366×768 a 125%), confirma `QScrollArea` nas
+  três abas, rolagem horizontal quando o conteúdo é maior (`horizontalScrollBar().maximum() > 0`),
+  botão com largura/altura preservadas (>=70×80) e faixa dentro da largura da
+  janela. Prévias/probe offscreen confirmaram conteúdo 1268×137 px na aba
+  Fresamento com `hmax=1131` (rola) e sem compressão dos botões.
+- **Ícones**: mantida a família autoral de SVGs em gradiente (64×64) já usada
+  em todas as estratégias; na faixa os ícones subiram para **40 px** e os
+  botões para 80 px de altura, com a mesma paleta azul/laranja/cinza do tema
+  claro, tooltips e largura mínima 70 px (texto sem corte em 2 linhas).
+- **Tasks sem reaparecer**: `_hide_tasks_dock` conecta
+  `visibilityChanged` do dock nativo a `_guard_tasks_dock`; se algum comando
+  nativo tentar reabrir o painel Tasks enquanto `_RIBBON['active']` (bancada
+  FCam ativa), um timer único o esconde novamente; ao sair da bancada
+  (`hide_ribbon`) o estado anterior é restaurado. O teste de GUI confirma
+  Tasks oculto na ativação.
+- Testes: `scripts/test_gui.sh` OK; `scripts/test_ui.sh` OK.
+
+**Parcial / não feito**
+- A comparação visual pixel a pixel dos ícones com as maquetes não foi
+  automatizada; os SVGs são autorais/próprios e aproximam paleta/tema, não
+  são cópia dos ícones do mockup.
+- O teste de Tasks coberto automaticamente verifica o estado oculto na
+  ativação; o re-show real do dock nativo em ambiente offscreen travou o
+  processo do FreeCAD e não foi automatizado — o guard por sinal está no
+  código, mas a reabertura por comando nativo deve ser conferida em desktop
+  com GL.
+- A faixa é rolável horizontalmente; não foi adicionado botão de recolher
+  (minimizar) a faixa inteira nem testada em outros fatores de escala além
+  do cenário lógico 1093×614.
+
 ### E7 — Estratégias simplificadas (FEITO com parciais)
 
 **Feito**

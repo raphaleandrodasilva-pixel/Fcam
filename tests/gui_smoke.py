@@ -49,6 +49,7 @@ try:
         assert not tasks_dock.isVisible(), "painel Tasks nativo deve ficar oculto na bancada FCam"
     tabs = toolbar.findChild(QtWidgets.QTabWidget, "FcamRibbonTabs")
     assert tabs is not None and tabs.count() == 3, tabs.count() if tabs else None
+    assert tabs.findChild(QtWidgets.QScrollArea, "RibbonScroll_Fresamento") is not None
     assert [tabs.tabText(i) for i in range(3)] == ["Fresamento", "Torneamento", "Fio (erosão)"]
     assert tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_mill_face") is not None
     assert tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_lathe_profile") is not None
@@ -59,6 +60,29 @@ try:
         "lathe_face", "lathe_profile", "lathe_bore", "lathe_groove", "lathe_partoff", "lathe_thread")]
     assert all(b is not None and b.isVisibleTo(tabs.widget(1)) for b in turn_btns), turn_btns
     assert tabs.findChild(QtWidgets.QToolButton, "RibbonMenu_Torneamento") is None
+    # E8: ícones próprios presentes e faixa rolável em janela estreita/DPI alto
+    # (1366x768 a 125% => ~1093x614 lógicos).
+    for k in ("mill_adaptive", "mill_pocket_2d", "mill_face", "mill_contour_2d",
+              "lathe_profile", "wire_contour"):
+        b = tabs.findChild(QtWidgets.QToolButton, f"RibbonBtn_Fcam_Op_{k}")
+        assert b is not None and not b.icon().isNull(), k
+        assert b.iconSize().width() >= 40
+    old_size = window.size()
+    window.resize(1093, 614)
+    process_events()
+    for ti in range(3):
+        tab_page = tabs.widget(ti)
+        sc = tab_page.findChild(QtWidgets.QScrollArea) if tab_page is not None else None
+        assert sc is not None, f"aba {ti} sem QScrollArea"
+        content = sc.widget()
+        assert content is not None
+        if content.sizeHint().width() > sc.viewport().width():
+            assert sc.horizontalScrollBar().maximum() > 0, f"aba {ti} deveria rolar horizontalmente"
+    face_btn = tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_mill_face")
+    assert face_btn is not None and face_btn.width() >= 70 and face_btn.height() == 80
+    assert toolbar.width() <= window.width() + 2, (toolbar.width(), window.width())
+    window.resize(old_size)
+    process_events()
     # Estratégias de fio ainda sem geração ficam desativadas com dica.
     if not ribbon_mod._command_available("Fcam_Op_wire_contour"):
         assert not wire_btn.isEnabled() and wire_btn.toolTip() == "em desenvolvimento"
