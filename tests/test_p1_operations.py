@@ -289,3 +289,151 @@ class P1Stage2Test(P1Stage1Test):
         if any(m["type"] == "link" for m in res2["moves"]):
             g = post.fanuc_gcode(op)
             self.assertIn("F333", g)
+
+
+class P1Stage4Test(P1Stage1Test):
+    def _pocket_shape(self):
+        base = Part.makeBox(80.0, 60.0, 10.0)
+        big = Part.makeBox(40.0, 30.0, 2.0, App.Vector(20.0, 15.0, 8.0))
+        small = Part.makeBox(20.0, 15.0, 2.0, App.Vector(30.0, 22.5, 6.0))
+        shape = base.cut(big).cut(small)
+        self.box.Shape = shape
+        self.doc.recompute()
+        floor_big = None
+        floor_small = None
+        for i, face in enumerate(shape.Faces):
+            try:
+                c = face.CenterOfMass
+                if face.normalAt(0, 0).z < 0.99:
+                    continue
+                if abs(c.z - 8.0) < 1e-5 and face.Area > 800.0:
+                    floor_big = ["Bloco", f"Face{i + 1}"]
+                if abs(c.z - 6.0) < 1e-5 and face.Area < 400.0:
+                    floor_small = ["Bloco", f"Face{i + 1}"]
+            except Exception:
+                continue
+        self.assertIsNotNone(floor_big)
+        self.assertIsNotNone(floor_small)
+        return floor_big, floor_small
+
+    def _params(self, tool=None):
+        tool = tool or self.tool
+        p = opp.default_parameters(tool.Proxy.get_tool_data(tool),
+                                   tpv.stock_context_for_setup(self.setup))
+        p["passes"].update({"stepover": 4.0, "multiple_depths": True, "max_stepdown": 4.0,
+                            "tolerance": 0.05, "stock_to_leave_radial": 0.0})
+        return p
+
+    def test_finish_depth_separate_and_rest_and_corner_and_flat(self):
+        floor_big, floor_small = self._pocket_shape()
+        floor_big = floor_small
+        tool6 = camdoc.add_tool(self.doc, flat_tool(6.0, 7), self.job, setup=self.setup)
+        p = self._params(tool6)
+        p["passes"].update({"multiple_depths": True, "max_stepdown": 4.0})
+        p["passes"]["finish_depth"] = 0.5
+        p["passes"]["finish_depth_passes"] = 2
+        op = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup,
+                                  tool=tool6, parameters=p, label="Cavidade P1")
+        op.Proxy.set_geometry(op, {"contour": {"refs": [floor_big]}})
+        res_fin = tpv.generate_operation(op)
+        self.assertTrue(res_fin["ok"], res_fin.get("error"))
+        # Baseline sem acabamento em Z tem menos níveis e menos movimentos.
+        p0 = self._params(tool6)
+        p0["passes"].update({"multiple_depths": True, "max_stepdown": 4.0,
+                             "finish_depth": 0.0, "finish_depth_passes": 0,
+                             "pocket_corner_radius": 0.0, "rest_machining": False,
+                             "flat_area_detection": False})
+        op_base = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup,
+                                       tool=tool6, parameters=p0, label="Cavidade base")
+        op_base.Proxy.set_geometry(op_base, {"contour": {"refs": [floor_big]}})
+        base = tpv.generate_operation(op_base)
+        self.assertTrue(base["ok"], base.get("error"))
+        self.assertGreater(len(res_fin["levels"]), len(base["levels"]))
+        self.assertNotEqual(len(res_fin["moves"]), len(base["moves"]))
+        # Rest: passe extra de alívio e metadado.
+        p["passes"].update({"finish_depth": 0.0, "finish_depth_passes": 0,
+                            "rest_machining": True, "rest_tool_diameter": 10.0})
+        op.Proxy.set_parameters(op, p)
+        res_rest = tpv.generate_operation(op)
+        self.assertTrue(res_rest["ok"], res_rest.get("error"))
+        self.assertGreaterEqual(res_rest.get("rest_passes", 0), 1, res_rest.get("rest_passes"))
+        self.assertNotEqual(len(res_rest["moves"]), len(base["moves"]))
+        # Cantos arredondados: muda o número de pontos/caminho.
+        p["passes"].update({"rest_machining": False, "pocket_corner_radius": 2.0})
+        op.Proxy.set_parameters(op, p)
+        res_round = tpv.generate_operation(op)
+        self.assertTrue(res_round["ok"], res_round.get("error"))
+        self.assertAlmostEqual(res_round.get("pocket_corner_radius", 0.0), 2.0)
+        self.assertGreater(len(res_round["moves"]), len(base["moves"]))
+        # Detecção de áreas planas acrescenta o nível da face intermediária (-3 mm WCS).
+        p["passes"].update({"pocket_corner_radius": 0.0, "multiple_depths": True,
+                            "max_stepdown": 4.0, "finish_depth": 0.0,
+                            "finish_depth_passes": 0, "flat_area_detection": True})
+        op_f = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup,
+                                    tool=tool6, parameters=p, label="Cavidade flat")
+        op_f.Proxy.set_geometry(op_f, {"contour": {"refs": [floor_small]}})
+        res_flat = tpv.generate_operation(op_f)
+        self.assertTrue(res_flat["ok"], res_flat.get("error"))
+        self.assertTrue(any(abs(z + 3.0) < 0.05 for z in res_flat["levels"]), res_flat["levels"])
+        p["passes"]["flat_area_detection"] = False
+        op_f.Proxy.set_parameters(op_f, p)
+        res_noflat = tpv.generate_operation(op_f)
+        self.assertTrue(res_noflat["ok"], res_noflat.get("error"))
+        self.assertNotIn(-3.0, [round(float(z), 3) for z in res_noflat["levels"]])
+
+    def test_adaptive_rest_min_radius(self):
+        _, floor_small = self._pocket_shape()
+        tool6 = camdoc.add_tool(self.doc, flat_tool(6.0, 8), self.job, setup=self.setup)
+        p = self._params(tool6)
+        p["passes"].update({"adaptive_load": 40.0, "multiple_depths": False})
+        p["geometry"]["boundary_side"] = "inside"
+        op = camdoc.add_operation(self.doc, "mill_adaptive", job=self.job, setup=self.setup,
+                                  tool=tool6, parameters=p, label="Adaptive P1")
+        op.Proxy.set_geometry(op, {"contour": {"refs": [floor_small]}})
+        base = tpv.generate_operation(op)
+        self.assertTrue(base["ok"], base.get("error"))
+        p["passes"].update({"rest_machining": True, "rest_tool_diameter": 10.0})
+        op.Proxy.set_parameters(op, p)
+        rest = tpv.generate_operation(op)
+        self.assertTrue(rest["ok"], rest.get("error"))
+        self.assertGreaterEqual(rest.get("rest_passes", 0), 1, rest.get("rest_passes"))
+        self.assertNotEqual(len(rest["moves"]), len(base["moves"]))
+        # Raio mínimo remove laços pequenos (comparado ao caso sem raio mínimo).
+        p["passes"].update({"rest_machining": False, "adaptive_min_radius": 0.0})
+        op.Proxy.set_parameters(op, p)
+        r0 = tpv.generate_operation(op)
+        self.assertTrue(r0["ok"], r0.get("error"))
+        p["passes"]["adaptive_min_radius"] = 5.0
+        op.Proxy.set_parameters(op, p)
+        rmin = tpv.generate_operation(op)
+        self.assertTrue(rmin["ok"], rmin.get("error"))
+        self.assertAlmostEqual(rmin.get("adaptive_min_radius", 0.0), 5.0)
+        self.assertNotEqual(rmin.get("loops"), r0.get("loops"))
+
+    def test_3d_rest_option_adds_cleanup_moves(self):
+        def wire(size, z):
+            h = size / 2.0
+            return Part.makePolygon([App.Vector(-h, -h, z), App.Vector(h, -h, z),
+                                     App.Vector(h, h, z), App.Vector(-h, h, z), App.Vector(-h, -h, z)])
+        self.box.Shape = Part.makeLoft([wire(40.0, -30.0), wire(20.0, 0.0)], True)
+        self.setup.StockMode = "FixedBox"
+        self.setup.StockLength = 50.0
+        self.setup.StockWidth = 50.0
+        self.setup.StockHeight = 40.0
+        self.doc.recompute()
+        tool6 = camdoc.add_tool(self.doc, flat_tool(6.0, 9), self.job, setup=self.setup)
+        p = self._params(tool6)
+        p["passes"].update({"stepover": 5.0, "pass_angle": 0.0, "pass_mode": "zigzag",
+                            "tolerance": 0.05, "stock_3d": 0.0, "multiple_depths": False,
+                            "rest_machining": False})
+        p["geometry"].update({"boundary_mode": "stock", "tool_position": "inside"})
+        op = camdoc.add_operation(self.doc, "mill_3d_parallel", job=self.job, setup=self.setup,
+                                  tool=tool6, parameters=p, label="Paralelo 3D P1")
+        base = tpv.generate_operation(op)
+        self.assertTrue(base["ok"], base.get("error"))
+        p["passes"].update({"rest_machining": True, "rest_tool_diameter": 12.0})
+        op.Proxy.set_parameters(op, p)
+        rest = tpv.generate_operation(op)
+        self.assertTrue(rest["ok"], rest.get("error"))
+        self.assertGreater(rest.get("rest_passes", 0), 0, rest.get("warnings"))
+        self.assertGreater(len(rest["moves"]), len(base["moves"]))

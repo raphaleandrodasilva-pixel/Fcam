@@ -41,6 +41,41 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### P1-4 — Passes: Rest, acabamento em Z, áreas planas, raio mínimo no Adaptive e cantos arredondados
+
+**Feito**
+- `_depth_levels` aceita `finish_depth` + `finish_depth_passes`: gera zona de
+  acabamento fino no fundo (passes menores em Z) e é usado em contorno, facear,
+  cavidade, Adaptive (offsets/área) e 3D; UI na aba Passes para essas estratégias.
+- **Rest como opção** (`rest_machining` + `rest_tool_diameter`) agora aparece e atua em
+  Cavidade, Adaptive e 3D:
+  - Cavidade e Adaptive (offsets): passe extra de alívio deslocado por
+    `(Ø_anterior − Ø_atual)/2` além do raio/sobremetal; Adaptive usa offsets próprios
+    quando Rest ou raio mínimo está ativo (com aviso);
+  - 3D (`mill_3d_*`): chama `generate_rest_toolpath` e anexa os movimentos de sobra
+    (drop-cutter diferença) ao percurso da operação, com `rest_passes`.
+- **Detecção de áreas planas** (`flat_area_detection`): adiciona níveis Z de faces
+  horizontais do modelo dentro do intervalo topo/fundo em Cavidade e Adaptive.
+- **Raio mínimo de corte e carga ótima no Adaptive**: `adaptive_min_radius` filtra
+  laços com raio médio (`2A/P`) menor que o mínimo (offsets próprios);
+  `adaptive_load` (Optimal Load) continua alterando o passo.
+- **Cantos arredondados na Cavidade** (`pocket_corner_radius`): aplica arredondamento
+  Bézier aos laços da cavidade antes da suavização.
+- **Testes**: `tests/test_p1_operations.py` cobre acabamento em Z, Rest em cavidade,
+  Rest/raio mínimo no Adaptive, cantos arredondados, detecção de área plana e Rest 3D
+  anexando movimentos; todos comparam contagem/níveis/movimentos entre ligado e desligado.
+
+**Simplificado / não feito**
+- O passe de Rest em Cavidade/Adaptive é um laço extra de alívio (não calcula a
+  região residual exata da ferramenta anterior); no 3D usa o gerador de sobra por
+  drop-cutter já existente.
+- A detecção de áreas planas considera todas as faces horizontais do modelo no
+  intervalo Z, sem recortar pela região da cavidade/Adaptive.
+- O raio mínimo do Adaptive é estimado pelo raio médio do laço, não por curvatura
+  local de cada canto; `area.Adaptive2d` não recebe esse parâmetro (usa offsets próprios).
+- O arredondamento de cantos é geométrico nos laços (Bézier), sem compensação de raio
+  de ferramenta dedicada.
+
 ### P1-3 — Plano de retorno G98/G99 na furação
 
 **Feito**

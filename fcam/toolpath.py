@@ -8,6 +8,7 @@ documento para a prévia 3D e para o pós-processador.
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from typing import Any, Iterable
@@ -991,16 +992,113 @@ def _lead_out_points(p0: tuple[float, float], p_prev: tuple[float, float], side:
     return pts
 
 
-def _depth_levels(top: float, bottom: float, multiple: bool, max_stepdown: float) -> list[float]:
+def _depth_levels(top: float, bottom: float, multiple: bool, max_stepdown: float,
+                  finish_depth: float = 0.0, finish_depth_passes: int = 0) -> list[float]:
     depth = top - bottom
     if depth <= 1e-9:
         raise ToolpathError("A altura do topo precisa ficar acima da altura do fundo.")
-    if not multiple:
+    try:
+        fd = max(0.0, float(finish_depth or 0.0))
+        fp = max(0, int(finish_depth_passes or 0))
+    except (TypeError, ValueError):
+        fd, fp = 0.0, 0
+    if not multiple and not (fd > 1e-9 and fp > 0):
         return [float(bottom)]
-    if max_stepdown <= 1e-9:
+    if multiple and max_stepdown <= 1e-9:
         raise ToolpathError("A profundidade máxima por passe precisa ser maior que zero.")
-    count = max(1, int(math.ceil(depth / max_stepdown - 1e-9)))
-    return [top - depth * (i + 1) / count for i in range(count)]
+    finish_zone = min(depth, fd * fp) if (fd > 1e-9 and fp > 0) else 0.0
+    rough_bottom = float(bottom) + finish_zone
+    rough_depth = depth - finish_zone
+    levels: list[float] = []
+    if rough_depth > 1e-9:
+        if multiple:
+            count = max(1, int(math.ceil(rough_depth / max_stepdown - 1e-9)))
+            levels.extend(top - rough_depth * (i + 1) / count for i in range(count))
+        else:
+            levels.append(rough_bottom)
+    if finish_zone > 1e-9 and fp > 0:
+        for k in range(1, fp + 1):
+            levels.append(rough_bottom - finish_zone * k / fp)
+    if not levels:
+        levels = [float(bottom)]
+    out: list[float] = []
+    for z in levels:
+        if not out or abs(float(z) - out[-1]) > 1e-7:
+            out.append(float(z))
+    if abs(out[-1] - float(bottom)) > 1e-7:
+        out.append(float(bottom))
+    return out
+
+
+def _round_polygon_corners(points: list[tuple[float, float]], radius: float,
+                           segments: int = 4) -> list[tuple[float, float]]:
+    """Arredonda cantos vivos de um polígono fechado com pequenos arcos Bézier."""
+    pts = list(points)
+    n = len(pts)
+    r = max(0.0, float(radius))
+    if n < 3 or r <= 1e-9:
+        return pts
+    out: list[tuple[float, float]] = []
+    seg = max(2, int(segments))
+    for i in range(n):
+        p_prev = pts[(i - 1) % n]
+        p = pts[i]
+        p_next = pts[(i + 1) % n]
+        vin = (p[0] - p_prev[0], p[1] - p_prev[1])
+        vout = (p_next[0] - p[0], p_next[1] - p[1])
+        lin = math.hypot(*vin)
+        lout = math.hypot(*vout)
+        if lin < 1e-9 or lout < 1e-9:
+            out.append(p)
+            continue
+        cosang = max(-1.0, min(1.0, (vin[0] * vout[0] + vin[1] * vout[1]) / (lin * lout)))
+        if cosang > 0.9999:
+            out.append(p)
+            continue
+        d = min(r, lin * 0.25, lout * 0.25)
+        ain = (p[0] - vin[0] / lin * d, p[1] - vin[1] / lin * d)
+        aout = (p[0] + vout[0] / lout * d, p[1] + vout[1] / lout * d)
+        for k in range(seg + 1):
+            t = k / seg
+            w0 = (1.0 - t) ** 2
+            w1 = 2.0 * (1.0 - t) * t
+            w2 = t * t
+            out.append((w0 * ain[0] + w1 * p[0] + w2 * aout[0],
+                        w0 * ain[1] + w1 * p[1] + w2 * aout[1]))
+    clean: list[tuple[float, float]] = []
+    for p in out:
+        if not clean or math.hypot(p[0] - clean[-1][0], p[1] - clean[-1][1]) > 1e-7:
+            clean.append(p)
+    if len(clean) > 1 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) <= 1e-7:
+        clean.pop()
+    return clean or pts
+
+
+def _detect_flat_z_levels(operation: Any, ctx: dict[str, float], top: float, bottom: float) -> list[float]:
+    """Detecta faces horizontais do modelo em níveis Z internos de usinagem."""
+    setup = getattr(operation, "Setup", None)
+    model = getattr(setup, "Model", None) if setup is not None else None
+    shape = getattr(model, "Shape", None) if model is not None else None
+    if shape is None:
+        return []
+    oz = float(ctx.get("origin_z", 0.0))
+    found: list[float] = []
+    try:
+        faces = list(shape.Faces)
+    except Exception:
+        return []
+    for face in faces:
+        try:
+            n = face.normalAt(0, 0)
+            if abs(float(n.z)) < 0.99:
+                continue
+            z = float(face.CenterOfMass.z) - oz
+        except Exception:
+            continue
+        if bottom + 1e-4 < z < top - 1e-4:
+            if not any(abs(z - z0) < 1e-4 for z0 in found):
+                found.append(round(z, 4))
+    return sorted(found, reverse=True)
 
 
 def _mv(type_: str, x: float, y: float, z: float) -> dict[str, Any]:
@@ -1480,6 +1578,11 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     every_pass = bool(linking.get("every_pass", True))
     bottom_finish_passes = int(passes_cfg.get("bottom_finish_passes", 0) or 0)
     spring_pass = bool(passes_cfg.get("spring_pass", False))
+    pocket_corner_radius = max(0.0, float(passes_cfg.get("pocket_corner_radius", 0.0) or 0.0))
+    flat_detection = bool(passes_cfg.get("flat_area_detection", False))
+    rest_machining_p = bool(passes_cfg.get("rest_machining", False))
+    rest_tool_dia_p = float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0)
+    rest_extra_p = 0
     rough_radial_passes = max(1, int(passes_cfg.get("radial_rough_passes", 1) or 1))
     rough_radial_stepover = float(passes_cfg.get("radial_rough_stepover", 0.0) or 0.0)
     tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
@@ -1702,7 +1805,11 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         top = base_top + chain_shift
         bottom = base_bottom + chain_shift
         target_bottom = _effective_bottom(top, bottom, stock_axial, "operação")
-        levels = _depth_levels(top, target_bottom, multiple, max_stepdown)
+        levels = _depth_levels(
+            top, target_bottom, multiple, max_stepdown,
+            float(passes_cfg.get("finish_depth", 0.0) or 0.0),
+            int(passes_cfg.get("finish_depth_passes", 0) or 0),
+        )
         all_levels.extend(levels)
         passes_count = max(passes_count, len(levels))
         clockwise = _contour_clockwise(kind, geometry_cfg, side)
@@ -2244,7 +2351,11 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         )
     multiple = bool(passes_cfg.get("multiple_depths", True))
     max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
-    levels = _depth_levels(z_stock_top, z_target, multiple, max_stepdown)
+    levels = _depth_levels(
+        z_stock_top, z_target, multiple, max_stepdown,
+        float(passes_cfg.get("finish_depth", 0.0) or 0.0),
+        int(passes_cfg.get("finish_depth_passes", 0) or 0),
+    )
     tool_radius = float(tool.get("diameter", 0.0)) / 2.0
     if tool_radius <= 0.0:
         raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
@@ -2832,6 +2943,11 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
     bottom_finish_passes = int(passes_cfg.get("bottom_finish_passes", 0) or 0)
     spring_pass = bool(passes_cfg.get("spring_pass", False))
+    pocket_corner_radius = max(0.0, float(passes_cfg.get("pocket_corner_radius", 0.0) or 0.0))
+    flat_detection = bool(passes_cfg.get("flat_area_detection", False))
+    rest_machining_p = bool(passes_cfg.get("rest_machining", False))
+    rest_tool_dia_p = float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0)
+    rest_extra_p = 0
     depth_order = str(passes_cfg.get("depth_order", "by_region") or "by_region")
     tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
     smoothing = int(passes_cfg.get("smoothing", 0) or 0)
@@ -2983,6 +3099,15 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                     island_loops.append(loop)
                 distance += stepover
         loops = boundary_loops + island_loops
+        if rest_machining_p and rest_tool_dia_p > 2.0 * tool_radius + 1e-6:
+            rest_delta = (rest_tool_dia_p - 2.0 * tool_radius) / 2.0
+            try:
+                rl = offset_contour(boundary, -(clearance_margin + rest_delta))
+                if abs(_signed_area(rl)) > 1e-8 and loop_clear(rl):
+                    loops.append(rl)
+                    rest_extra_p += 1
+            except ToolpathError:
+                pass
         if not loops:
             raise ToolpathError(
                 f"{prefix}: a ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (nenhum percurso seguro)."
@@ -2992,6 +3117,8 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             is_island_loop = idx >= len(boundary_loops)
             cw = (direction != "conventional") if is_island_loop else (direction == "conventional")
             lp = _orient_closed(loops[idx], cw)
+            if pocket_corner_radius > 1e-9:
+                lp = _round_polygon_corners(lp, pocket_corner_radius)
             lp = _apply_smoothing(lp, tolerance, smoothing, True)
             if entry_xy is not None and lp:
                 best = min(range(len(lp)), key=lambda i: (lp[i][0] - entry_xy[0]) ** 2 + (lp[i][1] - entry_xy[1]) ** 2)
@@ -3013,7 +3140,14 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                     f"{prefix}: nenhum laço da cavidade ficou dentro da fronteira do bruto selecionada."
                 )
         target_bottom = _effective_bottom(top, floor_z, stock_axial, "cavidade")
-        levels = _depth_levels(top, target_bottom, multiple, max_stepdown)
+        levels = _depth_levels(
+            top, target_bottom, multiple, max_stepdown,
+            float(passes_cfg.get("finish_depth", 0.0) or 0.0),
+            int(passes_cfg.get("finish_depth_passes", 0) or 0),
+        )
+        if flat_detection:
+            extra = _detect_flat_z_levels(operation, ctx, top, target_bottom)
+            levels = sorted({round(float(z), 4) for z in list(levels) + extra}, reverse=True)
         all_levels.extend(levels)
         plans.append({
             "prefix": prefix, "loops": scheduled, "levels": levels, "top": top,
@@ -3140,6 +3274,9 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         "boundaries": boundaries,
         "boundary_z": round(float(heights["top"]), 4),
         "origin": _origin(ctx),
+        "rest_passes": rest_extra_p,
+        "pocket_corner_radius": pocket_corner_radius,
+        "flat_detection": flat_detection,
     }
 
 
@@ -3918,6 +4055,75 @@ def report_progress(percent: int, message: str = "") -> None:
         pass
 
 
+class _Rest3DProxy:
+    def __init__(self, params: dict[str, Any], geometry: dict[str, Any]):
+        self._params = copy.deepcopy(params)
+        self._geometry = copy.deepcopy(geometry)
+
+    def get_parameters(self, _operation: Any = None) -> dict[str, Any]:
+        return copy.deepcopy(self._params)
+
+    def get_geometry(self, _operation: Any = None) -> dict[str, Any]:
+        return copy.deepcopy(self._geometry)
+
+
+class _Rest3DOperation:
+    Kind = "mill_3d_rest"
+
+    def __init__(self, operation: Any, params: dict[str, Any], geometry: dict[str, Any], label: str):
+        self.Document = operation.Document
+        self.Setup = getattr(operation, "Setup", None)
+        self.Tool = getattr(operation, "Tool", None)
+        self.Label = label
+        self.Proxy = _Rest3DProxy(params, geometry)
+
+
+def _apply_3d_rest_option(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+    passes = params.get("passes", {}) if isinstance(params.get("passes"), dict) else {}
+    if not bool(passes.get("rest_machining", False)):
+        return result
+    tool_obj = getattr(operation, "Tool", None)
+    try:
+        tool = tool_obj.Proxy.get_tool_data(tool_obj) if tool_obj is not None else {}
+    except Exception:
+        tool = {}
+    dia = float(tool.get("diameter", 0.0) or 0.0)
+    try:
+        prev_d = float(passes.get("rest_tool_diameter", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        prev_d = 0.0
+    if dia <= 0.0 or prev_d <= dia + 1e-6:
+        return result
+    try:
+        from .mill3d import toolpath as tp3
+        p = copy.deepcopy(params)
+        p.setdefault("passes", {})["rest_previous_diameter"] = prev_d
+        p["passes"].setdefault("rest_threshold", 0.05)
+        geometry = operation.Proxy.get_geometry(operation)
+        wrapper = _Rest3DOperation(operation, p, geometry if isinstance(geometry, dict) else {},
+                                   f"{getattr(operation, 'Label', 'Operação')} (Rest)")
+        rest = tp3.generate_rest_toolpath(wrapper, operation.Document)
+    except Exception as exc:
+        warns = list(result.get("warnings", []) or [])
+        warns.append(f"Rest 3D não gerou passe extra: {exc}")
+        result = dict(result)
+        result["warnings"] = warns
+        return result
+    extra_moves = list(rest.get("moves") or [])
+    if not extra_moves:
+        return result
+    result = dict(result)
+    moves = list(result.get("moves") or [])
+    moves.extend(extra_moves)
+    result["moves"] = moves
+    result["cut_length"] = round(float(result.get("cut_length", 0.0) or 0.0) + float(rest.get("cut_length", 0.0) or 0.0), 3)
+    result["rest_passes"] = int(rest.get("passes", 0) or 0)
+    result["rest_previous_diameter"] = prev_d
+    warns = list(result.get("warnings", []) or []) + list(rest.get("warnings", []) or [])
+    result["warnings"] = warns
+    return result
+
+
 def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     """Aplica política de retração (completa/mínima/mais curta) aos movimentos."""
     linking = params.get("linking", {}) if isinstance(params.get("linking"), dict) else {}
@@ -4134,6 +4340,8 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         try:
             _p = op.merge_parameters(operation.Proxy.get_parameters(operation))
             if result.get("moves"):
+                if kind.startswith("mill_3d_") and kind != "mill_3d_rest":
+                    result = _apply_3d_rest_option(operation, result, _p)
                 result = _apply_link_policy(operation, result, _p)
                 if kind == "mill_adaptive" or kind.startswith("mill_3d_"):
                     result = _apply_entry_exit_links(operation, result, _p)

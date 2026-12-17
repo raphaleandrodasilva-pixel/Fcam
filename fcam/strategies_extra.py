@@ -739,6 +739,13 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
     load_pct = float(passes_cfg.get("adaptive_load", 40.0) or 40.0)
     if not (1.0 <= load_pct <= 90.0):
         raise ToolpathError("A carga radial do Adaptive precisa estar entre 1% e 90% do diâmetro.")
+    finish_depth = float(passes_cfg.get("finish_depth", 0.0) or 0.0)
+    finish_z_passes = int(passes_cfg.get("finish_depth_passes", 0) or 0)
+    flat_detection = bool(passes_cfg.get("flat_area_detection", False))
+    rest_machining = bool(passes_cfg.get("rest_machining", False))
+    rest_tool_dia = float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0)
+    min_cut_radius = max(0.0, float(passes_cfg.get("adaptive_min_radius", 0.0) or 0.0))
+    rest_extra = 0
     spacing = max(0.2, tool_dia * load_pct / 100.0)
     stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
     stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
@@ -849,11 +856,32 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
             distance += spacing
         if not loops:
             raise ToolpathError(f"{prefix}: nenhum laço Adaptive seguro foi encontrado.")
+        if min_cut_radius > 1e-9:
+            def _loop_mean_radius(lp: list[tuple[float, float]]) -> float:
+                area = abs(tpv._signed_area(lp))
+                per = sum(math.hypot(lp[(k + 1) % len(lp)][0] - lp[k][0], lp[(k + 1) % len(lp)][1] - lp[k][1])
+                          for k in range(len(lp)))
+                return (2.0 * area / per) if per > 1e-9 else 0.0
+            kept = [lp for lp in loops if _loop_mean_radius(lp) >= min_cut_radius - 1e-9]
+            if kept:
+                loops = kept
+        if rest_machining and rest_tool_dia > 2.0 * tool_radius + 1e-6:
+            rest_delta = (rest_tool_dia - 2.0 * tool_radius) / 2.0
+            try:
+                rl = tpv.offset_contour(boundary, -(clearance_margin + rest_delta))
+                if abs(tpv._signed_area(rl)) > 1e-8 and loop_clear(rl):
+                    loops.append(rl)
+                    rest_extra += 1
+            except Exception:
+                pass
         for idx in range(len(loops)):
             cw = direction == "conventional"
             loops[idx] = tpv._orient_closed(loops[idx], cw)
         target_bottom = tpv._effective_bottom(top, floor_z, stock_axial, "operação")
-        levels = tpv._depth_levels(top, target_bottom, multiple, max_stepdown)
+        levels = tpv._depth_levels(top, target_bottom, multiple, max_stepdown, finish_depth, finish_z_passes)
+        if flat_detection:
+            extra_z = tpv._detect_flat_z_levels(operation, ctx, top, target_bottom)
+            levels = sorted({round(float(z), 4) for z in list(levels) + extra_z}, reverse=True)
         all_levels.extend(levels)
         for li, z in enumerate(levels):
             z_from = feed_z if li == 0 else z
@@ -881,6 +909,8 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
         "cavities": len(regions), "islands": total_islands, "adaptive_spacing": round(spacing, 4),
         "cut_length": round(cut_length, 3), "boundaries": boundaries,
         "boundary_z": round(float(heights["top"]), 4), "origin": _origin(ctx),
+        "rest_passes": rest_extra, "adaptive_min_radius": min_cut_radius,
+        "flat_detection": flat_detection,
     }
 
 def _area_emit_level(
@@ -1026,6 +1056,9 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
     multiple = bool(passes_cfg.get("multiple_depths", True))
     max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
     tolerance = max(0.001, float(passes_cfg.get("tolerance", 0.01) or 0.0))
+    finish_depth = float(passes_cfg.get("finish_depth", 0.0) or 0.0)
+    finish_z_passes = int(passes_cfg.get("finish_depth_passes", 0) or 0)
+    flat_detection = bool(passes_cfg.get("flat_area_detection", False))
     linking = params.get("linking", {})
     ramp_type = str(linking.get("ramp_type", "none") or "none")
     ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
@@ -1073,7 +1106,10 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
         except aa.AreaExecutionError as exc:
             raise ToolpathError(f"{prefix}: {exc}") from exc
         target_bottom = tpv._effective_bottom(top, floor_z, stock_axial, "operação")
-        levels = tpv._depth_levels(top, target_bottom, multiple, max_stepdown)
+        levels = tpv._depth_levels(top, target_bottom, multiple, max_stepdown, finish_depth, finish_z_passes)
+        if flat_detection:
+            extra_z = tpv._detect_flat_z_levels(operation, ctx, top, target_bottom)
+            levels = sorted({round(float(z), 4) for z in list(levels) + extra_z}, reverse=True)
         all_levels.extend(levels)
         results = [r for r in res.get("results", []) if r.get("paths")]
         if not results:
@@ -1106,6 +1142,7 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
         "adaptive_spacing": round(spacing, 4), "cut_length": round(cut_length, 3),
         "boundaries": boundaries, "boundary_z": round(float(heights["top"]), 4),
         "origin": _origin(ctx), "adaptive_backend": "area",
+        "rest_passes": 0, "flat_detection": flat_detection,
     }
 
 
@@ -1117,8 +1154,15 @@ def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[s
         params["geometry"]["direction"] = "climb"
     heights = op.resolved_heights(params, ctx, setup)
     from . import area_adaptive as aa
+    passes_cfg = params.get("passes", {})
+    tool_dia = float(tool.get("diameter", 0.0) or 0.0)
+    need_offsets = (
+        float(passes_cfg.get("adaptive_min_radius", 0.0) or 0.0) > 1e-9
+        or (bool(passes_cfg.get("rest_machining", False))
+            and float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0) > tool_dia + 1e-6)
+    )
     tpv.report_progress(12, "Preparando desbaste Adaptive…")
-    if aa.available():
+    if aa.available() and not need_offsets:
         try:
             return _generate_adaptive_area(operation, doc, setup, tool, params, ctx, heights)
         except aa.AreaExecutionError as exc:
@@ -1130,6 +1174,10 @@ def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[s
             result["backend"] = "fallback"
             return result
     result = _generate_adaptive_offsets(operation, doc)
+    if need_offsets:
+        result["warnings"] = [
+            "Rest/raio mínimo do Adaptive usa offsets próprios (area.Adaptive2d não aplica esses parâmetros)."
+        ] + list(result.get("warnings", []))
     result["adaptive_backend"] = "offset_fallback"
     result["warnings"] = [
         "area.Adaptive2d indisponível neste FreeCAD; usando offsets próprios (fallback)."

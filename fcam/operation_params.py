@@ -260,6 +260,11 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "open_extension_end": 0.0,
         "rest_machining": False,
         "rest_tool_diameter": 0.0,
+        "finish_depth": 0.0,
+        "finish_depth_passes": 0,
+        "flat_area_detection": False,
+        "pocket_corner_radius": 0.0,
+        "adaptive_min_radius": 0.0,
         "pre_drill_entry": False,
         "pre_drill_depth": 0.0,
         "pass_direction": "x",
@@ -394,6 +399,7 @@ _INT_FIELDS = {
     ("passes", "wire_skim_passes"),
     ("passes", "wire_offset_number"),
     ("passes", "wire_nocore_max_passes"),
+    ("passes", "finish_depth_passes"),
 }
 _FLOAT_FIELDS = {
     ("cutting", "feed_per_tooth"),
@@ -417,6 +423,9 @@ _FLOAT_FIELDS = {
     ("passes", "open_extension_start"),
     ("passes", "open_extension_end"),
     ("passes", "rest_tool_diameter"),
+    ("passes", "finish_depth"),
+    ("passes", "pocket_corner_radius"),
+    ("passes", "adaptive_min_radius"),
     ("passes", "pre_drill_depth"),
     ("passes", "stepover_min"),
     ("passes", "stepover_max"),
@@ -659,6 +668,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     params["passes"]["tabs"] = bool(params["passes"].get("tabs", False))
     params["passes"]["lathe_groove_finish"] = bool(params["passes"].get("lathe_groove_finish", True))
     params["passes"]["rest_machining"] = bool(params["passes"].get("rest_machining", False))
+    params["passes"]["flat_area_detection"] = bool(params["passes"].get("flat_area_detection", False))
     params["passes"]["pre_drill_entry"] = bool(params["passes"].get("pre_drill_entry", False))
     params["passes"]["wire_alternate_skim"] = bool(params["passes"].get("wire_alternate_skim", True))
     params["passes"]["wire_bridge"] = bool(params["passes"].get("wire_bridge", False))
@@ -994,6 +1004,14 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A extensão final do contorno aberto não pode ser negativa.")
     if float(passes.get("rest_tool_diameter", 0.0)) < 0.0:
         errors.append("O diâmetro da ferramenta anterior (usinagem de sobra) não pode ser negativo.")
+    if float(passes.get("finish_depth", 0.0) or 0.0) < 0.0:
+        errors.append("A profundidade de acabamento (Z) não pode ser negativa.")
+    if int(passes.get("finish_depth_passes", 0) or 0) < 0:
+        errors.append("Os passes de acabamento (Z) não podem ser negativos.")
+    if float(passes.get("pocket_corner_radius", 0.0) or 0.0) < 0.0:
+        errors.append("O raio de canto arredondado da cavidade não pode ser negativo.")
+    if float(passes.get("adaptive_min_radius", 0.0) or 0.0) < 0.0:
+        errors.append("O raio mínimo de corte do Adaptive não pode ser negativo.")
     if float(passes.get("pre_drill_depth", 0.0)) < 0.0:
         errors.append("A profundidade da pré-furação não pode ser negativa.")
     if float(passes.get("stepover_min", 0.0)) < 0.0:

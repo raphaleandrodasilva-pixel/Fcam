@@ -1792,6 +1792,24 @@ class OperationDialog(QtWidgets.QDialog):
         self.rest_tool_diameter_spin = self._spin(0.0, 1000.0, 2, 1.0, " mm")
         self.rest_tool_diameter_spin.setToolTip("Diâmetro da ferramenta anterior (maior) para calcular a sobra.")
         form.addRow("Ø ferramenta anterior", self.rest_tool_diameter_spin)
+        self.finish_depth_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
+        self.finish_depth_spin.setToolTip("Profundidade de cada passe fino de acabamento em Z (0 = desligado).")
+        form.addRow("Profundidade de acabamento (Z)", self.finish_depth_spin)
+        self.finish_depth_passes_spin = self._int_spin(0, 100, 1)
+        self.finish_depth_passes_spin.setToolTip("Número de passes finos de acabamento em Z no fundo.")
+        form.addRow("Passes de acabamento (Z)", self.finish_depth_passes_spin)
+        self.pocket_corner_radius_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.pocket_corner_radius_spin.setToolTip("Raio para arredondar cantos vivos dos laços da cavidade (0 = desligado).")
+        form.addRow("Cantos arredondados (cavidade)", self.pocket_corner_radius_spin)
+        self.adaptive_min_radius_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.adaptive_min_radius_spin.setToolTip("Raio mínimo dos laços do Adaptive (0 = desligado).")
+        form.addRow("Raio mínimo de corte (Adaptive)", self.adaptive_min_radius_spin)
+        self.flat_area_detection_check = QtWidgets.QCheckBox("Detectar áreas planas do modelo")
+        self.flat_area_detection_check.setToolTip(
+            "Acrescenta níveis Z de faces horizontais planas do modelo dentro da faixa de usinagem."
+        )
+        self.flat_area_detection_check.toggled.connect(self._on_changed)
+        form.addRow("", self.flat_area_detection_check)
         self.pre_drill_entry_check = QtWidgets.QCheckBox("Pré-furar ponto de entrada")
         self.pre_drill_entry_check.setToolTip(
             "Antes do percurso, executa pré-furação (picadas) no ponto de entrada escolhido ou no primeiro corte."
@@ -2606,6 +2624,11 @@ class OperationDialog(QtWidgets.QDialog):
         self.open_ext_start_spin.setValue(float(params["passes"].get("open_extension_start", 0.0)))
         self.open_ext_end_spin.setValue(float(params["passes"].get("open_extension_end", 0.0)))
         self.rest_machining_check.setChecked(bool(params["passes"].get("rest_machining", False)))
+        self.finish_depth_spin.setValue(float(params["passes"].get("finish_depth", 0.0)))
+        self.finish_depth_passes_spin.setValue(int(params["passes"].get("finish_depth_passes", 0)))
+        self.pocket_corner_radius_spin.setValue(float(params["passes"].get("pocket_corner_radius", 0.0)))
+        self.adaptive_min_radius_spin.setValue(float(params["passes"].get("adaptive_min_radius", 0.0)))
+        self.flat_area_detection_check.setChecked(bool(params["passes"].get("flat_area_detection", False)))
         self.rest_tool_diameter_spin.setValue(float(params["passes"].get("rest_tool_diameter", 0.0)))
         self.pre_drill_entry_check.setChecked(bool(params["passes"].get("pre_drill_entry", False)))
         self.pre_drill_depth_spin.setValue(float(params["passes"].get("pre_drill_depth", 0.0)))
@@ -3020,6 +3043,11 @@ class OperationDialog(QtWidgets.QDialog):
                 "open_extension_end": float(self.open_ext_end_spin.value()),
                 "rest_machining": bool(self.rest_machining_check.isChecked()),
                 "rest_tool_diameter": float(self.rest_tool_diameter_spin.value()),
+                "finish_depth": float(self.finish_depth_spin.value()),
+                "finish_depth_passes": int(self.finish_depth_passes_spin.value()),
+                "pocket_corner_radius": float(self.pocket_corner_radius_spin.value()),
+                "adaptive_min_radius": float(self.adaptive_min_radius_spin.value()),
+                "flat_area_detection": bool(self.flat_area_detection_check.isChecked()),
                 "pre_drill_entry": bool(self.pre_drill_entry_check.isChecked()),
                 "pre_drill_depth": float(self.pre_drill_depth_spin.value()),
                 "bore_diameter": float(self.bore_diameter_spin.value()),
@@ -4098,8 +4126,18 @@ class OperationDialog(QtWidgets.QDialog):
                                   is_contour_like or is_pocket or is_adaptive)
         for attr in ("taper_angle_spin", "tabs_check", "tab_mode_combo", "tab_count_spin",
                      "tab_positions_edit", "tab_width_spin", "tab_height_spin", "tab_angle_spin",
-                     "tab_shape_combo", "rest_machining_check", "rest_tool_diameter_spin"):
+                     "tab_shape_combo"):
             self._set_row_visible(pform, getattr(self, attr, None), is_contour_like)
+        for attr in ("rest_machining_check", "rest_tool_diameter_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None),
+                                  is_contour_like or is_pocket or is_adaptive or is_3d)
+        for attr in ("finish_depth_spin", "finish_depth_passes_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None),
+                                  is_face or is_pocket or is_contour_like or is_adaptive or is_3d)
+        self._set_row_visible(pform, getattr(self, "pocket_corner_radius_spin", None), is_pocket)
+        self._set_row_visible(pform, getattr(self, "adaptive_min_radius_spin", None), is_adaptive)
+        self._set_row_visible(pform, getattr(self, "flat_area_detection_check", None),
+                              is_pocket or is_adaptive)
         self._set_row_visible(pform, getattr(self, "open_ext_widget", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "drill_cycle_combo", None), is_drill)
         self._set_row_visible(pform, getattr(self, "drill_return_plane_combo", None), is_drill)

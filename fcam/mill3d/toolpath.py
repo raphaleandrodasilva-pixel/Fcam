@@ -276,7 +276,11 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
     bottom = float(heights["bottom"])
     if top - bottom <= 1e-9:
         raise ToolpathError("A faixa de altura do waterline é inválida (topo <= fundo).")
-    levels = tpv._depth_levels(top, bottom, multiple, max_stepdown)
+    levels = tpv._depth_levels(
+        top, bottom, multiple, max_stepdown,
+        float(passes_cfg.get("finish_depth", 0.0) or 0.0),
+        int(passes_cfg.get("finish_depth_passes", 0) or 0),
+    )
     clearance = float(heights["clearance"])
     retract = float(heights["retract"])
     direction = str(geom_cfg.get("direction", "climb") or "climb")
@@ -486,7 +490,11 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
         bottom_safe = mesh.zmin + stock_s
     if top <= bottom_safe + 1e-9:
         top = mesh.zmax
-    levels_main = tpv._depth_levels(top, bottom_safe, multiple, max_stepdown)
+    levels_main = tpv._depth_levels(
+        top, bottom_safe, multiple, max_stepdown,
+        float(passes_cfg.get("finish_depth", 0.0) or 0.0),
+        int(passes_cfg.get("finish_depth_passes", 0) or 0),
+    )
     levels_all = set(round(float(z), 4) for z in levels_main)
     for zf in _flat_z_levels(mesh, stock_s):
         if bottom_safe - 1e-3 <= zf <= top + 1e-3:
