@@ -1,0 +1,419 @@
+"""V1 — Verificar posição no percurso (comportamento estilo NX)."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+try:
+    from PySide6 import QtCore, QtGui, QtWidgets
+except ImportError:  # pragma: no cover
+    from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
+
+import FreeCAD as App
+import FreeCADGui as Gui
+
+from . import collision as simcol
+from . import info as siminfo
+from . import path as simpath
+from . import scene as simscene
+
+try:
+    from pivy import coin
+except Exception:  # pragma: no cover
+    coin = None  # type: ignore
+
+_ACTIVE_SESSION: Any = None
+
+
+def _tool_data(operation: Any) -> dict[str, Any]:
+    tool_obj = getattr(operation, "Tool", None)
+    if tool_obj is None:
+        return {}
+    try:
+        return dict(tool_obj.Proxy.get_tool_data(tool_obj))
+    except Exception:
+        return {}
+
+
+class VerifyPositionSession(QtCore.QObject):
+    """Sessão de verificação de posição: clique no percurso, setas, Esc e colisão."""
+
+    def __init__(self, operation: Any, parent: Any | None = None, *, view: Any | None = None,
+                 ask_holder: bool = True, holder: dict[str, Any] | None = None,
+                 install_ui: bool = True, install_events: bool = True):
+        super().__init__(parent)
+        self.operation = operation
+        self.parent_widget = parent
+        self.closed = False
+        self.ask_holder = bool(ask_holder)
+        self.path = simpath.build_path(operation)
+        self.points = self.path.get("points", [])
+        self.segments = self.path.get("segments", [])
+        self.origin = tuple(self.path.get("origin", (0.0, 0.0, 0.0)))
+        self.family = "turning" if str(getattr(operation, "Kind", "") or "").startswith("lathe_") else "milling"
+        self.kind = str(getattr(operation, "Kind", "") or "")
+        self.tool = _tool_data(operation)
+        self.holder = holder if holder is not None else simcol.ensure_holder(self.tool, parent, ask=ask_holder)
+        self.setup = getattr(operation, "Setup", None)
+        self.model = getattr(self.setup, "Model", None) if self.setup is not None else None
+        self.part_shape = getattr(self.model, "Shape", None) if self.model is not None else None
+        self.stock_shape = simscene.stock_shape_for_setup(self.setup) if self.setup is not None else None
+        self.view = view
+        if self.view is None:
+            try:
+                self.view = Gui.ActiveDocument.ActiveView if Gui.ActiveDocument is not None else None
+            except Exception:
+                self.view = None
+        self._widget = self._find_view_widget()
+        self.scene = simscene.CoinScene(self.view) if self.view is not None else None
+        self._event_installed = False
+        self.info_bar: Any | None = None
+        self.info_bubble: Any | None = None
+        self.hint_label: Any | None = None
+        self.last_collision: dict[str, Any] = {}
+        self.current_index = 0
+        self.current_world = self.points[0]["global"] if self.points else self.origin
+        self.current_wcs = (self.points[0]["x"], self.points[0]["y"], self.points[0]["z"]) if self.points else (0.0, 0.0, 0.0)
+        self.current_move_index = int(self.points[0].get("move", 0)) if self.points else 0
+        self.last_pick_text = ""
+        self._press_pos: tuple[float, float] | None = None
+        self._build_scene()
+        if install_ui:
+            self._build_ui()
+        if install_events and self._widget is not None:
+            try:
+                self._widget.installEventFilter(self)
+                self._widget.setFocusPolicy(QtCore.Qt.StrongFocus)
+                self._event_installed = True
+            except Exception:
+                pass
+        if self.points:
+            self.set_point(0)
+
+    # ---------------------------------------------------------------- view
+    def _find_view_widget(self) -> Any:
+        if self.view is None:
+            return None
+        for getter in (lambda: self.view.getViewer().getWidget(),
+                       lambda: self.view.getViewer().getGraphicsView(),
+                       lambda: self.view.getWidget()):
+            try:
+                w = getter()
+                if w is not None:
+                    return w
+            except Exception:
+                continue
+        return None
+
+    def project(self, point: tuple[float, float, float]) -> tuple[float, float] | None:
+        """Projeta um ponto global para pixels do widget da vista."""
+        if self.view is None or coin is None:
+            return None
+        w = self._widget.width() if self._widget is not None else 800
+        h = self._widget.height() if self._widget is not None else 600
+        if w <= 1 or h <= 1:
+            return None
+        try:
+            cam = self.view.getCameraNode()
+            pos = cam.position.getValue()
+            ori = cam.orientation.getValue()
+            v = coin.SbVec3f(float(point[0]) - pos[0], float(point[1]) - pos[1], float(point[2]) - pos[2])
+            q = ori.inverse().multVec(v)
+            x, y, z = q.getValue()
+            aspect = float(w) / float(h)
+            type_name = str(cam.getTypeId().getName()) if hasattr(cam, "getTypeId") else ""
+            if "Orthographic" in type_name:
+                try:
+                    world_h = float(cam.height.getValue())
+                except Exception:
+                    world_h = 100.0
+                if world_h <= 1e-9:
+                    world_h = 100.0
+                ndc_x = x / (world_h * aspect)
+                ndc_y = y / world_h
+            else:
+                ha = float(cam.heightAngle.getValue())
+                if ha <= 1e-6:
+                    ha = math.radians(45.0)
+                if z >= -1e-6:
+                    return None
+                ndc_x = (x / -z) / (math.tan(ha / 2.0) * aspect)
+                ndc_y = (y / -z) / math.tan(ha / 2.0)
+            return ((ndc_x * 0.5 + 0.5) * w, (1.0 - (ndc_y * 0.5 + 0.5)) * h)
+        except Exception:
+            return None
+
+    # --------------------------------------------------------------- cena
+    def _build_scene(self) -> None:
+        if self.scene is None or not self.scene.available():
+            return
+        if self.part_shape is not None:
+            self.scene.set_shape("part", self.part_shape, (0.62, 0.69, 0.77), transparency=0.0, tolerance=0.6)
+        if self.stock_shape is not None:
+            self.scene.set_shape("stock", self.stock_shape, (0.92, 0.86, 0.66), transparency=0.72, tolerance=0.8)
+        cut_segs, rapid_segs, other_segs = [], [], []
+        for seg in self.segments:
+            a, b = seg["a"], seg["b"]
+            mtype = str(seg.get("type", "cut"))
+            if mtype == "cut":
+                cut_segs.append((a, b))
+            elif mtype in ("rapid", "retract"):
+                rapid_segs.append((a, b))
+            else:
+                other_segs.append((a, b))
+        self.scene.set_polyline("path_cut", cut_segs, (0.12, 0.56, 1.0), width=2.6)
+        self.scene.set_polyline("path_rapid", rapid_segs, (0.95, 0.62, 0.10), width=1.2)
+        self.scene.set_polyline("path_other", other_segs, (0.95, 0.45, 0.10), width=2.2)
+
+    def _build_ui(self) -> None:
+        parent = self.parent_widget
+        if parent is None:
+            try:
+                parent = Gui.getMainWindow()
+            except Exception:
+                parent = None
+        if parent is None:
+            return
+        self.info_bar = siminfo.SimInfoBar(parent)
+        self.info_bar.show()
+        self.info_bubble = siminfo.make_hint_label(
+            parent,
+            "Clique no percurso: a ferramenta vai para o ponto (sem animação). ← → andam ponto a ponto. Esc sai.",
+        )
+        self.hint_label = siminfo.make_hint_label(parent, "Sem colisão")
+        self._layout_overlays()
+        try:
+            parent.installEventFilter(self)
+        except Exception:
+            pass
+
+    def _layout_overlays(self) -> None:
+        if self.parent_widget is None:
+            self.parent_widget = self.info_bar.parentWidget() if self.info_bar is not None else None
+        parent = self.parent_widget
+        if parent is None:
+            return
+        try:
+            pw, ph = parent.width(), parent.height()
+        except Exception:
+            return
+        if self.info_bar is not None:
+            self.info_bar.setGeometry(0, max(0, ph - 30), pw, 30)
+            self.info_bar.raise_()
+        if self.info_bubble is not None:
+            self.info_bubble.setFixedWidth(300)
+            self.info_bubble.move(max(10, pw - 320), 70)
+            self.info_bubble.show()
+            self.info_bubble.raise_()
+        if self.hint_label is not None:
+            self.hint_label.setFixedWidth(300)
+            self.hint_label.move(max(10, pw - 320), max(100, ph - 150))
+            self.hint_label.show()
+            self.hint_label.raise_()
+
+    def _update_tool_scene(self, result: dict[str, Any]) -> None:
+        if self.scene is None or not self.scene.available():
+            return
+        solids = simcol.group_solids(result.get("solids", {}))
+        colliding = set(result.get("colliding", []))
+        colors = {
+            "cut": (1.0, 0.54, 0.12) if "cut" not in colliding else (0.90, 0.12, 0.12),
+            "shank": (0.78, 0.82, 0.86) if "shank" not in colliding else (0.90, 0.12, 0.12),
+            "holder": (0.33, 0.38, 0.43) if "holder" not in colliding else (0.90, 0.12, 0.12),
+        }
+        trans = {"cut": 0.35, "shank": 0.55, "holder": 0.30}
+        for name in ("cut", "shank", "holder"):
+            shape = solids.get(name)
+            if shape is not None:
+                self.scene.set_shape(f"tool_{name}", shape, colors[name], transparency=trans[name], tolerance=0.4)
+            else:
+                self.scene.set_empty(f"tool_{name}")
+
+    # ------------------------------------------------------------ posição
+    def _update_position(self, world: tuple[float, float, float], wcs: tuple[float, float, float],
+                         point_index: int, move_index: int) -> None:
+        self.current_world = world
+        self.current_wcs = wcs
+        self.current_index = int(point_index)
+        self.current_move_index = int(move_index)
+        self.last_collision = simcol.check_tool_collision(
+            self.part_shape, self.tool, world, family=self.family, holder=self.holder,
+        )
+        self._update_tool_scene(self.last_collision)
+        info = simpath.move_info(self.operation, self.current_move_index,
+                                 self.current_index, max(1, len(self.points)))
+        if self.info_bar is not None:
+            self.info_bar.set_info(info, wcs, self.last_collision)
+        self._update_hint(self.last_collision)
+
+    def _update_hint(self, result: dict[str, Any]) -> None:
+        if self.hint_label is None:
+            return
+        if result.get("collision"):
+            names = []
+            for n in result.get("colliding", []):
+                names.append({"cut": "corte", "shank": "haste", "holder": "suporte"}.get(n, n))
+            text = "Colisão: " + ", ".join(names) + ". A parte que colide fica vermelha."
+        else:
+            dists = result.get("distances") or {}
+            parts = []
+            for key, label in (("shank", "haste"), ("holder", "suporte")):
+                if key in dists and dists[key] < 1e9:
+                    parts.append(f"{label} a {dists[key]:.1f} mm")
+            text = "Agora: sem colisão" + ((" · " + ", ".join(parts) + " da peça") if parts else "")
+        self.hint_label.setText(text)
+        self.hint_label.setStyleSheet(
+            ("background-color:#FDECEC; color:#7F1D1D; border:1px solid #F0A8A8; border-radius:5px;"
+             " padding:6px 10px; font-size:12px;") if result.get("collision") else
+            ("background-color:#FFF8E1; color:#4A3B00; border:1px solid #E2C56B; border-radius:5px;"
+             " padding:6px 10px; font-size:12px;")
+        )
+        if self.hint_label is not None:
+            self.hint_label.setVisible(True)
+            self.hint_label.raise_()
+
+    def set_point(self, index: int) -> None:
+        if not self.points:
+            return
+        index = max(0, min(len(self.points) - 1, int(index)))
+        p = self.points[index]
+        self._update_position(tuple(p["global"]), (float(p["x"]), float(p["y"]), float(p["z"])),
+                              index, int(p.get("move", 0)))
+
+    def step(self, delta: int) -> None:
+        self.set_point(self.current_index + int(delta))
+
+    def pick_at_screen(self, sx: float, sy: float) -> bool:
+        target = (float(sx), float(sy))
+        hit = simpath.nearest_path_point(self.path, self.project, target, max_px=8.0)
+        if hit is not None:
+            seg = hit["segment"]
+            world = tuple(float(v) for v in hit["point"])
+            wcs = tuple(float(v) for v in hit["wcs"])
+            # ponto exato no segmento clicado (não só no vértice)
+            t = float(hit["t"])
+            p0, p1 = seg.get("p0", {}), seg.get("p1", {})
+            pt_index = int(p0.get("index", 0))
+            if t >= 0.5:
+                pt_index = int(p1.get("index", pt_index))
+            self._update_position(world, wcs, pt_index, int(seg.get("move", 0)))
+            return True
+        # Clique fora do percurso: tenta mostrar coordenadas da peça/aresta clicada.
+        self._pick_part(target)
+        return False
+
+    def _pick_part(self, target: tuple[float, float]) -> None:
+        if self.view is None:
+            return
+        info = None
+        try:
+            info = self.view.getObjectInfo((int(round(target[0])), int(round(target[1]))))
+        except Exception:
+            info = None
+        if not info:
+            return
+        try:
+            x, y, z = float(info.get("x", 0.0)), float(info.get("y", 0.0)), float(info.get("z", 0.0))
+            obj_name = str(info.get("Object", "") or info.get("object", ""))
+            comp = str(info.get("Component", "") or info.get("component", ""))
+            text = f"Clique na peça: X {x:.3f} Y {y:.3f} Z {z:.3f}"
+            if obj_name:
+                text += f" · {obj_name}"
+            if comp:
+                text += f" · {comp}"
+            self.last_pick_text = text
+            if self.info_bubble is not None:
+                self.info_bubble.setText(text)
+        except Exception:
+            pass
+
+    def info_text(self) -> str:
+        return self.info_bar.plain_text() if self.info_bar is not None else self._fallback_info_text()
+
+    def _fallback_info_text(self) -> str:
+        info = simpath.move_info(self.operation, self.current_move_index, self.current_index,
+                                 max(1, len(self.points)))
+        family = info["family"]
+        x, y, z = self.current_wcs
+        coords = f"X {2*x:.3f} Z {z:.3f}" if family == "turning" else f"X {x:.3f} Y {y:.3f} Z {z:.3f}"
+        status = "Colisão" if self.last_collision.get("collision") else "Sem colisão"
+        return (f"{info['operation']} | T{int(info['tool_number']):02d} {info['tool']} | "
+                f"Ponto {self.current_index + 1}/{max(1, len(self.points))} | {info['move_label']} | "
+                f"{coords} | F {info['feed']:g} | S {info['rpm']:g} | {status}")
+
+    # ------------------------------------------------------------- eventos
+    def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802
+        try:
+            etype = event.type()
+            if etype == QtCore.QEvent.KeyPress:
+                key = event.key()
+                if key == QtCore.Qt.Key_Escape:
+                    self.close()
+                    return True
+                if key in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right):
+                    self.step(-1 if key == QtCore.Qt.Key_Left else 1)
+                    return True
+            elif etype == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
+                self._press_pos = (float(event.position().x()), float(event.position().y()))
+            elif etype == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
+                pos = (float(event.position().x()), float(event.position().y()))
+                if self._press_pos is not None and math.hypot(pos[0] - self._press_pos[0], pos[1] - self._press_pos[1]) <= 3.0:
+                    self.pick_at_screen(pos[0], pos[1])
+                self._press_pos = None
+            elif etype in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
+                self._layout_overlays()
+        except Exception:
+            pass
+        return False
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        if self._event_installed and self._widget is not None:
+            try:
+                self._widget.removeEventFilter(self)
+            except Exception:
+                pass
+        if self.parent_widget is not None:
+            try:
+                self.parent_widget.removeEventFilter(self)
+            except Exception:
+                pass
+        for w in (self.info_bar, self.info_bubble, self.hint_label):
+            if w is not None:
+                try:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
+                except Exception:
+                    pass
+        self.info_bar = None
+        self.info_bubble = None
+        self.hint_label = None
+        if self.scene is not None:
+            try:
+                self.scene.cleanup()
+            except Exception:
+                pass
+            self.scene = None
+        global _ACTIVE_SESSION
+        if _ACTIVE_SESSION is self:
+            _ACTIVE_SESSION = None
+
+
+def verify_position(operation: Any, parent: Any | None = None, **kwargs: Any) -> VerifyPositionSession:
+    global _ACTIVE_SESSION
+    if _ACTIVE_SESSION is not None and not _ACTIVE_SESSION.closed:
+        try:
+            _ACTIVE_SESSION.close()
+        except Exception:
+            pass
+    session = VerifyPositionSession(operation, parent=parent, **kwargs)
+    _ACTIVE_SESSION = session
+    return session
+
+
+def active_session() -> Any:
+    return _ACTIVE_SESSION

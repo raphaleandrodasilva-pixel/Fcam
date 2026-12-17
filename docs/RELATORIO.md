@@ -24,7 +24,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Etapa | Situação | Resumo |
 |---|---|---|
 | Parte 1 — Abas/faixa | FEITO | `fcam/ribbon.py`, comandos por estratégia, filtros por família, setup compatível, ícones próprios, menu em submenus; testes atualizados. |
-| Parte 2 — V1 | NÃO FEITO | — |
+| Parte 2 — V1 | FEITO (núcleo + integração GUI) | `fcam/sim/`: interpolação de retas/arcos/hélices, projeção/clique no percurso, barra de informação, colisão na posição (corte por volume; haste/suporte por toque), sessão temporária Coin3D, sem criar objetos no documento. |
 | Parte 2 — V2 | NÃO FEITO | — |
 | Parte 2 — V3 | NÃO FEITO | — |
 | Parte 2 — V4 | NÃO FEITO | — |
@@ -88,6 +88,56 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
 - Capturas: `FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh` gera
   `ribbon_fresamento.png`, `ribbon_torneamento.png`, `ribbon_fio.png`.
+
+### Parte 2 — V1: verificar posição (FEITO)
+
+**Feito**
+- Novo pacote `fcam/sim/`:
+  - `path.py`: interpolação de retas, arcos G2/G3 (planos XY e XZ do torno)
+    e hélices/rosca; `point_on_move`, `build_path`, `nearest_path_point`
+    (clique a até 8 px, interpola no ponto clicado do segmento, não só no
+    vértice), `move_info` (operação, ferramenta, ponto, tipo, F, S).
+  - `collision.py`: sólidos 3D temporários da ferramenta por revolução
+    (reta, esférica, toroidal, broca, chanfro; pescoço, haste e suporte; no
+    torno inserto + suporte), colisão na posição: corte por volume comum
+    acima da tolerância, haste/suporte por qualquer toque; distâncias até a
+    peça; `ensure_holder` pede as dimensões do suporte se a biblioteca não as
+    tiver (sem alterar o documento).
+  - `scene.py`: nós temporários Coin3D (`SoSeparator`/`SoSwitch`) na vista
+    do FreeCAD, removidos no `cleanup()`; peça, bruto transparente,
+    trajetória e ferramenta com cores por componente (vermelho ao colidir).
+  - `info.py`: barra escura inferior (Operação | Ferramenta | Ponto | Corte |
+    coordenadas | F | S | colisão) com botão Copiar; no torno X em diâmetro
+    e Z.
+  - `verify.py`: `VerifyPositionSession`/`verify_position` com clique no
+    percurso, setas ←/→, Esc, dica flutuante, clique fora do percurso tenta
+    pegar coordenadas/face via `getObjectInfo`, sem bloquear rotação/zoom.
+- Comando `Fcam_VerifyPosition` registrado e ligado às duas abas de ações
+  (Fresamento/Torneamento; Fio idem, pois é o mesmo verificador).
+- Testes: `tests/test_sim.py` (meio de reta e de arco, hélice com Z, colisão
+  tangente sem colisão, invasão 0,5 mm como colisão de corte, parede alta
+  como colisão de haste/suporte, sólidos de torno) e `tests/gui_smoke.py`
+  (barra de informação, navegação, fechar sem criar objetos no documento).
+- `scripts/test.sh`: 96 testes OK; `scripts/test_ui.sh` e
+  `scripts/test_gui.sh` OK.
+
+**Parcial / não feito**
+- A projeção usa câmera perspectiva/ortográfica do Coin por cálculo próprio;
+  em vista sem GL/offscreen o teste cobre a matemática de projeção/seleção e
+  a barra, não o picking real por pixel em tela física.
+- Clique na peça via `getObjectInfo` depende do FreeCAD; se indisponível,
+  simplesmente não mostra o ponto clicado.
+- Captura visual real do V1 na tela ainda a gerar junto com V2 (pendente de
+  ambiente com GL; capturas offscreen podem sair sem contexto 3D).
+
+**Decisões**
+- Colisão de corte usa volume comum > 1e-3 mm³ (tangência não colide);
+  haste/suporte colidem ao toque (distância ≤ 1e-4 ou volume > 1e-7).
+- O verificador não altera o documento: sólidos Coin são temporários e o
+  suporte informado fica só na sessão.
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
 
 ## Limitações conhecidas (herdadas de `fb845a8`)
 

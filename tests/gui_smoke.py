@@ -354,6 +354,32 @@ try:
     assert bcolor == (0.85, 0.12, 0.62), bcolor
     viewport_preview.clear_toolpath(ops[0])
 
+    # V1 — Verificar posição: barra de informação, navegação e limpeza sem tocar no documento.
+    import json as _json
+    from fcam.sim import verify as sim_verify
+
+    ops[0].ToolpathJson = _json.dumps({
+        "moves": [
+            {"type": "rapid", "x": 0.0, "y": 0.0, "z": 10.0},
+            {"type": "cut", "x": 10.0, "y": 0.0, "z": 0.0},
+            {"type": "retract", "x": 10.0, "y": 0.0, "z": 10.0},
+        ],
+        "origin": [0.0, 0.0, 0.0],
+    })
+    ops[0].Status = "Gerada"
+    objects_before = [o.Name for o in doc.Objects]
+    verify_session = sim_verify.verify_position(ops[0], parent=window, ask_holder=False, install_events=False)
+    assert verify_session.info_bar is not None
+    verify_session.set_point(2)
+    txt = verify_session.info_text()
+    for expected in (ops[0].Label, "Ponto 3/", "Corte", "X", "Y", "Z", "F", "S", "Sem colisão"):
+        assert expected in txt, (expected, txt)
+    verify_session.step(-1)
+    assert "Ponto 2/" in verify_session.info_text(), verify_session.info_text()
+    verify_session.close()
+    assert [o.Name for o in doc.Objects] == objects_before, "Verificar posição não pode criar objetos no documento"
+    assert not verify_session.closed is False
+
     # Trocar de bancada esconde a faixa; voltar para Fcam mostra de novo.
     if "PartWorkbench" in workbenches:
         Gui.activateWorkbench("PartWorkbench")
