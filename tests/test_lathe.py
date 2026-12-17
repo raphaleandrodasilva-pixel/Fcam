@@ -174,6 +174,51 @@ class LatheBaseTest(unittest.TestCase):
         self.assertIn(f"X{linear['x'] * 2:.3f}".rstrip("0").rstrip("."), text)
         self.assertIn(f"Z{linear['z']:.3f}".rstrip("0").rstrip("."), text)
 
+    def test_t5_thread_g76_example_internal_and_spring(self):
+        thread_tool = camdoc.add_tool(self.doc, lathe_tool_data("lathe_thread_tool", 8, nose=0.1, pitch=1.5), self.job, setup=self.setup)
+        op = self._op("lathe_thread", tool=thread_tool, passes={
+            "thread_mode": "external", "thread_diameter": 10.0, "thread_pitch": 1.5,
+            "lathe_thread_length": 20.0, "thread_starts": 1, "lathe_thread_finish_passes": 1,
+            "lathe_thread_chamfer": 0, "lathe_thread_spring_passes": 0,
+            "lathe_thread_clearance": 2.0,
+        }, linking={"lead_in_type": "none", "lead_out_type": "none"})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        # Altura ISO externa 0,6134 x P => P920 e Ø menor 8,16 para M10x1,5.
+        self.assertAlmostEqual(res["thread_height"], 0.6134 * 1.5, places=4)
+        self.assertAlmostEqual(res["x_final_diameter"], 10.0 - 2 * 0.6134 * 1.5, places=4)
+        text = lpost.fanuc_lathe_gcode(op)
+        self.assertIn("G76 P010060 Q100 R0.05", text)
+        self.assertIn("G76 X8.16 Z-20.0 P920 Q300 F1.5", text)
+        self.assertIn("G97 S", text)
+        self.assertNotIn("G96", text)
+        # Interna usa 0,5413 x P e X final no diâmetro nominal.
+        p2 = opp.merge_parameters(op.Proxy.get_parameters(op))
+        p2["passes"].update({"thread_mode": "internal", "thread_diameter": 10.0, "thread_pitch": 1.5})
+        op.Proxy.set_parameters(op, p2)
+        ri = tpv.generate_operation(op)
+        self.assertTrue(ri["ok"], ri.get("error"))
+        self.assertAlmostEqual(ri["thread_height"], 0.5413 * 1.5, places=4)
+        self.assertAlmostEqual(ri["x_final_diameter"], 10.0, places=4)
+        ti = lpost.fanuc_lathe_gcode(op)
+        self.assertIn(f"G76 X10.00 Z-20.0 P{int(round(0.5413 * 1.5 * 1000))} Q300 F1.5", ti)
+        self.assertIn("G97 S", ti)
+        self.assertNotIn("G96", ti)
+        # Passo, comprimento, entradas e passadas vazias afetam a trajetória/saída.
+        p2 = opp.merge_parameters(op.Proxy.get_parameters(op))
+        p2["passes"].update({"thread_mode": "external", "thread_pitch": 2.0, "lathe_thread_length": 25.0,
+                             "thread_starts": 2, "lathe_thread_spring_passes": 1})
+        op.Proxy.set_parameters(op, p2)
+        r2 = tpv.generate_operation(op)
+        self.assertTrue(r2["ok"], r2.get("error"))
+        self.assertEqual(r2["passes"], 3)  # 2 entradas + 1 passada vazia
+        t2 = lpost.fanuc_lathe_gcode(op)
+        self.assertEqual(t2.count("G76 P"), 3)
+        self.assertIn("Z-25.0", t2)
+        self.assertIn("F2", t2)
+        # Ferramenta de rosca: campos de identificação e RPM fixo preservados.
+        self.assertIn("G50 S", t2)
+
     def test_t4_groove_and_partoff(self):
         # Canal no Ø40: largura 9, ferramenta 3, sobreposição, quebra-cavaco e temporização.
         groove = camdoc.add_tool(self.doc, lathe_tool_data("lathe_groove_tool", 7, nose=0.2, width=3.0), self.job, setup=self.setup)

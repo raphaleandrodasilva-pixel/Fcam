@@ -660,6 +660,86 @@ def generate_lathe_partoff(operation: Any, doc: Any | None = None) -> dict[str, 
     }
 
 
+def generate_lathe_thread(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, kind = _prepare(operation, doc)
+    passes_cfg = params.get("passes", {})
+    cd = _cutting_data(tool)
+    mode = str(passes_cfg.get("thread_mode", "external") or "external")
+    internal = mode == "internal"
+    nominal = _fnum(passes_cfg.get("thread_diameter"), 0.0)
+    if nominal <= 0.0:
+        nominal = _fnum(tool.get("diameter"), 0.0)
+    if nominal <= 0.0:
+        raise ToolpathError("Informe o diâmetro nominal da rosca (maior que zero).")
+    pitch = _fnum(passes_cfg.get("thread_pitch"), _fnum(tool.get("pitch"), 1.5) or 1.5)
+    if pitch <= 0.0:
+        raise ToolpathError("O passo da rosca precisa ser maior que zero.")
+    length = _fnum(passes_cfg.get("lathe_thread_length"), 20.0)
+    if length <= 0.0:
+        raise ToolpathError("O comprimento da rosca precisa ser maior que zero.")
+    clearance = max(0.0, _fnum(passes_cfg.get("lathe_thread_clearance"), 2.0))
+    starts = max(1, int(passes_cfg.get("thread_starts", 1) or 1))
+    finish = max(1, min(99, int(passes_cfg.get("lathe_thread_finish_passes", 1) or 1)))
+    chamfer = max(0, min(99, int(passes_cfg.get("lathe_thread_chamfer", 0) or 0)))
+    spring = max(0, min(99, int(passes_cfg.get("lathe_thread_spring_passes", 0) or 0)))
+    angle = 60
+    height = (0.5413 if internal else 0.6134) * pitch
+    z_end = -length
+    if internal:
+        minor = nominal - 2.0 * height
+        if minor <= 0.0:
+            raise ToolpathError("O diâmetro interno da rosca ficou nulo/negativo.")
+        x_final = nominal
+        x_start = max(0.1, minor / 2.0)
+    else:
+        x_final = nominal - 2.0 * height
+        if x_final <= 0.0:
+            raise ToolpathError("O diâmetro menor da rosca ficou nulo/negativo.")
+        x_start = nominal / 2.0 + clearance
+    p_micron = int(round(height * 1000.0))
+    line1 = f"G76 P{finish:02d}{chamfer:02d}{angle:02d} Q100 R0.05"
+    g50 = int(cd["max_rpm"])
+    rpm = int(cd["rpm"] or min(cd["max_rpm"], 1200))
+    feed = pitch
+    moves: list[dict[str, Any]] = []
+    z_clear = max(clearance, float(ctx["stock_top"]) + clearance)
+    _add_rapid(moves, x_start, z_clear)
+    total = starts + spring
+    for idx in range(total):
+        # Z do início: folga de aceleração antes da rosca; cada entrada usa o
+        # mesmo alvo Z (a defasagem angular é feita no controle pela entrada).
+        _add_rapid(moves, x_start, z_clear)
+        z_line = z_end
+        line2 = f"G76 X{x_final:.2f} Z{z_line:.1f} P{p_micron} Q300 F{feed:.3g}"
+        mv = {
+            "type": "thread_pass", "x": round(x_final / 2.0 if not internal else nominal / 2.0, 4),
+            "y": 0.0, "z": round(z_line, 4), "feed": feed,
+            "g76_line1": line1, "g76_line2": line2,
+            "thread_start": idx + 1 if idx < starts else 0,
+            "spring": idx >= starts,
+        }
+        moves.append(mv)
+    _add_rapid(moves, x_start, z_clear)
+    _audit_lathe(moves, ctx, heights)
+    summary = op.computed_summary(params, tool, tpv.stock_context_for_setup(setup), setup=setup)
+    warnings = list(summary.get("warnings", []))
+    if not internal and str(tool.get("type", "")) != "lathe_thread_tool":
+        warnings.append("Rosca externa gerada com ferramenta que não é de rosca do torno.")
+    return {
+        "kind": "lathe_thread", "moves": moves, "warnings": warnings,
+        "levels": [round(z_end, 4)], "passes": total,
+        "thread_mode": mode, "thread_diameter": round(nominal, 4),
+        "thread_pitch": round(pitch, 4), "thread_length": round(length, 4),
+        "thread_starts": starts, "thread_finish_passes": finish,
+        "thread_chamfer": chamfer, "thread_spring_passes": spring,
+        "thread_height": round(height, 5), "x_final_diameter": round(x_final, 4),
+        "spindle_mode": "rpm", "rpm": rpm, "g50": g50,
+        "cut_length": round(length * starts, 3), "origin": _origin(ctx),
+        "feed_per_rev": feed, "surface_speed": cd["surface_speed"], "max_rpm": cd["max_rpm"],
+        "g76_line1": line1, "g76_line2": f"G76 X{x_final:.2f} Z{z_end:.1f} P{p_micron} Q300 F{feed:.3g}",
+    }
+
+
 def generate_lathe(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     kind = str(getattr(operation, "Kind", "") or "")
     try:

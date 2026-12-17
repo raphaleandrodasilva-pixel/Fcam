@@ -247,6 +247,11 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "lathe_groove_finish": True,
         "lathe_partoff_z": -10.0,
         "lathe_partoff_feed_reduction": 0.5,
+        "lathe_thread_length": 20.0,
+        "lathe_thread_clearance": 2.0,
+        "lathe_thread_finish_passes": 1,
+        "lathe_thread_chamfer": 0,
+        "lathe_thread_spring_passes": 0,
     },
     "linking": {
         "lead_in_type": "arc",
@@ -288,6 +293,9 @@ _INT_FIELDS = {
     ("passes", "smoothing"),
     ("passes", "tab_count"),
     ("passes", "thread_starts"),
+    ("passes", "lathe_thread_finish_passes"),
+    ("passes", "lathe_thread_chamfer"),
+    ("passes", "lathe_thread_spring_passes"),
     ("passes", "engrave_passes"),
 }
 _FLOAT_FIELDS = {
@@ -341,6 +349,11 @@ _FLOAT_FIELDS = {
     ("passes", "lathe_groove_peck_depth"),
     ("passes", "lathe_partoff_z"),
     ("passes", "lathe_partoff_feed_reduction"),
+    ("passes", "lathe_thread_length"),
+    ("passes", "lathe_thread_clearance"),
+    ("passes", "lathe_thread_finish_passes"),
+    ("passes", "lathe_thread_chamfer"),
+    ("passes", "lathe_thread_spring_passes"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -769,6 +782,13 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A profundidade de quebra-cavaco do canal não pode ser negativa.")
     if not (0.05 <= float(passes.get("lathe_partoff_feed_reduction", 0.5)) <= 1.0):
         errors.append("A redução de avanço do corte precisa estar entre 5% e 100%.")
+    if float(passes.get("lathe_thread_length", 20.0)) <= 0.0:
+        errors.append("O comprimento da rosca do torno precisa ser maior que zero.")
+    for key, label in (("lathe_thread_finish_passes", "passes de acabamento da rosca"),
+                       ("lathe_thread_chamfer", "chanfro da rosca"),
+                       ("lathe_thread_spring_passes", "passadas vazias da rosca")):
+        if int(passes.get(key, 0)) < 0 or int(passes.get(key, 0)) > 99:
+            errors.append(f"O campo {label} precisa estar entre 0 e 99.")
     if float(passes.get("tab_width", 4.0)) < 0.0:
         errors.append("A largura das abas não pode ser negativa.")
     if float(passes.get("tab_height", 2.0)) < 0.0:

@@ -80,10 +80,12 @@ def _tool_setup(operation: Any) -> dict[str, Any]:
     }
 
 
-def _spindle_lines(ts: dict[str, Any]) -> list[str]:
+def _spindle_lines(ts: dict[str, Any], force_rpm: int | None = None) -> list[str]:
     cd = ts["cd"]
     lines = [f"G50 S{int(cd['max_rpm'])}"]
-    if cd["speed_mode"] == "rpm" and cd["rpm"] > 0:
+    if force_rpm is not None:
+        lines.append(f"G97 S{int(force_rpm)} M03")
+    elif cd["speed_mode"] == "rpm" and cd["rpm"] > 0:
         lines.append(f"G97 S{int(cd['rpm'])} M03")
     else:
         lines.append(f"G96 S{int(round(cd['surface_speed']))} M03")
@@ -133,7 +135,10 @@ def _operation_lines(operation: Any, index: int | None = None) -> tuple[list[str
     prefix = f"{index}. " if index is not None else ""
     lines = [f"({prefix}{str(getattr(operation, 'Label', 'Operação')).replace('(', '[').replace(')', ']')} - {operations.op_type_label(kind)})"]
     lines.append(ts["t_code"])
-    lines.extend(_spindle_lines(ts))
+    force_rpm = int(data.get("rpm", 0)) if kind == "lathe_thread" else None
+    if kind == "lathe_thread" and not force_rpm:
+        force_rpm = ts["cd"]["rpm"] or min(ts["cd"]["max_rpm"], 1200)
+    lines.extend(_spindle_lines(ts, force_rpm=force_rpm))
     lines.extend(_move_lines(data.get("moves", []), ts))
     # G76 can't be inside G01 context; generator emits only thread passes.
     lines.extend(_coolant_off(ts))
@@ -152,7 +157,10 @@ def fanuc_lathe_gcode(operation: Any, *, program_number: int | None = None) -> s
     lines.append("G21 G18 G40 G80 G99")
     lines.append("G28 U0 W0")
     lines.append(ts["t_code"])
-    lines.extend(_spindle_lines(ts))
+    force_rpm = int(data.get("rpm", 0)) if kind == "lathe_thread" else None
+    if kind == "lathe_thread" and not force_rpm:
+        force_rpm = ts["cd"]["rpm"] or min(ts["cd"]["max_rpm"], 1200)
+    lines.extend(_spindle_lines(ts, force_rpm=force_rpm))
     lines.extend(_move_lines(data.get("moves", []), ts))
     lines.extend(_coolant_off(ts))
     lines.append("M05")
