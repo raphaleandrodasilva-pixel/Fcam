@@ -1,19 +1,585 @@
-"""V2–V4: simulação 3D com painel, remoção de material e colisões no percurso."""
+"""V2: simulação 3D na vista do FreeCAD com painel de controle estilo Fusion."""
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
-from .verify import VerifyPositionSession
+try:
+    from PySide6 import QtCore, QtGui, QtWidgets
+except ImportError:  # pragma: no cover
+    from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
+
+import FreeCAD as App
+import FreeCADGui as Gui
+
+from .. import document as camdoc
+from . import collision as simcol
+from . import path as simpath
+from . import scene as simscene
+from . import verify as simverify
+
+try:
+    from pivy import coin
+except Exception:  # pragma: no cover
+    coin = None  # type: ignore
 
 
-class Simulation3DSession(VerifyPositionSession):
-    """Base da simulação 3D; V2/V3/V4 evoluem esta classe nas próximas etapas."""
+_PANEL_STYLE = (
+    "QWidget#FcamSimPanel { background:#FFFFFF; border:1px solid #C7D2DF; border-radius:10px; }"
+    "QWidget#FcamSimPanel QLabel { color:#26384B; font-size:12px; }"
+    "QWidget#FcamSimPanel QLabel#SimSection { color:#52657A; font-weight:700; font-size:11px; }"
+    "QWidget#FcamSimPanel QCheckBox { color:#26384B; font-size:12px; spacing:5px; }"
+    "QWidget#FcamSimPanel QRadioButton { color:#26384B; font-size:12px; spacing:4px; }"
+    "QWidget#FcamSimPanel QComboBox { background:#FFFFFF; color:#26384B; border:1px solid #C7D2DF;"
+    " border-radius:4px; padding:3px 6px; }"
+    "QPushButton { background:#FFFFFF; color:#26384B; border:1px solid #C7D2DF; border-radius:5px;"
+    " padding:4px 8px; }"
+    "QPushButton:hover { background:#E8F2FF; border-color:#8CBEEE; }"
+    "QPushButton#SimPlay { background:#0B6FD6; color:#FFFFFF; border-color:#0B6FD6; font-weight:700; }"
+)
+_BAR_STYLE = (
+    "QWidget#FcamSimPlayback { background:#FFFFFF; border:1px solid #C7D2DF; border-radius:10px; }"
+    "QPushButton { background:#FFFFFF; color:#26384B; border:1px solid #C7D2DF; border-radius:5px;"
+    " padding:3px 7px; font-weight:700; }"
+    "QPushButton#SimPlay { background:#0B6FD6; color:#FFFFFF; border-color:#0B6FD6; }"
+    "QLabel { color:#26384B; font-size:12px; }"
+    "QSlider::groove:horizontal { height:5px; background:#DCE6F2; border-radius:2px; }"
+    "QSlider::sub-page:horizontal { background:#0B6FD6; border-radius:2px; }"
+    "QSlider::handle:horizontal { width:12px; margin:-4px 0; border-radius:6px; background:#0B6FD6; }"
+)
 
-    def __init__(self, operation: Any, *args: Any, **kwargs: Any):
-        kwargs.setdefault("ask_holder", False)
-        super().__init__(operation, *args, **kwargs)
+
+class SimControlPanel(QtWidgets.QWidget):
+    def __init__(self, session: Any, parent: Any):
+        super().__init__(parent)
+        self.session = session
+        self.setObjectName("FcamSimPanel")
+        self.setStyleSheet(_PANEL_STYLE)
+        self.setFixedWidth(255)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(4)
+        title = QtWidgets.QLabel("Simulação")
+        title.setStyleSheet("font-size:15px; font-weight:700; color:#0B6FD6;")
+        layout.addWidget(title)
+
+        def section(text: str) -> None:
+            lbl = QtWidgets.QLabel(text)
+            lbl.setObjectName("SimSection")
+            layout.addSpacing(5)
+            layout.addWidget(lbl)
+
+        section("MOSTRAR")
+        self.show_tool_check = QtWidgets.QCheckBox("Ferramenta")
+        self.show_shank_check = QtWidgets.QCheckBox("Haste")
+        self.show_holder_check = QtWidgets.QCheckBox("Suporte")
+        self.show_part_check = QtWidgets.QCheckBox("Peça")
+        self.show_stock_check = QtWidgets.QCheckBox("Bruto")
+        for cb in (self.show_tool_check, self.show_shank_check, self.show_holder_check,
+                   self.show_part_check, self.show_stock_check):
+            cb.setChecked(True)
+            cb.toggled.connect(self._on_option_changed)
+            layout.addWidget(cb)
+
+        section("BRUTO")
+        self.stock_solid_radio = QtWidgets.QRadioButton("Sólido")
+        self.stock_transparent_radio = QtWidgets.QRadioButton("Transparente")
+        self.stock_hidden_radio = QtWidgets.QRadioButton("Oculto")
+        self.stock_transparent_radio.setChecked(True)
+        row = QtWidgets.QHBoxLayout()
+        for rb in (self.stock_solid_radio, self.stock_transparent_radio, self.stock_hidden_radio):
+            rb.toggled.connect(self._on_option_changed)
+            row.addWidget(rb)
+        layout.addLayout(row)
+
+        section("TRAJETÓRIA")
+        self.path_all_radio = QtWidgets.QRadioButton("Toda")
+        self.path_current_radio = QtWidgets.QRadioButton("Até a posição atual")
+        self.path_hidden_radio = QtWidgets.QRadioButton("Oculta")
+        self.path_all_radio.setChecked(True)
+        for rb in (self.path_all_radio, self.path_current_radio, self.path_hidden_radio):
+            rb.toggled.connect(self._on_option_changed)
+            layout.addWidget(rb)
+        self.show_rapids_check = QtWidgets.QCheckBox("Mostrar rápidos")
+        self.show_rapids_check.setChecked(True)
+        self.show_rapids_check.toggled.connect(self._on_option_changed)
+        layout.addWidget(self.show_rapids_check)
+
+        section("ALCANCE")
+        self.scope_combo = QtWidgets.QComboBox()
+        self.scope_combo.addItem("Operação selecionada", "selected")
+        self.scope_combo.addItem("Todas as operações do setup", "setup")
+        self.scope_combo.currentIndexChanged.connect(self._on_scope_changed)
+        layout.addWidget(self.scope_combo)
+        layout.addStretch(1)
+        # aliases usados em testes
+        self.stock_mode_group = (self.stock_solid_radio, self.stock_transparent_radio, self.stock_hidden_radio)
+
+    def _on_option_changed(self, *_args: Any) -> None:
+        self.session._apply_panel_options()
+
+    def _on_scope_changed(self, *_args: Any) -> None:
+        self.session.set_scope(str(self.scope_combo.currentData() or "selected"))
+
+
+class SimPlaybackBar(QtWidgets.QWidget):
+    def __init__(self, session: Any, parent: Any):
+        super().__init__(parent)
+        self.session = session
+        self.setObjectName("FcamSimPlayback")
+        self.setStyleSheet(_BAR_STYLE)
+        self.setFixedHeight(38)
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(10, 4, 10, 4)
+        layout.setSpacing(5)
+        self.start_btn = QtWidgets.QPushButton("⏮")
+        self.prev_btn = QtWidgets.QPushButton("◀")
+        self.play_btn = QtWidgets.QPushButton("▶")
+        self.play_btn.setObjectName("SimPlay")
+        self.next_btn = QtWidgets.QPushButton("▶|")
+        self.end_btn = QtWidgets.QPushButton("⏭")
+        self.start_btn.setToolTip("Início")
+        self.prev_btn.setToolTip("Voltar um")
+        self.play_btn.setToolTip("Play/Pausa")
+        self.next_btn.setToolTip("Avançar um")
+        self.end_btn.setToolTip("Fim")
+        self.start_btn.clicked.connect(session.goto_start)
+        self.prev_btn.clicked.connect(lambda: session.step(-1))
+        self.play_btn.clicked.connect(session.toggle_play)
+        self.next_btn.clicked.connect(lambda: session.step(1))
+        self.end_btn.clicked.connect(session.goto_end)
+        for btn in (self.start_btn, self.prev_btn, self.play_btn, self.next_btn, self.end_btn):
+            layout.addWidget(btn)
+        self.slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.slider.setMinimum(0)
+        self.slider.setMaximum(max(0, len(session.points) - 1))
+        self.slider.valueChanged.connect(self._on_slider)
+        layout.addWidget(self.slider, 1)
+        self.progress_label = QtWidgets.QLabel("0%")
+        layout.addWidget(self.progress_label)
+        layout.addWidget(QtWidgets.QLabel("velocidade"))
+        self.speed_spin = QtWidgets.QDoubleSpinBox()
+        self.speed_spin.setRange(0.25, 50.0)
+        self.speed_spin.setDecimals(2)
+        self.speed_spin.setSingleStep(0.5)
+        self.speed_spin.setValue(4.0)
+        self.speed_spin.setSuffix("x")
+        self.speed_spin.setFixedWidth(68)
+        self.speed_spin.valueChanged.connect(self._on_speed)
+        layout.addWidget(self.speed_spin)
+        self._syncing = False
+
+    def _on_slider(self, value: int) -> None:
+        if self._syncing:
+            return
+        self.session.set_point(int(value))
+
+    def _on_speed(self, value: float) -> None:
+        self.session.set_speed(float(value))
+
+    def sync(self, index: int, total: int) -> None:
+        self._syncing = True
+        self.slider.blockSignals(True)
+        self.slider.setMaximum(max(0, total - 1))
+        self.slider.setValue(max(0, min(total - 1, index)))
+        self.slider.blockSignals(False)
+        self._syncing = False
+        pct = 0 if total <= 1 else int(round(100.0 * index / (total - 1)))
+        self.progress_label.setText(f"{pct}% · velocidade {self.speed_spin.value():g}x")
+        self.play_btn.setText("⏸" if self.session.playing else "▶")
+
+
+def _op_context(operation: Any) -> dict[str, Any]:
+    setup = getattr(operation, "Setup", None)
+    model = getattr(setup, "Model", None) if setup is not None else None
+    tool = simverify._tool_data(operation)
+    return {
+        "operation": operation,
+        "setup": setup,
+        "tool": tool,
+        "part_shape": getattr(model, "Shape", None) if model is not None else None,
+        "stock_shape": simscene.stock_shape_for_setup(setup) if setup is not None else None,
+        "family": "turning" if str(getattr(operation, "Kind", "") or "").startswith("lathe_") else "milling",
+    }
+
+
+class Simulation3DSession(simverify.VerifyPositionSession):
+    """V2: simulação 3D com painel (mostrar, bruto, trajetória, controles, alcance)."""
+
+    def __init__(self, operation: Any, parent: Any | None = None, *, view: Any | None = None,
+                 ask_holder: bool = False, holder: dict[str, Any] | None = None,
+                 install_ui: bool = True, install_events: bool = True, scope: str = "selected"):
+        self.playing = False
+        self.speed = 4.0
+        self.scope = str(scope or "selected")
+        self.panel: Any | None = None
+        self.playback_bar: Any | None = None
+        self._timer: Any | None = None
+        self._scope_ops: list[Any] = [operation]
+        self._scope_paths: list[dict[str, Any]] = []
+        self._scope_contexts: list[dict[str, Any]] = []
+        self._combined = False
+        # Opções do painel (V2).
+        self._show_tool = True
+        self._show_shank = True
+        self._show_holder = True
+        self._show_part = True
+        self._show_stock = True
+        self._stock_mode = "transparent"
+        self._path_mode = "all"
+        self._show_rapids = True
+        self._v3_cut_tracker = None
+        self._v4_issues: list[dict[str, Any]] = []
+        super().__init__(operation, parent=parent, view=view, ask_holder=ask_holder, holder=holder,
+                         install_ui=False, install_events=install_events)
+        self._build_simulation_ui(parent)
+        if install_ui:
+            self._layout_overlays()
+        if self.points:
+            self.set_point(0)
+
+    # ----------------------------------------------------------- painel V2
+    def _parent(self) -> Any:
+        if self.parent_widget is None:
+            try:
+                self.parent_widget = Gui.getMainWindow()
+            except Exception:
+                self.parent_widget = None
+        return self.parent_widget
+
+    def _build_simulation_ui(self, parent: Any | None) -> None:
+        parent = parent or self._parent()
+        if parent is None:
+            return
+        self.parent_widget = parent
+        # Reaproveita a barra de informação do V1.
+        if self.info_bar is None:
+            from . import info as siminfo
+
+            self.info_bar = siminfo.SimInfoBar(parent)
+            self.info_bar.show()
+        self.panel = SimControlPanel(self, parent)
+        self.panel.show()
+        self.playback_bar = SimPlaybackBar(self, parent)
+        self.playback_bar.show()
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(60)
+        self._timer.timeout.connect(self._on_tick)
+        try:
+            parent.installEventFilter(self)
+        except Exception:
+            pass
+        self._apply_panel_options()
+        self._update_playback()
+
+    def _layout_overlays(self) -> None:
+        super()._layout_overlays()
+        parent = self._parent()
+        if parent is None:
+            return
+        try:
+            pw, ph = parent.width(), parent.height()
+        except Exception:
+            return
+        if self.panel is not None:
+            ph_panel = min(360, max(260, self.panel.sizeHint().height()))
+            self.panel.setGeometry(max(10, pw - 275), 78, 255, ph_panel)
+            self.panel.raise_()
+        if self.playback_bar is not None:
+            w = min(720, max(420, pw - 380))
+            x = max(10, (pw - w) // 2 + 40)
+            self.playback_bar.setGeometry(x, max(36, ph - 80), w, 38)
+            self.playback_bar.raise_()
+        if self.info_bar is not None:
+            self.info_bar.setGeometry(0, max(0, ph - 30), pw, 30)
+            self.info_bar.raise_()
+
+    def _apply_panel_options(self) -> None:
+        if self.panel is not None:
+            self._show_tool = bool(self.panel.show_tool_check.isChecked())
+            self._show_shank = bool(self.panel.show_shank_check.isChecked())
+            self._show_holder = bool(self.panel.show_holder_check.isChecked())
+            self._show_part = bool(self.panel.show_part_check.isChecked())
+            self._show_stock = bool(self.panel.show_stock_check.isChecked())
+            if self.panel.stock_solid_radio.isChecked():
+                self._stock_mode = "solid"
+            elif self.panel.stock_hidden_radio.isChecked():
+                self._stock_mode = "hidden"
+            else:
+                self._stock_mode = "transparent"
+            if self.panel.path_hidden_radio.isChecked():
+                self._path_mode = "hidden"
+            elif self.panel.path_current_radio.isChecked():
+                self._path_mode = "current"
+            else:
+                self._path_mode = "all"
+            self._show_rapids = bool(self.panel.show_rapids_check.isChecked())
+        self._refresh_scene_visibility()
+        self._refresh_path_scene()
+        if self.scene is not None and self.scene.available():
+            if self._show_part and self.part_shape is not None:
+                self.scene.set_visible("part", True)
+            else:
+                self.scene.set_visible("part", False)
+            if self._show_stock and self._stock_mode != "hidden" and self.stock_shape is not None:
+                trans = 0.0 if self._stock_mode == "solid" else 0.72
+                self.scene.set_shape("stock", self.stock_shape, (0.92, 0.86, 0.66),
+                                     transparency=trans, tolerance=0.8, visible=True)
+                self.scene.set_visible("stock", True)
+            else:
+                self.scene.set_visible("stock", False)
+
+    def _refresh_scene_visibility(self) -> None:
+        if self.scene is None or not self.scene.available():
+            return
+        self.scene.set_visible("tool_cut", bool(self._show_tool))
+        self.scene.set_visible("tool_shank", bool(self._show_shank))
+        self.scene.set_visible("tool_holder", bool(self._show_holder))
+        self.scene.set_visible("part", bool(self._show_part))
+        if not self._show_stock or self._stock_mode == "hidden":
+            self.scene.set_visible("stock", False)
+
+    def _refresh_path_scene(self) -> None:
+        if self.scene is None or not self.scene.available():
+            return
+        if self._path_mode == "hidden":
+            for nm in ("path_cut", "path_rapid", "path_other"):
+                self.scene.set_visible(nm, False)
+            return
+        limit = None
+        if self._path_mode == "current":
+            limit = int(getattr(self, "current_index", 0))
+        cut, rapid, other = [], [], []
+        for seg in self.segments:
+            if limit is not None and int(seg.get("index", 0)) >= limit:
+                continue
+            mtype = str(seg.get("type", "cut"))
+            if mtype == "cut":
+                cut.append((seg["a"], seg["b"]))
+            elif mtype in ("rapid", "retract"):
+                rapid.append((seg["a"], seg["b"]))
+            else:
+                other.append((seg["a"], seg["b"]))
+        self.scene.set_polyline("path_cut", cut, (0.12, 0.56, 1.0), width=2.6,
+                                visible=(self._path_mode != "hidden"))
+        self.scene.set_polyline("path_rapid", rapid if self._show_rapids else [],
+                                (0.95, 0.62, 0.10), width=1.2,
+                                visible=(self._path_mode != "hidden" and self._show_rapids))
+        self.scene.set_polyline("path_other", other if self._show_rapids else [],
+                                (0.95, 0.45, 0.10), width=2.2,
+                                visible=(self._path_mode != "hidden" and self._show_rapids))
+
+    # --------------------------------------------------------- navegação
+    def _update_playback(self) -> None:
+        if self.playback_bar is not None:
+            self.playback_bar.sync(self.current_index, max(1, len(self.points)))
+
+    def _update_position(self, world: tuple[float, float, float], wcs: tuple[float, float, float],
+                         point_index: int, move_index: int) -> None:
+        super()._update_position(world, wcs, point_index, move_index)
+        self._refresh_scene_visibility()
+        if self._path_mode == "current":
+            self._refresh_path_scene()
+        self._update_playback()
+
+    def set_speed(self, value: float) -> None:
+        self.speed = max(0.25, min(50.0, float(value)))
+        if self.playback_bar is not None and abs(self.playback_bar.speed_spin.value() - self.speed) > 1e-9:
+            self.playback_bar.speed_spin.blockSignals(True)
+            self.playback_bar.speed_spin.setValue(self.speed)
+            self.playback_bar.speed_spin.blockSignals(False)
+        self._update_playback()
+
+    def goto_start(self) -> None:
+        self.pause()
+        self.set_point(0)
+
+    def goto_end(self) -> None:
+        self.pause()
+        self.set_point(max(0, len(self.points) - 1))
+
+    def toggle_play(self) -> None:
+        if self.playing:
+            self.pause()
+        else:
+            self.play()
+
+    def play(self) -> None:
+        if not self.points:
+            return
+        if self.current_index >= len(self.points) - 1:
+            self.set_point(0)
+        self.playing = True
+        if self._timer is not None:
+            self._timer.start()
+        self._update_playback()
+
+    def pause(self) -> None:
+        self.playing = False
+        if self._timer is not None:
+            self._timer.stop()
+        self._update_playback()
+
+    def _on_tick(self) -> None:
+        if not self.playing:
+            return
+        advance = max(1, int(round(self.speed)))
+        nxt = self.current_index + advance
+        if nxt >= len(self.points) - 1:
+            self.set_point(len(self.points) - 1)
+            self.pause()
+        else:
+            self.set_point(nxt)
+
+    def set_scope(self, scope: str) -> None:
+        scope = "setup" if str(scope) == "setup" else "selected"
+        if self.scope == scope:
+            return
+        self.pause()
+        self.scope = scope
+        self._rebuild_scope()
+
+    def _rebuild_scope(self) -> None:
+        if self.scope != "setup":
+            return
+        op = self.operation
+        job = next((o for o in getattr(op, "InList", []) if hasattr(o, "ActiveSetup")), None)
+        setup = getattr(op, "Setup", None)
+        ops = []
+        if job is not None:
+            for o in camdoc.job_operations(job):
+                if getattr(o, "Setup", None) == setup and str(getattr(o, "Status", "")) == "Gerada":
+                    ops.append(o)
+        if op not in ops:
+            ops.insert(0, op)
+        if len(ops) <= 1:
+            return
+        self._scope_ops = ops
+        self._scope_paths = []
+        self._scope_contexts = []
+        combined_points: list[dict[str, Any]] = []
+        combined_segments: list[dict[str, Any]] = []
+        for oi, op_i in enumerate(ops):
+            p = simpath.build_path(op_i)
+            ctx = _op_context(op_i)
+            self._scope_paths.append(p)
+            self._scope_contexts.append(ctx)
+            offset = len(combined_points)
+            for pi, pt in enumerate(p.get("points", [])):
+                q = dict(pt)
+                q["source_op"] = oi
+                q["source_index"] = pi
+                q["index"] = offset + pi
+                combined_points.append(q)
+            for seg in p.get("segments", []):
+                qs = dict(seg)
+                qs["index"] = len(combined_segments)
+                qs["source_op"] = oi
+                p0 = dict(qs["p0"])
+                p1 = dict(qs["p1"])
+                p0["source_op"] = oi
+                p1["source_op"] = oi
+                p0["source_index"] = p0.get("index", 0)
+                p1["source_index"] = p1.get("index", 0)
+                p0["index"] = offset + p0.get("source_index", 0)
+                p1["index"] = offset + p1.get("source_index", 0)
+                qs["p0"], qs["p1"] = p0, p1
+                combined_segments.append(qs)
+        if combined_points:
+            self._combined = True
+            self.path = {"points": combined_points, "segments": combined_segments,
+                         "origin": self.origin, "data": self.path.get("data", {})}
+            self.points = combined_points
+            self.segments = combined_segments
+            if self.playback_bar is not None:
+                self.playback_bar.slider.setMaximum(max(0, len(self.points) - 1))
+            self.set_point(0)
+
+    def _select_source_context(self, point_index: int) -> None:
+        if not self._combined or not self.points:
+            return
+        idx = max(0, min(len(self.points) - 1, int(point_index)))
+        oi = int(self.points[idx].get("source_op", 0))
+        if 0 <= oi < len(self._scope_contexts):
+            ctx = self._scope_contexts[oi]
+            self._current_source_op = oi
+            self.operation = ctx["operation"]
+            self.setup = ctx["setup"]
+            self.tool = ctx["tool"]
+            self.part_shape = ctx["part_shape"]
+            self.stock_shape = ctx["stock_shape"]
+            self.family = ctx["family"]
+            self.holder = simcol.ensure_holder(self.tool, None, ask=False)
+
+    def set_point(self, index: int) -> None:
+        if not self.points:
+            return
+        idx = max(0, min(len(self.points) - 1, int(index)))
+        if self._combined:
+            self._select_source_context(idx)
+            p = self.points[idx]
+            src_move = int(p.get("move", 0))
+            self._update_position(tuple(p["global"]), (float(p["x"]), float(p["y"]), float(p["z"])),
+                                  idx, src_move)
+            # info bar com ponto combinado
+            if self.info_bar is not None:
+                info = simpath.move_info(self.operation, src_move, idx, max(1, len(self.points)))
+                self.info_bar.set_info(info, (float(p["x"]), float(p["y"]), float(p["z"])), self.last_collision)
+            self._update_playback()
+        else:
+            super().set_point(idx)
+
+    def pick_at_screen(self, sx: float, sy: float) -> bool:
+        if self._combined:
+            target = (float(sx), float(sy))
+            hit = simpath.nearest_path_point(self.path, self.project, target, max_px=8.0)
+            if hit is None:
+                self._pick_part(target)
+                return False
+            seg = hit["segment"]
+            world = tuple(float(v) for v in hit["point"])
+            wcs = tuple(float(v) for v in hit["wcs"])
+            pt_index = int(seg["p1"].get("index", 0)) if float(hit["t"]) >= 0.5 else int(seg["p0"].get("index", 0))
+            self._select_source_context(pt_index)
+            self._update_position(world, wcs, pt_index, int(seg.get("move", 0)))
+            self._update_playback()
+            return True
+        return super().pick_at_screen(sx, sy)
+
+    def _build_scene(self) -> None:
+        # O V2 pode ser instanciado antes do painel; a cena base é a mesma do V1.
+        super()._build_scene()
+
+    def close(self) -> None:
+        self.pause()
+        for w in (self.panel, self.playback_bar):
+            if w is not None:
+                try:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
+                except Exception:
+                    pass
+        self.panel = None
+        self.playback_bar = None
+        super().close()
 
 
 def simulate_3d(operation: Any, **kwargs: Any) -> Simulation3DSession:
-    return Simulation3DSession(operation, **kwargs)
+    global _ACTIVE_SIM
+    if _ACTIVE_SIM is not None and not getattr(_ACTIVE_SIM, "closed", True):
+        try:
+            _ACTIVE_SIM.close()
+        except Exception:
+            pass
+    session = Simulation3DSession(operation, **kwargs)
+    _ACTIVE_SIM = session
+    return session
+
+
+_ACTIVE_SIM: Any = None
+
+
+def active_simulation() -> Any:
+    return _ACTIVE_SIM

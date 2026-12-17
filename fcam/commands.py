@@ -363,14 +363,18 @@ class SimulateCommand:
         return True
 
     def Activated(self) -> None:
-        from .simulation import SimulationDialog
+        from .sim.playback import simulate_3d
 
         op = _selected_operation()
         if op is None:
             _status("Selecione uma operação CAM na árvore para simular.", 6000)
             return
-        dialog = SimulationDialog(op, parent=None)
-        dialog.exec_()
+        try:
+            window = Gui.getMainWindow()
+            simulate_3d(op, parent=window, install_events=True, ask_holder=True)
+            _status("Simulação 3D aberta na vista; use o painel à direita e Esc para sair.", 7000)
+        except Exception as exc:
+            _status(f"Não foi possível abrir a simulação 3D: {exc}", 8000)
 
 
 class PostFanucCommand:

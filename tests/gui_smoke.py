@@ -378,7 +378,71 @@ try:
     assert "Ponto 2/" in verify_session.info_text(), verify_session.info_text()
     verify_session.close()
     assert [o.Name for o in doc.Objects] == objects_before, "Verificar posição não pode criar objetos no documento"
-    assert not verify_session.closed is False
+    assert verify_session.closed is True
+
+    # V2 — simulação 3D com painel (mostrar/bruto/trajetória/controles/alcance).
+    from fcam.sim.playback import Simulation3DSession
+    sim = Simulation3DSession(ops[0], parent=window, ask_holder=False, install_events=False, scope="selected")
+    assert sim.panel is not None and sim.playback_bar is not None
+    assert sim.panel.show_tool_check.isChecked() and sim.panel.stock_transparent_radio.isChecked()
+    assert sim.playback_bar.slider.maximum() == len(sim.points) - 1
+    # Mostrar/ocultar ferramenta/haste/suporte/peça/bruto e trajetória refletem na cena.
+    sim.panel.show_shank_check.setChecked(False)
+    sim.panel.show_holder_check.setChecked(False)
+    sim.panel.show_tool_check.setChecked(False)
+    sim.panel.show_part_check.setChecked(False)
+    sim.panel.show_stock_check.setChecked(False)
+    process_events()
+    if sim.scene is not None and sim.scene.entry is not None:
+        for key in ("tool_shank", "tool_holder", "tool_cut", "part", "stock"):
+            if key in sim.scene.switches:
+                assert sim.scene.switches[key].whichChild.getValue() == -1, key
+    sim.panel.show_tool_check.setChecked(True)
+    sim.panel.show_stock_check.setChecked(True)
+    sim.panel.stock_solid_radio.setChecked(True)
+    sim.panel.stock_hidden_radio.setChecked(True)
+    sim.panel.path_hidden_radio.setChecked(True)
+    process_events()
+    if sim.scene is not None and sim.scene.entry is not None:
+        for key in ("stock", "path_cut"):
+            if key in sim.scene.switches:
+                assert sim.scene.switches[key].whichChild.getValue() == -1, key
+    sim.panel.path_all_radio.setChecked(True)
+    sim.panel.path_current_radio.setChecked(True)
+    sim.panel.show_rapids_check.setChecked(False)
+    process_events()
+    sim.panel.path_all_radio.setChecked(True)
+    sim.panel.show_rapids_check.setChecked(True)
+    # Controles: início, anterior, próximo, fim, play/pausa, slider e velocidade.
+    sim.goto_end()
+    assert sim.current_index == len(sim.points) - 1
+    sim.goto_start()
+    assert sim.current_index == 0
+    sim.playback_bar.next_btn.click()
+    assert sim.current_index >= 1
+    sim.playback_bar.prev_btn.click()
+    sim.playback_bar.slider.setValue(min(len(sim.points) - 1, 2))
+    assert sim.current_index >= 1
+    sim.set_speed(8.0)
+    assert abs(sim.playback_bar.speed_spin.value() - 8.0) < 1e-9
+    sim.play()
+    assert sim.playing
+    sim.pause()
+    assert not sim.playing
+    # Alcance: outra operação do mesmo setup entra no percurso combinado.
+    op2 = camdoc.add_operation(doc, "mill_face", job=job, setup=ops[0].Setup, tool=tool)
+    op2.ToolpathJson = _json.dumps({
+        "moves": [{"type": "rapid", "x": 0.0, "y": 0.0, "z": 8.0},
+                  {"type": "cut", "x": 5.0, "y": 5.0, "z": 0.0}],
+        "origin": [0.0, 0.0, 0.0],
+    })
+    op2.Status = "Gerada"
+    sim.panel.scope_combo.setCurrentIndex(sim.panel.scope_combo.findData("setup"))
+    process_events()
+    assert len(sim.points) >= len(verify_session.points)
+    sim.close()
+    assert sim.panel is None and sim.playback_bar is None
+    assert sim.closed
 
     # Trocar de bancada esconde a faixa; voltar para Fcam mostra de novo.
     if "PartWorkbench" in workbenches:

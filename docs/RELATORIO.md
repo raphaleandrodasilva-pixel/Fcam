@@ -25,7 +25,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 |---|---|---|
 | Parte 1 — Abas/faixa | FEITO | `fcam/ribbon.py`, comandos por estratégia, filtros por família, setup compatível, ícones próprios, menu em submenus; testes atualizados. |
 | Parte 2 — V1 | FEITO (núcleo + integração GUI) | `fcam/sim/`: interpolação de retas/arcos/hélices, projeção/clique no percurso, barra de informação, colisão na posição (corte por volume; haste/suporte por toque), sessão temporária Coin3D, sem criar objetos no documento. |
-| Parte 2 — V2 | NÃO FEITO | — |
+| Parte 2 — V2 | FEITO (núcleo + GUI) | Simulação 3D na vista com painel Mostrar/Bruto/Trajetória/Alcance, controles de reprodução, velocidade, slider, barra de informação, múltiplas operações do setup. |
 | Parte 2 — V3 | NÃO FEITO | — |
 | Parte 2 — V4 | NÃO FEITO | — |
 | Parte 3 — P1 | NÃO FEITO | — |
@@ -135,6 +135,46 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   haste/suporte colidem ao toque (distância ≤ 1e-4 ou volume > 1e-7).
 - O verificador não altera o documento: sólidos Coin são temporários e o
   suporte informado fica só na sessão.
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
+
+### Parte 2 — V2: simulação 3D com painel (FEITO)
+
+**Feito**
+- `fcam/sim/playback.py`:
+  - `Simulation3DSession` na vista do FreeCAD (nós temporários Coin3D)
+    com painel flutuante à direita (`SimControlPanel`): Mostrar (Ferramenta,
+    Haste, Suporte, Peça, Bruto), Bruto (Sólido/Transparente/Oculto),
+    Trajetória (Toda/Até a posição atual/Oculta), mostrar rápidos e Alcance
+    (Operação selecionada / Todas as operações do setup em ordem).
+  - Barra de reprodução (`SimPlaybackBar`): Início, voltar um, Play/Pausa,
+    avançar um, Fim, slider de posição e velocidade (0,25x–50x), com
+    temporizador e parada no fim.
+  - Barra de informação do V1 reutilizada, com coordenadas WCS e colisão na
+    posição; no torno X em diâmetro.
+  - `simulate_3d` fecha a sessão anterior antes de abrir outra; `close`
+    remove painel, barra, barra de informação e nós Coin3D.
+- `Fcam_Simulate` agora abre a simulação 3D (a classe legada
+  `SimulationDialog` foi mantida compatível para testes/chamadas antigas,
+  sem ser usada pelo comando).
+- Testes: `tests/gui_smoke.py` verifica painel, checkboxes/radios
+  (incluindo switches Coin3D quando disponíveis), trajetória até a posição,
+  rápidos, botões de navegação, slider, velocidade, play/pausa, troca de
+  alcance para duas operações do setup e fechamento.
+
+**Parcial / não feito**
+- O painel é um overlay Qt próprio, não um dock nativo do FreeCAD; o layout
+  segue o mockup (painel branco à direita e barra de reprodução embaixo).
+- O alcance “Todas as operações do setup” considera operações `Gerada` do
+  mesmo Setup; operações em rascunho/erro ficam fora.
+- Captura visual real em ambiente com GL ainda pendente de geração (testes
+  de GUI rodam offscreen sem contexto GL).
+
+**Decisões**
+- Mantida a classe `SimulationDialog` e `PathCanvas` antigos para não
+  quebrar chamadas/testes existentes; o comando de simulação e o fluxo novo
+  usam `simulate_3d`.
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
