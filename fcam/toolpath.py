@@ -1284,6 +1284,136 @@ def _effective_bottom(top: float, bottom: float, stock_axial: float, label: str 
     return target
 
 
+def _tab_centers(total: float, passes_cfg: dict[str, Any], warnings: list[str] | None = None) -> list[float]:
+    if total <= 1e-9:
+        return []
+    mode = str(passes_cfg.get("tab_mode", "count") or "count")
+    if mode == "positions":
+        raw = str(passes_cfg.get("tab_positions", "") or "")
+        tokens = [tok for tok in raw.replace(";", ",").replace(" ", ",").split(",") if tok.strip()]
+        centers: list[float] = []
+        for tok in tokens:
+            try:
+                ang = float(tok.strip())
+            except ValueError:
+                if warnings is not None:
+                    warnings.append(f"Posição de aba inválida ignorada: {tok!r}.")
+                continue
+            centers.append((ang % 360.0) / 360.0 * total)
+        return centers
+    try:
+        count = max(0, int(passes_cfg.get("tab_count", 0) or 0))
+        start_ang = float(passes_cfg.get("tab_angle", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        count, start_ang = 0, 0.0
+    if count <= 0:
+        return []
+    return [(((start_ang + 360.0 * i / count) % 360.0) / 360.0) * total for i in range(count)]
+
+
+def _tab_intervals(total: float, centers: list[float], width: float) -> list[tuple[float, float]]:
+    width = max(0.0, min(float(width), total * 0.9 / max(1, len(centers)) if centers else 0.0))
+    if width <= 1e-9 or not centers:
+        return []
+    half = width / 2.0
+    intervals: list[tuple[float, float]] = []
+    for c in sorted(centers):
+        lo, hi = c - half, c + half
+        if lo < 0.0:
+            intervals.append((0.0, max(0.0, hi)))
+            intervals.append((total + lo, total))
+        elif hi > total:
+            intervals.append((lo, total))
+            intervals.append((0.0, hi - total))
+        else:
+            intervals.append((lo, hi))
+    # Mescla intervalos sobrepostos
+    intervals.sort()
+    merged: list[tuple[float, float]] = []
+    for lo, hi in intervals:
+        if hi - lo <= 1e-9:
+            continue
+        if merged and lo <= merged[-1][1] + 1e-9:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _emit_tabbed_loop(moves: list[dict[str, Any]], path: list[tuple[float, float]], z: float,
+                      tab_top: float, intervals: list[tuple[float, float]], shape: str) -> tuple[float, float, float, float, float]:
+    """Percorre um laço fechado levantando a ferramenta sobre as abas (formas retangular/arredondada/triangular)."""
+    total = _path_total_length(path, True)
+    cut_len = 0.0
+    last = path[0]
+    prev = path[0]
+
+    def emit_pts(pts: list[tuple[float, float]], zz: float) -> None:
+        nonlocal cut_len, last, prev
+        for qx, qy in pts:
+            if math.hypot(qx - last[0], qy - last[1]) <= 1e-8 and abs(zz - z) < 1e-8:
+                continue
+            _add_move(moves, "cut", qx, qy, zz)
+            cut_len += math.hypot(qx - last[0], qy - last[1])
+            prev = last
+            last = (qx, qy)
+
+    cursor = 0.0
+    for lo, hi in intervals:
+        if lo > cursor + 1e-9:
+            seg = _path_between(path, True, cursor, lo - cursor)
+            if len(seg) == 1:
+                seg = [seg[0]]
+            emit_pts(seg, z)
+        # atravessa a aba
+        p_s = _path_between(path, True, lo, 0.0)[0]
+        p_e = _path_between(path, True, hi - 1e-7, 0.0)[0]
+        p_mid = _path_between(path, True, (lo + hi) / 2.0, 0.0)[0]
+        _add_move(moves, "cut", p_s[0], p_s[1], z)
+        if shape == "triangular":
+            _add_move(moves, "ramp", p_mid[0], p_mid[1], tab_top)
+            _add_move(moves, "ramp", p_e[0], p_e[1], z)
+            cut_len += math.hypot(p_mid[0] - p_s[0], p_mid[1] - p_s[1]) + 1.5 * math.hypot(p_e[0] - p_mid[0], p_e[1] - p_mid[1])
+            prev = p_mid
+            last = p_e
+        elif shape == "round":
+            _add_move(moves, "plunge", p_s[0], p_s[1], tab_top)
+            dx, dy = p_e[0] - p_s[0], p_e[1] - p_s[1]
+            chord = math.hypot(dx, dy)
+            if chord > 1e-9:
+                nx, ny = -dy / chord, dx / chord
+                bulge = chord * 0.35
+                for k in range(1, 5):
+                    t = k / 5.0
+                    bx = p_s[0] + (p_e[0] - p_s[0]) * t + nx * bulge * math.sin(math.pi * t)
+                    by = p_s[1] + (p_e[1] - p_s[1]) * t + ny * bulge * math.sin(math.pi * t)
+                    _add_move(moves, "cut", bx, by, tab_top + 0.0)
+                    cut_len += math.hypot(bx - last[0], by - last[1])
+                    prev, last = last, (bx, by)
+            _add_move(moves, "cut", p_e[0], p_e[1], tab_top)
+            _add_move(moves, "plunge", p_e[0], p_e[1], z)
+            cut_len += chord
+            prev = last
+            last = p_e
+        else:
+            _add_move(moves, "plunge", p_s[0], p_s[1], tab_top)
+            _add_move(moves, "cut", p_e[0], p_e[1], tab_top)
+            _add_move(moves, "plunge", p_e[0], p_e[1], z)
+            cut_len += math.hypot(p_e[0] - p_s[0], p_e[1] - p_s[1])
+            prev = p_s
+            last = p_e
+        cursor = hi
+    if cursor < total - 1e-9:
+        seg = _path_between(path, True, cursor, total - cursor)
+        emit_pts(seg, z)
+    # fecha no ponto inicial do laço
+    if math.hypot(last[0] - path[0][0], last[1] - path[0][1]) > 1e-8:
+        _add_move(moves, "cut", path[0][0], path[0][1], z)
+        cut_len += math.hypot(path[0][0] - last[0], path[0][1] - last[1])
+        prev, last = last, path[0]
+    return last[0], last[1], prev[0], prev[1], cut_len
+
+
 # ---------------------------------------------------------------------------
 # Contorno 2D / Chanfro 2D / Canal
 # ---------------------------------------------------------------------------
@@ -1339,6 +1469,18 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     rough_radial_stepover = float(passes_cfg.get("radial_rough_stepover", 0.0) or 0.0)
     tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
     smoothing = int(passes_cfg.get("smoothing", 0) or 0)
+    tabs_enabled = bool(passes_cfg.get("tabs", False))
+    tab_mode = str(passes_cfg.get("tab_mode", "count") or "count")
+    tab_width = float(passes_cfg.get("tab_width", 0.0) or 0.0)
+    tab_height = float(passes_cfg.get("tab_height", 0.0) or 0.0)
+    tab_shape = str(passes_cfg.get("tab_shape", "rect") or "rect")
+    tab_angle = float(passes_cfg.get("tab_angle", 0.0) or 0.0)
+    tab_positions = str(passes_cfg.get("tab_positions", "") or "")
+    taper_angle = float(passes_cfg.get("taper_angle", 0.0) or 0.0)
+    open_ext_start = float(passes_cfg.get("open_extension_start", 0.0) or 0.0)
+    open_ext_end = float(passes_cfg.get("open_extension_end", 0.0) or 0.0)
+    rest_machining = bool(passes_cfg.get("rest_machining", False))
+    rest_tool_diameter = float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0)
     lead_in_sweep = float(linking.get("lead_in_sweep_angle", 90.0) or 90.0)
     lead_out_sweep = float(linking.get("lead_out_sweep_angle", 90.0) or 90.0)
     lead_vertical = bool(linking.get("lead_vertical", True))
@@ -1386,9 +1528,11 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     last_x = 0.0
     last_y = 0.0
     last_z = 0.0
+    warnings: list[str] = []
 
     def emit_path_pass(path: list[tuple[float, float]], closed: bool, z: float, z_from: float,
-                       level_index: int, orientation_sign: float, use_ramp: bool) -> None:
+                       level_index: int, orientation_sign: float, use_ramp: bool,
+                       use_tabs: bool = False, tab_top: float | None = None) -> None:
         nonlocal cut_length, initialized, last_x, last_y, last_z
         if not path:
             return
@@ -1440,6 +1584,8 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             lead_in_done = True
         else:
             lead_in_done = False
+        if use_tabs and closed:
+            use_ramp = False
         if use_ramp:
             # lead-in na altura de entrada/rampa
             if not lead_in_done:
@@ -1460,7 +1606,16 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             else:
                 if len(lead_in) < 2 and z_from > z + 1e-9:
                     _add_move(moves, "plunge", start_xy[0], start_xy[1], z)
-            end_x, end_y, prev_x, prev_y, ln, end_dist = _append_flat_loop(moves, path, closed, z, 0.0)
+            if use_tabs and closed:
+                centers = _tab_centers(_path_total_length(path, True), passes_cfg, warnings)
+                intervals = _tab_intervals(_path_total_length(path, True), centers, tab_width)
+                tt = float(tab_top) if tab_top is not None else z + tab_height
+                end_x, end_y, prev_x, prev_y, ln = _emit_tabbed_loop(
+                    moves, path, z, tt, intervals, tab_shape
+                )
+                end_dist = 0.0
+            else:
+                end_x, end_y, prev_x, prev_y, ln, end_dist = _append_flat_loop(moves, path, closed, z, 0.0)
             cut_length += ln
         # sobreposição (overlap) opcional ao redor do início/fim
         if overlap > 0.0 and closed:
@@ -1517,6 +1672,13 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         if not closed and len(pts_model) < 2:
             raise ToolpathError("Contorno aberto selecionado inválido.")
         pts_wcs = [(x - origin_x, y - origin_y) for x, y in pts_model]
+        if not closed:
+            if open_ext_start > 1e-9 and len(pts_wcs) >= 2:
+                tx, ty = _unit(pts_wcs[0][0] - pts_wcs[1][0], pts_wcs[0][1] - pts_wcs[1][1])
+                pts_wcs = [(pts_wcs[0][0] + tx * open_ext_start, pts_wcs[0][1] + ty * open_ext_start)] + pts_wcs
+            if open_ext_end > 1e-9 and len(pts_wcs) >= 2:
+                tx, ty = _unit(pts_wcs[-1][0] - pts_wcs[-2][0], pts_wcs[-1][1] - pts_wcs[-2][1])
+                pts_wcs = pts_wcs + [(pts_wcs[-1][0] + tx * open_ext_end, pts_wcs[-1][1] + ty * open_ext_end)]
         pts_wcs = _apply_smoothing(pts_wcs, tolerance, smoothing, closed)
         chain_shift = (float(chain.get("z_wcs", base_top)) - ref_z) if len(chains) > 1 else 0.0
         top = base_top + chain_shift
@@ -1552,13 +1714,16 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 finish_stepover if finish_stepover > 0.0 else max(tool_radius * 0.5, 0.5)
             )
             radial_offsets = [rough_offset + sign * k * radial_step for k in range(rough_radial_passes)]
+            if rest_machining and rest_tool_diameter > 2.0 * tool_radius + 1e-9:
+                rest_delta = (rest_tool_diameter - 2.0 * tool_radius) / 2.0
+                radial_offsets.append(rough_offset + sign * rest_delta)
             for k in range(1, max(1, finish_passes)):
                 radial_offsets.append(rough_offset + sign * k * finish_stepover)
         else:
             radial_offsets = [rough_offset]
         prev_level = feed_z
         pass_index = 0
-        for offset in radial_offsets:
+        def path_for_offset(offset: float) -> list[tuple[float, float]]:
             base_poly = oriented
             try:
                 path = offset_contour(base_poly, offset) if closed else list(base_poly)
@@ -1568,9 +1733,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 path = list(reversed(_ccw(path)))
             elif closed:
                 path = _ccw(path)
-            # path para open: desloca pela normal? para open contorno, usar offset simples aproximado
             if not closed and abs(offset) > 1e-9:
-                # desloca a polilinha pela normal à direita (para fora em CCW) * orientation_sign
                 shifted = []
                 n = len(base_poly)
                 for i, (x, y) in enumerate(base_poly):
@@ -1580,27 +1743,37 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                     nx, ny = ty * orientation_sign, -tx * orientation_sign
                     shifted.append((x + nx * offset, y + ny * offset))
                 path = shifted
+            return path
+
+        tab_top = target_bottom + tab_height
+        for offset in radial_offsets:
             for li, z in enumerate(levels):
                 z_from = feed_z if (pass_index == 0 and li == 0) else prev_level
                 if z_from > z + 1e-9:
                     z_from = min(z_from, retract)
                 use_ramp = (ramp_type != "none") and (every_pass or li == 0)
-                emit_path_pass(path if closed else list(path), closed, z, z_from, li, orientation_sign, use_ramp)
+                z_offset = offset
+                if closed and taper_angle > 0.0:
+                    z_offset = offset - math.tan(math.radians(taper_angle)) * max(0.0, top - z)
+                path = path_for_offset(z_offset)
+                use_tabs = bool(tabs_enabled and closed and tab_height > 1e-9 and z < tab_top - 1e-9)
+                emit_path_pass(path if closed else list(path), closed, z, z_from, li, orientation_sign,
+                               use_ramp, use_tabs=use_tabs, tab_top=tab_top)
                 prev_level = z
                 pass_index += 1
         # Acabamento no fundo (separado dos passes radiais) + passe de mola.
         extra_bottom = bottom_finish_passes + (1 if spring_pass else 0)
         if extra_bottom > 0:
             final_offset = radial_offsets[-1]
-            try:
-                bottom_path = offset_contour(oriented, final_offset) if closed else list(oriented)
-            except ToolpathError:
-                bottom_path = list(oriented)
-            if closed:
-                bottom_path = list(reversed(_ccw(bottom_path))) if clockwise else _ccw(bottom_path)
+            if closed and taper_angle > 0.0:
+                final_offset -= math.tan(math.radians(taper_angle)) * max(0.0, top - target_bottom)
+            bottom_path = path_for_offset(final_offset)
+            use_tabs_b = bool(tabs_enabled and closed and tab_height > 1e-9
+                              and target_bottom < target_bottom + tab_height - 1e-9)
             for _ in range(extra_bottom):
                 emit_path_pass(bottom_path, closed, target_bottom, target_bottom,
-                               len(levels) - 1, orientation_sign, False)
+                               len(levels) - 1, orientation_sign, False,
+                               use_tabs=use_tabs_b, tab_top=target_bottom + tab_height)
                 prev_level = target_bottom
                 pass_index += 1
 
@@ -1609,7 +1782,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     _add_rapid(moves, last_x, last_y, clearance)
     _audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
-    warnings = list(summary.get("warnings", []))
+    warnings = list(summary.get("warnings", [])) + warnings
     if ramp_type == "helix" and helix_d > float(tool.get("diameter", 0.0)) + 1e-9:
         warnings.append(
             "O diâmetro da hélice é maior que o diâmetro da ferramenta; a entrada pode cortar além da trajetória."

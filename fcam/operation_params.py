@@ -55,6 +55,17 @@ DEPTH_ORDERS: dict[str, str] = {
     "by_depth": "Por profundidade",
 }
 
+TAB_MODES: dict[str, str] = {
+    "count": "Quantidade",
+    "positions": "Posições (graus)",
+}
+
+TAB_SHAPES: dict[str, str] = {
+    "rect": "Retangular",
+    "round": "Arredondada",
+    "triangular": "Triangular",
+}
+
 BOUNDARY_MODES: dict[str, str] = {
     "stock": "Bruto",
     "selection": "Seleção",
@@ -142,6 +153,19 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "depth_order": "by_region",
         "tolerance": 0.01,
         "smoothing": 0,
+        "tabs": False,
+        "tab_mode": "count",
+        "tab_count": 4,
+        "tab_width": 4.0,
+        "tab_height": 2.0,
+        "tab_shape": "rect",
+        "tab_angle": 0.0,
+        "tab_positions": "0, 90, 180, 270",
+        "taper_angle": 0.0,
+        "open_extension_start": 0.0,
+        "open_extension_end": 0.0,
+        "rest_machining": False,
+        "rest_tool_diameter": 0.0,
         "pass_direction": "x",
         "pass_mode": "zigzag",
         "drill_cycle": "drill",
@@ -187,6 +211,7 @@ _INT_FIELDS = {
     ("passes", "bottom_finish_passes"),
     ("passes", "radial_rough_passes"),
     ("passes", "smoothing"),
+    ("passes", "tab_count"),
 }
 _FLOAT_FIELDS = {
     ("cutting", "feed_per_tooth"),
@@ -199,6 +224,13 @@ _FLOAT_FIELDS = {
     ("passes", "finish_stepover"),
     ("passes", "radial_rough_stepover"),
     ("passes", "tolerance"),
+    ("passes", "tab_width"),
+    ("passes", "tab_height"),
+    ("passes", "tab_angle"),
+    ("passes", "taper_angle"),
+    ("passes", "open_extension_start"),
+    ("passes", "open_extension_end"),
+    ("passes", "rest_tool_diameter"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -364,6 +396,9 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     params["linking"]["lead_vertical"] = bool(params["linking"].get("lead_vertical", True))
     params["linking"]["keep_down"] = bool(params["linking"].get("keep_down", False))
     params["passes"]["spring_pass"] = bool(params["passes"].get("spring_pass", False))
+    params["passes"]["tabs"] = bool(params["passes"].get("tabs", False))
+    params["passes"]["rest_machining"] = bool(params["passes"].get("rest_machining", False))
+    params["passes"]["tab_positions"] = str(params["passes"].get("tab_positions", "") or "")
     for group, key in (("geometry", "side"), ("geometry", "direction"), ("geometry", "compensation"),
                        ("geometry", "boundary_mode"), ("geometry", "tool_position"),
                        ("linking", "lead_in_type"), ("linking", "lead_out_type"), ("linking", "ramp_type")):
@@ -372,7 +407,8 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     if params["linking"]["lead_out_same_as_in"] and params["linking"]["lead_in_type"] in LEAD_TYPES:
         params["linking"]["lead_out_type"] = params["linking"]["lead_in_type"]
     for key, options in (("pass_direction", PASS_DIRECTIONS), ("pass_mode", PASS_MODES),
-                         ("depth_order", DEPTH_ORDERS), ("drill_cycle", DRILL_CYCLES)):
+                         ("depth_order", DEPTH_ORDERS), ("tab_mode", TAB_MODES),
+                         ("tab_shape", TAB_SHAPES), ("drill_cycle", DRILL_CYCLES)):
         if params["passes"].get(key) not in options:
             params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
     return params
@@ -565,6 +601,26 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A tolerância não pode ser negativa.")
     if int(passes.get("smoothing", 0)) < 0:
         errors.append("A suavização não pode ser negativa.")
+    if passes.get("tab_mode", "count") not in TAB_MODES:
+        errors.append("Modo de posição das abas inválido.")
+    if passes.get("tab_shape", "rect") not in TAB_SHAPES:
+        errors.append("Forma das abas inválida.")
+    if int(passes.get("tab_count", 4)) < 0:
+        errors.append("A quantidade de abas não pode ser negativa.")
+    if float(passes.get("tab_width", 4.0)) < 0.0:
+        errors.append("A largura das abas não pode ser negativa.")
+    if float(passes.get("tab_height", 2.0)) < 0.0:
+        errors.append("A altura das abas não pode ser negativa.")
+    if not (-360.0 <= float(passes.get("tab_angle", 0.0)) <= 360.0):
+        errors.append("O ângulo inicial das abas precisa estar entre -360° e 360°.")
+    if not (0.0 <= float(passes.get("taper_angle", 0.0)) < 90.0):
+        errors.append("O ângulo de inclinação (taper) precisa estar entre 0° e 90°.")
+    if float(passes.get("open_extension_start", 0.0)) < 0.0:
+        errors.append("A extensão inicial do contorno aberto não pode ser negativa.")
+    if float(passes.get("open_extension_end", 0.0)) < 0.0:
+        errors.append("A extensão final do contorno aberto não pode ser negativa.")
+    if float(passes.get("rest_tool_diameter", 0.0)) < 0.0:
+        errors.append("O diâmetro da ferramenta anterior (usinagem de sobra) não pode ser negativo.")
     if passes.get("pass_direction") not in PASS_DIRECTIONS:
         errors.append("Direção do passe inválida.")
     if passes.get("pass_mode") not in PASS_MODES:

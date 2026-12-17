@@ -912,6 +912,52 @@ class OperationDialog(QtWidgets.QDialog):
         self.smoothing_spin = self._int_spin(0, 10, 1)
         self.smoothing_spin.setToolTip("Iterações de suavização Chaikin dos contornos (0 = desligada).")
         form.addRow("Suavização", self.smoothing_spin)
+        self.taper_angle_spin = self._spin(0.0, 89.0, 2, 0.5, "°")
+        self.taper_angle_spin.setToolTip("Inclinação (taper) das paredes do contorno em graus.")
+        form.addRow("Inclinação da parede", self.taper_angle_spin)
+        self.tabs_check = QtWidgets.QCheckBox("Abas de fixação (tabs)")
+        self.tabs_check.setToolTip("Deixa abas de material no contorno para segurar a peça.")
+        self.tabs_check.toggled.connect(self._on_changed)
+        form.addRow("", self.tabs_check)
+        self.tab_mode_combo = self._combo(op.TAB_MODES)
+        form.addRow("Posição das abas", self.tab_mode_combo)
+        self.tab_count_spin = self._int_spin(0, 50, 1)
+        self.tab_count_spin.setToolTip("Quantidade de abas distribuídas no perímetro (modo Quantidade).")
+        form.addRow("Quantidade de abas", self.tab_count_spin)
+        self.tab_positions_edit = QtWidgets.QLineEdit()
+        self.tab_positions_edit.setPlaceholderText("Ex.: 0, 90, 180, 270")
+        self.tab_positions_edit.setToolTip("Posições das abas em graus ao longo do perímetro (modo Posições).")
+        self.tab_positions_edit.textChanged.connect(self._on_changed)
+        form.addRow("Posições (graus)", self.tab_positions_edit)
+        self.tab_width_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.tab_width_spin.setToolTip("Largura de cada aba ao longo do contorno.")
+        form.addRow("Largura da aba", self.tab_width_spin)
+        self.tab_height_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
+        self.tab_height_spin.setToolTip("Altura da aba a partir do fundo da operação.")
+        form.addRow("Altura da aba", self.tab_height_spin)
+        self.tab_angle_spin = self._spin(-360.0, 360.0, 1, 5.0, "°")
+        self.tab_angle_spin.setToolTip("Ângulo inicial das abas no modo Quantidade.")
+        form.addRow("Ângulo inicial das abas", self.tab_angle_spin)
+        self.tab_shape_combo = self._combo(op.TAB_SHAPES)
+        form.addRow("Forma da aba", self.tab_shape_combo)
+        ext_row = QtWidgets.QHBoxLayout()
+        ext_row.setSpacing(8)
+        self.open_ext_start_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
+        self.open_ext_end_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
+        self.open_ext_start_spin.setToolTip("Extensão tangencial no início de contornos abertos.")
+        self.open_ext_end_spin.setToolTip("Extensão tangencial no fim de contornos abertos.")
+        ext_row.addWidget(QtWidgets.QLabel("Início"))
+        ext_row.addWidget(self.open_ext_start_spin, 1)
+        ext_row.addWidget(QtWidgets.QLabel("Fim"))
+        ext_row.addWidget(self.open_ext_end_spin, 1)
+        form.addRow("Extensão contorno aberto", ext_row)
+        self.rest_machining_check = QtWidgets.QCheckBox("Usinagem de sobra (rest machining)")
+        self.rest_machining_check.setToolTip("Gera passe extra de sobra com base no diâmetro da ferramenta anterior.")
+        self.rest_machining_check.toggled.connect(self._on_changed)
+        form.addRow("", self.rest_machining_check)
+        self.rest_tool_diameter_spin = self._spin(0.0, 1000.0, 2, 1.0, " mm")
+        self.rest_tool_diameter_spin.setToolTip("Diâmetro da ferramenta anterior (maior) para calcular a sobra.")
+        form.addRow("Ø ferramenta anterior", self.rest_tool_diameter_spin)
         self.pass_direction_combo = self._combo(op.PASS_DIRECTIONS)
         form.addRow("Direção do passe", self.pass_direction_combo)
         self.pass_mode_combo = self._combo(op.PASS_MODES)
@@ -1388,6 +1434,19 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_combo(self.depth_order_combo, params["passes"].get("depth_order", "by_region"))
         self.tolerance_spin.setValue(float(params["passes"].get("tolerance", 0.01)))
         self.smoothing_spin.setValue(int(params["passes"].get("smoothing", 0)))
+        self.tabs_check.setChecked(bool(params["passes"].get("tabs", False)))
+        self._set_combo(self.tab_mode_combo, params["passes"].get("tab_mode", "count"))
+        self.tab_count_spin.setValue(int(params["passes"].get("tab_count", 4)))
+        self.tab_positions_edit.setText(str(params["passes"].get("tab_positions", "")))
+        self.tab_width_spin.setValue(float(params["passes"].get("tab_width", 4.0)))
+        self.tab_height_spin.setValue(float(params["passes"].get("tab_height", 2.0)))
+        self.tab_angle_spin.setValue(float(params["passes"].get("tab_angle", 0.0)))
+        self._set_combo(self.tab_shape_combo, params["passes"].get("tab_shape", "rect"))
+        self.taper_angle_spin.setValue(float(params["passes"].get("taper_angle", 0.0)))
+        self.open_ext_start_spin.setValue(float(params["passes"].get("open_extension_start", 0.0)))
+        self.open_ext_end_spin.setValue(float(params["passes"].get("open_extension_end", 0.0)))
+        self.rest_machining_check.setChecked(bool(params["passes"].get("rest_machining", False)))
+        self.rest_tool_diameter_spin.setValue(float(params["passes"].get("rest_tool_diameter", 0.0)))
         self._set_combo(self.pass_direction_combo, params["passes"].get("pass_direction", "x"))
         self._set_combo(self.pass_mode_combo, params["passes"].get("pass_mode", "zigzag"))
         self._set_combo(self.drill_cycle_combo, params["passes"].get("drill_cycle", "drill"))
@@ -1649,6 +1708,19 @@ class OperationDialog(QtWidgets.QDialog):
                 "depth_order": str(self.depth_order_combo.currentData()),
                 "tolerance": float(self.tolerance_spin.value()),
                 "smoothing": int(self.smoothing_spin.value()),
+                "tabs": bool(self.tabs_check.isChecked()),
+                "tab_mode": str(self.tab_mode_combo.currentData()),
+                "tab_count": int(self.tab_count_spin.value()),
+                "tab_positions": self.tab_positions_edit.text(),
+                "tab_width": float(self.tab_width_spin.value()),
+                "tab_height": float(self.tab_height_spin.value()),
+                "tab_angle": float(self.tab_angle_spin.value()),
+                "tab_shape": str(self.tab_shape_combo.currentData()),
+                "taper_angle": float(self.taper_angle_spin.value()),
+                "open_extension_start": float(self.open_ext_start_spin.value()),
+                "open_extension_end": float(self.open_ext_end_spin.value()),
+                "rest_machining": bool(self.rest_machining_check.isChecked()),
+                "rest_tool_diameter": float(self.rest_tool_diameter_spin.value()),
                 "pass_direction": str(self.pass_direction_combo.currentData()),
                 "pass_mode": str(self.pass_mode_combo.currentData()),
                 "drill_cycle": str(self.drill_cycle_combo.currentData()),
@@ -2197,6 +2269,11 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "depth_order_combo", None), is_pocket)
         self._set_row_visible(pform, getattr(self, "tolerance_spin", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "smoothing_spin", None), is_contour_like or is_pocket)
+        for attr in ("taper_angle_spin", "tabs_check", "tab_mode_combo", "tab_count_spin",
+                     "tab_positions_edit", "tab_width_spin", "tab_height_spin", "tab_angle_spin",
+                     "tab_shape_combo", "open_ext_start_spin", "open_ext_end_spin",
+                     "rest_machining_check", "rest_tool_diameter_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "drill_cycle_combo", None), is_drill)
         self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)

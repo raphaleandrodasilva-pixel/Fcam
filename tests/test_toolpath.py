@@ -901,6 +901,76 @@ class ToolpathTest(unittest.TestCase):
         line = [(float(i), 0.0) for i in range(11)]
         self.assertLess(len(tpv._simplify_path(line, 0.01, False)), 11)
 
+    def test_loteB_tabs_taper_extensions_and_rest(self):
+        base_link = {"lead_in_type": "none", "lead_out_type": "none", "ramp_type": "none", "overlap": 0.0}
+        base_pass = {"multiple_depths": False, "finish_passes": 1, "stock_to_leave_radial": 0.0,
+                     "stock_to_leave_axial": 0.0, "tolerance": 0.0, "smoothing": 0,
+                     "radial_rough_passes": 1, "bottom_finish_passes": 0, "spring_pass": False}
+        # Abas: altura e forma alteram levantamentos; quantidade/posição alteram onde levanta.
+        shapes = {}
+        for shape, count, height in (("rect", 2, 2.0), ("round", 2, 2.0), ("triangular", 2, 2.0),
+                                     ("rect", 4, 2.0), ("rect", 2, 4.0)):
+            op = self._new_op(passes=dict(base_pass), linking=dict(base_link))
+            rp = {"tabs": True, "tab_mode": "count", "tab_count": count, "tab_width": 4.0,
+                  "tab_height": height, "tab_shape": shape, "tab_angle": 0.0}
+            res = self._params(op, passes=rp)
+            self.assertTrue(res["ok"], res.get("error"))
+            shapes[(shape, count, height)] = [(m["type"], round(m["x"], 2), round(m["y"], 2), round(m["z"], 2))
+                                              for m in res["moves"] if m["type"] in ("cut", "plunge", "ramp")]
+            if shape == "rect" and count == 2 and height == 2.0:
+                # Levanta até z = fundo (-11) + altura (2) = -9.
+                self.assertTrue(any(abs(m["z"] - (-9.0)) < 1e-3 for m in res["moves"]), res["levels"])
+        self.assertNotEqual(shapes[("rect", 2, 2.0)], shapes[("round", 2, 2.0)])
+        self.assertNotEqual(shapes[("rect", 2, 2.0)], shapes[("triangular", 2, 2.0)])
+        self.assertNotEqual(len(shapes[("rect", 2, 2.0)]), len(shapes[("rect", 4, 2.0)]))
+        self.assertNotEqual(shapes[("rect", 2, 2.0)], shapes[("rect", 2, 4.0)])
+        # Modo posições e aviso de posição inválida.
+        op = self._new_op(passes=dict(base_pass), linking=dict(base_link))
+        r_pos = self._params(op, passes={"tabs": True, "tab_mode": "positions",
+                                         "tab_positions": "0, 180, xyz", "tab_width": 5.0, "tab_height": 2.0})
+        self.assertTrue(r_pos["ok"], r_pos.get("error"))
+        self.assertTrue(any("aba inválida" in w for w in r_pos["warnings"]), r_pos["warnings"])
+        # Taper: níveis mais fundos ficam com offset menor (parede inclinada).
+        op = self._new_op(passes={"multiple_depths": True, "max_stepdown": 4.0, "taper_angle": 10.0,
+                                  "finish_passes": 1, "stock_to_leave_radial": 0.0, "stock_to_leave_axial": 0.0},
+                          linking=dict(base_link))
+        rt = self._params(op)
+        self.assertTrue(rt["ok"], rt.get("error"))
+        xs_by_z = {}
+        for m in rt["moves"]:
+            if m["type"] == "cut":
+                xs_by_z.setdefault(round(m["z"], 2), []).append(abs(m["x"]))
+        zs = sorted(xs_by_z, reverse=True)
+        self.assertGreaterEqual(len(zs), 2)
+        self.assertGreater(max(xs_by_z[zs[0]]), max(xs_by_z[zs[-1]]) + 0.5)
+        # Rest machining: passe extra mais afastado com a ferramenta anterior maior.
+        op = self._new_op(passes=dict(base_pass), linking=dict(base_link))
+        r0 = self._params(op)
+        max0 = max(abs(m["x"]) for m in r0["moves"] if m["type"] == "cut")
+        r_rest = self._params(op, passes={"rest_machining": True, "rest_tool_diameter": 16.0})
+        self.assertTrue(r_rest["ok"], r_rest.get("error"))
+        maxr = max(abs(m["x"]) for m in r_rest["moves"] if m["type"] == "cut")
+        self.assertGreater(maxr, max0 + 2.5)
+        # Extensão tangencial em contorno aberto.
+        opath = self.doc.addObject("Part::Feature", "CaminhoAberto")
+        opath.Shape = Part.makePolygon([App.Vector(10.0, 5.0, 10.0), App.Vector(40.0, 5.0, 10.0),
+                                        App.Vector(40.0, 25.0, 10.0)])
+        self.doc.recompute()
+        refs = [["CaminhoAberto", f"Edge{i + 1}"] for i in range(len(opath.Shape.Edges))]
+        op = self._new_op(passes=dict(base_pass), linking=dict(base_link))
+        op.Proxy.set_geometry(op, {"contour": {"refs": refs}})
+        r_ext0 = self._params(op)
+        self.assertTrue(r_ext0["ok"], r_ext0.get("error"))
+        r_ext = self._params(op, passes={"open_extension_start": 3.0, "open_extension_end": 4.0})
+        self.assertTrue(r_ext["ok"], r_ext.get("error"))
+        def bounds(res):
+            pts = [(m["x"], m["y"]) for m in res["moves"] if m["type"] == "cut"]
+            return (min(p[0] for p in pts), max(p[0] for p in pts),
+                    min(p[1] for p in pts), max(p[1] for p in pts))
+        b0, b1 = bounds(r_ext0), bounds(r_ext)
+        self.assertLess(b1[0], b0[0] - 1.0, (b0, b1))
+        self.assertGreater(b1[3], b0[3] + 1.0, (b0, b1))
+
 
 
 class DrillToolpathTest(unittest.TestCase):
