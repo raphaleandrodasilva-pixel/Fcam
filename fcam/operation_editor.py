@@ -2381,6 +2381,41 @@ class OperationDialog(QtWidgets.QDialog):
         ramp_outer.addLayout(ramp_form)
         layout.addWidget(ramp_group)
 
+        retract_group = QtWidgets.QGroupBox("Retração e distância de segurança")
+        retract_form = self._form((8, 8, 8, 6))
+        retract_form.setVerticalSpacing(5)
+        self.retract_policy_combo = self._combo(op.RETRACT_POLICIES)
+        self.retract_policy_combo.setToolTip(
+            "Política de retração entre passes/laços: completa sobe até a altura de retração; "
+            "mínima sobe até a distância de segurança acima do corte; mais curta usa ligação direta."
+        )
+        retract_form.addRow("Política de retração", self.retract_policy_combo)
+        self.safe_distance_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.safe_distance_spin.setToolTip("Distância de segurança acima do corte para retração mínima/mais curta.")
+        retract_form.addRow("Distância de segurança", self.safe_distance_spin)
+        retract_group.setLayout(retract_form)
+        self._retract_group = retract_group
+        layout.addWidget(retract_group)
+
+        feed_group = QtWidgets.QGroupBox("Avanços de ligação")
+        feed_form = self._form((8, 8, 8, 6))
+        feed_form.setVerticalSpacing(5)
+        self.lead_in_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.lead_in_feed_spin.setToolTip("Avanço das aproximações (lead-in); 0 = avanço de corte.")
+        feed_form.addRow("Entrada (lead-in)", self.lead_in_feed_spin)
+        self.lead_out_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.lead_out_feed_spin.setToolTip("Avanço dos afastamentos (lead-out); 0 = avanço de corte.")
+        feed_form.addRow("Saída (lead-out)", self.lead_out_feed_spin)
+        self.transition_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.transition_feed_spin.setToolTip("Avanço das transições (link); 0 = avanço de corte.")
+        feed_form.addRow("Transição", self.transition_feed_spin)
+        self.retract_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.retract_feed_spin.setToolTip("Avanço de retração (0 = retração em rápido G00).")
+        feed_form.addRow("Retração", self.retract_feed_spin)
+        feed_group.setLayout(feed_form)
+        self._link_feed_group = feed_group
+        layout.addWidget(feed_group)
+
         keep_group = QtWidgets.QGroupBox("Permanecer abaixo (keep tool down)")
         keep_form = self._form((8, 8, 8, 6))
         keep_form.setVerticalSpacing(5)
@@ -2684,6 +2719,13 @@ class OperationDialog(QtWidgets.QDialog):
         self.keep_down_check.setChecked(bool(linking.get("keep_down", False)))
         self.keep_down_distance_spin.setValue(float(linking.get("keep_down_distance", 50.0)))
         self.keep_down_lift_spin.setValue(float(linking.get("keep_down_lift", 0.5)))
+        if hasattr(self, "retract_policy_combo"):
+            self._set_combo(self.retract_policy_combo, linking.get("retract_policy", "full"))
+            self.safe_distance_spin.setValue(float(linking.get("safe_distance", 2.0)))
+            self.lead_in_feed_spin.setValue(float(params["cutting"].get("lead_in_feed", 0.0)))
+            self.lead_out_feed_spin.setValue(float(params["cutting"].get("lead_out_feed", 0.0)))
+            self.transition_feed_spin.setValue(float(params["cutting"].get("transition_feed", 0.0)))
+            self.retract_feed_spin.setValue(float(params["cutting"].get("retract_feed", 0.0)))
         self._sync_lead_out_same()
         self._apply_linking_points(linking)
         if hasattr(self, "diameter_min_spin"):
@@ -2933,6 +2975,10 @@ class OperationDialog(QtWidgets.QDialog):
                 "feed_per_tooth": float(self.fz_spin.value()),
                 "plunge_feed": float(self.plunge_feed_spin.value()),
                 "ramp_feed": float(self.ramp_feed_spin.value()),
+                "lead_in_feed": float(self.lead_in_feed_spin.value()),
+                "lead_out_feed": float(self.lead_out_feed_spin.value()),
+                "retract_feed": float(self.retract_feed_spin.value()),
+                "transition_feed": float(self.transition_feed_spin.value()),
                 "coolant": str(self.coolant_combo.currentData()),
             },
             "heights": heights,
@@ -3072,6 +3118,8 @@ class OperationDialog(QtWidgets.QDialog):
                 "keep_down": bool(self.keep_down_check.isChecked()),
                 "keep_down_distance": float(self.keep_down_distance_spin.value()),
                 "keep_down_lift": float(self.keep_down_lift_spin.value()),
+                "retract_policy": str(self.retract_policy_combo.currentData()),
+                "safe_distance": float(self.safe_distance_spin.value()),
                 "entry": self._collect_point_params("entry"),
                 "exit": self._collect_point_params("exit"),
             },
@@ -4069,10 +4117,13 @@ class OperationDialog(QtWidgets.QDialog):
             self._set_row_visible(pform, getattr(self, attr, None), is_engrave)
         self._set_row_visible(pform, getattr(self, "adaptive_load_spin", None), is_adaptive)
         # Só mostra na aba Ligações os campos que afetam a trajetória da estratégia.
-        lead_visible = is_contour_like
+        lead_visible = (is_contour_like or is_pocket or is_circle or is_adaptive or is_3d or is_face)
         for group in (getattr(self, "_lead_in_group", None), getattr(self, "_lead_out_group", None)):
             if group is not None:
                 group.setVisible(lead_visible)
+        for group in (getattr(self, "_retract_group", None), getattr(self, "_link_feed_group", None)):
+            if group is not None:
+                group.setVisible(not (is_lathe or is_wire))
         if hasattr(self, "_points_group"):
             self._points_group.setVisible(is_contour_like or is_drill)
             self._points_group.setTitle(
@@ -4091,7 +4142,7 @@ class OperationDialog(QtWidgets.QDialog):
                 or (is_3d and not is_3d_roughing and not is_3d_pencil)
             )
         try:
-            self.tabs.setTabVisible(4, not is_face)
+            self.tabs.setTabVisible(4, True)
         except Exception:
             pass
         # Drilling/Bore/Thread/Trace/Engrave não usam profundidades múltiplas nem sobremetal.

@@ -29,6 +29,12 @@ RAMP_TYPES: dict[str, str] = {
     "helix": "Helicoidal",
 }
 
+RETRACT_POLICIES: dict[str, str] = {
+    "full": "Completa (altura de retração)",
+    "minimal": "Mínima (distância de segurança sobre o corte)",
+    "shortest": "Mais curta (ligação direta na altura segura)",
+}
+
 SIDES: dict[str, str] = {
     "outside": "Fora do contorno",
     "inside": "Dentro do contorno",
@@ -204,6 +210,10 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "feed_per_tooth": 0.05,
         "plunge_feed": 300.0,
         "ramp_feed": 350.0,
+        "lead_in_feed": 0.0,
+        "lead_out_feed": 0.0,
+        "retract_feed": 0.0,
+        "transition_feed": 0.0,
         "coolant": "flood",
     },
     "heights": {
@@ -347,6 +357,8 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "keep_down": False,
         "keep_down_distance": 50.0,
         "keep_down_lift": 0.5,
+        "retract_policy": "full",
+        "safe_distance": 2.0,
         "entry": {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0},
         "exit": {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0},
     },
@@ -381,6 +393,10 @@ _FLOAT_FIELDS = {
     ("cutting", "feed_per_tooth"),
     ("cutting", "plunge_feed"),
     ("cutting", "ramp_feed"),
+    ("cutting", "lead_in_feed"),
+    ("cutting", "lead_out_feed"),
+    ("cutting", "retract_feed"),
+    ("cutting", "transition_feed"),
     ("passes", "max_stepdown"),
     ("passes", "stepover"),
     ("passes", "stock_to_leave_radial"),
@@ -465,6 +481,7 @@ _FLOAT_FIELDS = {
     ("linking", "ramp_angle"),
     ("linking", "ramp_length"),
     ("linking", "helix_diameter"),
+    ("linking", "safe_distance"),
 }
 
 
@@ -680,6 +697,8 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     # Quando "saída igual à entrada" está marcada, o tipo de saída espelha o da entrada.
     if params["linking"]["lead_out_same_as_in"] and params["linking"]["lead_in_type"] in LEAD_TYPES:
         params["linking"]["lead_out_type"] = params["linking"]["lead_in_type"]
+    if params["linking"].get("retract_policy") not in RETRACT_POLICIES:
+        params["linking"]["retract_policy"] = "full"
     for key, options in (("pass_direction", PASS_DIRECTIONS), ("pass_mode", PASS_MODES),
                          ("depth_order", DEPTH_ORDERS), ("tab_mode", TAB_MODES),
                          ("tab_shape", TAB_SHAPES), ("pocket_pattern", POCKET_PATTERNS),
@@ -847,6 +866,10 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("O avanço de mergulho não pode ser negativo.")
     if float(cutting.get("ramp_feed", 0.0)) < 0.0:
         errors.append("O avanço de rampa não pode ser negativo.")
+    for key, label in (("lead_in_feed", "entrada"), ("lead_out_feed", "saída"),
+                       ("retract_feed", "retração"), ("transition_feed", "transição")):
+        if float(cutting.get(key, 0.0) or 0.0) < 0.0:
+            errors.append(f"O avanço de {label} não pode ser negativo.")
     if cutting.get("coolant") not in COOLANTS:
         errors.append("Refrigeração inválida.")
 
@@ -1063,6 +1086,10 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A distância máxima para permanecer abaixo não pode ser negativa.")
     if float(linking.get("keep_down_lift", 0.0)) < 0.0:
         errors.append("A altura de levantamento (keep tool down) não pode ser negativa.")
+    if linking.get("retract_policy", "full") not in RETRACT_POLICIES:
+        errors.append("Política de retração inválida.")
+    if float(linking.get("safe_distance", 2.0)) < 0.0:
+        errors.append("A distância de segurança não pode ser negativa.")
     for which, label in (("entry", "entrada"), ("exit", "saída")):
         point = linking.get(which) or {}
         if point.get("mode") not in ("auto", "absolute", "point"):

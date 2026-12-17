@@ -141,3 +141,106 @@ class P1Stage1Test(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class P1Stage2Test(P1Stage1Test):
+    def _top_face_ref(self):
+        for i, face in enumerate(self.box.Shape.Faces):
+            try:
+                if abs(face.CenterOfMass.z - 10.0) < 1e-5 and face.normalAt(0, 0).z > 0.99:
+                    return ["Bloco", f"Face{i + 1}"]
+            except Exception:
+                continue
+        raise AssertionError("top face not found")
+
+    def test_retraction_policy_and_link_feeds_change_path_and_gcode(self):
+        full = tpv.operation_toolpath(self.op)
+        retract_full = [m for m in full["moves"] if m["type"] == "retract"]
+        self.assertTrue(retract_full)
+        max_full = max(m["z"] for m in retract_full)
+        p = self.op.Proxy.get_parameters(self.op)
+        p["linking"].update({"retract_policy": "minimal", "safe_distance": 1.5})
+        self.op.Proxy.set_parameters(self.op, p)
+        res_min = tpv.generate_operation(self.op)
+        self.assertTrue(res_min["ok"], res_min.get("error"))
+        retract_min = [m for m in res_min["moves"] if m["type"] == "retract"]
+        self.assertTrue(retract_min)
+        self.assertLess(min(m["z"] for m in retract_min), max_full - 0.1)
+        self.assertTrue(any(m["z"] < max_full - 0.1 for m in retract_min))
+        p["linking"]["retract_policy"] = "shortest"
+        self.op.Proxy.set_parameters(self.op, p)
+        res_short = tpv.generate_operation(self.op)
+        self.assertTrue(res_short["ok"], res_short.get("error"))
+        retract_short = [m for m in res_short["moves"] if m["type"] == "retract"]
+        self.assertLess(len(retract_short), len(retract_min))
+        p["cutting"].update({"lead_in_feed": 111.0, "lead_out_feed": 222.0,
+                             "retract_feed": 444.0, "transition_feed": 333.0})
+        p["linking"].update({"lead_in_type": "line", "lead_in_size": 2.0,
+                             "lead_out_type": "line", "lead_out_size": 2.0,
+                             "retract_policy": "full"})
+        self.op.Proxy.set_parameters(self.op, p)
+        res = tpv.generate_operation(self.op)
+        self.assertTrue(res["ok"], res.get("error"))
+        types = {m["type"] for m in res["moves"]}
+        self.assertIn("lead_in", types)
+        self.assertIn("lead_out", types)
+        g = post.fanuc_gcode(self.op)
+        self.assertIn("F111", g)
+        self.assertIn("F222", g)
+        self.assertIn("F444", g)
+
+    def test_facear_linking_tab_lead_in_out_and_feeds(self):
+        params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool),
+                                        tpv.stock_context_for_setup(self.setup))
+        params["linking"].update({"lead_in_type": "line", "lead_in_size": 3.0,
+                                  "lead_out_type": "line", "lead_out_size": 4.0,
+                                  "retract_policy": "full"})
+        face = camdoc.add_operation(self.doc, "mill_face", job=self.job, setup=self.setup,
+                                    tool=self.tool, parameters=params, label="Face P1")
+        res = tpv.generate_operation(face)
+        self.assertTrue(res["ok"], res.get("error"))
+        leads_in = [m for m in res["moves"] if m["type"] == "lead_in"]
+        leads_out = [m for m in res["moves"] if m["type"] == "lead_out"]
+        self.assertTrue(leads_in and leads_out)
+        params["linking"].update({"lead_in_type": "none", "lead_out_type": "none"})
+        face.Proxy.set_parameters(face, params)
+        res0 = tpv.generate_operation(face)
+        self.assertTrue(res0["ok"], res0.get("error"))
+        self.assertNotIn("lead_in", {m["type"] for m in res0["moves"]})
+        self.assertNotIn("lead_out", {m["type"] for m in res0["moves"]})
+
+    def test_adaptive_and_3d_lead_in_out(self):
+        from fcam import area_adaptive as aa
+        top = self._top_face_ref()
+        params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool),
+                                        tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({"adaptive_load": 40.0, "multiple_depths": False, "tolerance": 0.05})
+        params["heights"]["top"] = {"from": "stock_top", "offset": 0.0, "override": True}
+        params["linking"].update({"lead_in_type": "line", "lead_in_size": 3.0,
+                                  "lead_out_type": "line", "lead_out_size": 4.0,
+                                  "ramp_type": "none", "retract_policy": "full"})
+        op = camdoc.add_operation(self.doc, "mill_adaptive", job=self.job, setup=self.setup,
+                                  tool=self.tool, parameters=params)
+        op.Proxy.set_geometry(op, {"contour": {"refs": [top]}, "boundary_side": "inside"})
+        orig = aa.available
+        try:
+            aa.available = lambda: False  # type: ignore
+            res = tpv.generate_operation(op)
+        finally:
+            aa.available = orig
+        self.assertTrue(res["ok"], res.get("error"))
+        types = {m["type"] for m in res["moves"]}
+        self.assertIn("lead_in", types)
+        self.assertIn("lead_out", types)
+        params["cutting"]["transition_feed"] = 333.0
+        params["linking"].update({"lead_in_type": "none", "lead_out_type": "none"})
+        op.Proxy.set_parameters(op, params)
+        try:
+            aa.available = lambda: False  # type: ignore
+            res2 = tpv.generate_operation(op)
+        finally:
+            aa.available = orig
+        self.assertTrue(res2["ok"], res2.get("error"))
+        if any(m["type"] == "link" for m in res2["moves"]):
+            g = post.fanuc_gcode(op)
+            self.assertIn("F333", g)

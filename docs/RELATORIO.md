@@ -41,6 +41,33 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### P1-2 — Aba Ligações no Facear, retração/segurança, avanços de ligação e leads em Adaptive/3D
+
+**Feito**
+- Aba **Ligações** agora visível também no **Facear**, com os grupos de entrada/saída.
+- Novos campos persistentes (`linking`/`cutting`): `retract_policy` (**Completa**,
+  **Mínima**, **Mais curta**), `safe_distance`, e avanços próprios `lead_in_feed`,
+  `lead_out_feed`, `transition_feed`, `retract_feed` (0 = avanço de corte; retração
+  com avanço próprio sai como G01 em vez de G00).
+- `_apply_link_policy` reduz a altura dos deslocamentos entre cortes para
+  `max(z_anterior, z_próximo) + safe_distance` (limitada à retração) nas políticas
+  mínima/mais curta; a mais curta ainda elimina a subida de retração intermediária.
+- Facear ganhou **lead-in/lead-out** no início/fim de cada passe (comprimento do
+  campo, direção tangente ao passe) e o pós usa os avanços de ligação.
+- Adaptive e 3D (`mill_3d_*`) recebem `_apply_entry_exit_links` inserindo
+  movimentos `lead_in`/`lead_out` tangenciais nos blocos de corte.
+- **Testes**: `tests/test_p1_operations.py` prova que política de retração, distância
+  segura, feeds de ligação, lead do Facear e leads do Adaptive alteram movimentos e
+  G-code; `tests/ui_smoke.py` verifica aba Ligações no Facear e campos novos.
+
+**Simplificado / não feito**
+- O lead-in/lead-out no Facear, Adaptive e 3D é uma extensão linear tangente (os
+  tipos arco/perpendicular do contorno não são reproduzidos nessas estratégias).
+- A política de retração é uma transformação pós-geração pela altura dos cortes
+  anteriores/próximos (não verifica obstáculos intermediários); a política “mais
+  curta” difere da mínima por remover o movimento vertical de retração.
+- Avanço de transição só aparece se a estratégia gerar movimentos `link`.
+
 ### P1-1 — Estado/suprimir operação e diálogo de pós-processamento
 
 **Feito**

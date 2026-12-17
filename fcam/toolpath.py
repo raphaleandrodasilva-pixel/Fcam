@@ -2272,6 +2272,11 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     geometry_all = operation.Proxy.get_geometry(operation)
     if not isinstance(geometry_all, dict):
         geometry_all = {}
+    linking = params.get("linking", {}) if isinstance(params.get("linking"), dict) else {}
+    lead_in_type = str(linking.get("lead_in_type", "none") or "none")
+    lead_in_size = max(0.0, float(linking.get("lead_in_size", 0.0) or 0.0)) if lead_in_type != "none" else 0.0
+    lead_out_type = str(linking.get("lead_out_type", "none") or "none")
+    lead_out_size = max(0.0, float(linking.get("lead_out_size", 0.0) or 0.0)) if lead_out_type != "none" else 0.0
     cut_refs = _extra_geometry_refs(geometry_all, "cut_area")
     trim_refs = _extra_geometry_refs(geometry_all, "trim_boundary")
     check_refs = _extra_geometry_refs(geometry_all, "check")
@@ -2327,16 +2332,27 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             wa, wb = _rotate_pt(a, angle_rad), _rotate_pt(b, angle_rad)
         else:
             wa, wb = a, b
+        dx, dy = wb[0] - wa[0], wb[1] - wa[1]
+        L = math.hypot(dx, dy)
+        ux, uy = (dx / L, dy / L) if L > 1e-9 else (0.0, 0.0)
+        sx, sy = (wa[0] - ux * lead_in_size, wa[1] - uy * lead_in_size) if lead_in_size > 0.0 and L > 1e-9 else wa
+        ex, ey = (wb[0] + ux * lead_out_size, wb[1] + uy * lead_out_size) if lead_out_size > 0.0 and L > 1e-9 else wb
         if first:
-            _add_rapid(moves, wa[0], wa[1], clearance)
-        _add_rapid(moves, wa[0], wa[1], retract)
+            _add_rapid(moves, sx, sy, clearance)
+        _add_rapid(moves, sx, sy, retract)
         if retract > feed_z + 1e-9:
-            _add_move(moves, "plunge", wa[0], wa[1], feed_z)
+            _add_move(moves, "plunge", sx, sy, feed_z)
         if max(feed_z, retract) > z + 1e-9:
-            _add_move(moves, "plunge", wa[0], wa[1], z)
+            _add_move(moves, "plunge", sx, sy, z)
+        if lead_in_size > 0.0 and L > 1e-9:
+            _add_move(moves, "lead_in", wa[0], wa[1], z)
+            cut_length += lead_in_size
         _add_move(moves, "cut", wb[0], wb[1], z)
         cut_length += math.hypot(wb[0] - wa[0], wb[1] - wa[1])
-        _add_move(moves, "retract", wb[0], wb[1], retract)
+        if lead_out_size > 0.0 and L > 1e-9:
+            _add_move(moves, "lead_out", ex, ey, z)
+            cut_length += lead_out_size
+        _add_move(moves, "retract", ex, ey, retract)
 
     def _apply_line_masks(intervals: list[tuple[float, float]], fixed: float,
                           horizontal: bool) -> list[tuple[float, float]]:
@@ -3902,6 +3918,137 @@ def report_progress(percent: int, message: str = "") -> None:
         pass
 
 
+def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+    """Aplica política de retração (completa/mínima/mais curta) aos movimentos."""
+    linking = params.get("linking", {}) if isinstance(params.get("linking"), dict) else {}
+    policy = str(linking.get("retract_policy", "full") or "full")
+    if policy not in ("minimal", "shortest"):
+        return result
+    try:
+        safe = max(0.0, float(linking.get("safe_distance", 2.0) or 0.0))
+    except (TypeError, ValueError):
+        safe = 2.0
+    if safe <= 1e-9:
+        return result
+    moves = list(result.get("moves") or [])
+    if not moves:
+        return result
+    try:
+        setup = getattr(operation, "Setup", None)
+        ctx = stock_context_for_setup(setup)
+        heights = op.resolved_heights(params, ctx, setup)
+        retract = float(heights.get("retract", 0.0) or 0.0)
+    except Exception:
+        return result
+    cut_types = {"cut", "ramp", "arc_cw", "arc_ccw", "lead_in", "lead_out"}
+    n = len(moves)
+    prev_cut = [None] * n
+    last_z = None
+    for idx, mv in enumerate(moves):
+        if str(mv.get("type", "")) in cut_types:
+            last_z = float(mv.get("z", 0.0))
+        prev_cut[idx] = last_z
+    next_cut = [None] * n
+    nxt_z = None
+    for idx in range(n - 1, -1, -1):
+        mv = moves[idx]
+        if str(mv.get("type", "")) in cut_types:
+            nxt_z = float(mv.get("z", 0.0))
+        next_cut[idx] = nxt_z
+    out: list[dict[str, Any]] = []
+    changed = False
+    for idx, mv in enumerate(moves):
+        typ = str(mv.get("type", ""))
+        if typ in ("retract", "rapid"):
+            z = float(mv.get("z", 0.0))
+            pz, nz = prev_cut[idx], next_cut[idx]
+            if abs(z - retract) <= 1e-5 and pz is not None and nz is not None:
+                travel = min(retract, max(pz, nz) + safe)
+                if travel < retract - 1e-5:
+                    nm = dict(mv)
+                    nm["z"] = round(travel, 4)
+                    changed = True
+                    if typ == "retract" and policy == "shortest":
+                        continue
+                    out.append(nm)
+                    continue
+        out.append(mv)
+    if not changed:
+        return result
+    result = dict(result)
+    result["moves"] = out
+    result["retract_policy"] = policy
+    result["safe_distance"] = safe
+    return result
+
+
+def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+    """Insere movimentos de entrada/saída (lead-in/out) em Adaptive e 3D."""
+    linking = params.get("linking", {}) if isinstance(params.get("linking"), dict) else {}
+    in_type = str(linking.get("lead_in_type", "none") or "none")
+    out_type = str(linking.get("lead_out_type", "none") or "none")
+    try:
+        in_size = max(0.0, float(linking.get("lead_in_size", 0.0) or 0.0)) if in_type != "none" else 0.0
+        out_size = max(0.0, float(linking.get("lead_out_size", 0.0) or 0.0)) if out_type != "none" else 0.0
+    except (TypeError, ValueError):
+        return result
+    if in_size <= 1e-9 and out_size <= 1e-9:
+        return result
+    moves = list(result.get("moves") or [])
+    if not moves:
+        return result
+    cut_types = {"cut", "ramp", "arc_cw", "arc_ccw"}
+    out: list[dict[str, Any]] = []
+    changed = False
+    i = 0
+    n = len(moves)
+    while i < n:
+        mv = moves[i]
+        if str(mv.get("type", "")) in cut_types and (i == 0 or str(moves[i - 1].get("type", "")) not in cut_types):
+            j = i
+            while j + 1 < n and str(moves[j + 1].get("type", "")) in cut_types:
+                j += 1
+            block = [dict(m) for m in moves[i:j + 1]]
+            if in_size > 0.0 and len(block) >= 2 and out:
+                p0, p1 = block[0], block[1]
+                dx = float(p1.get("x", 0.0)) - float(p0.get("x", 0.0))
+                dy = float(p1.get("y", 0.0)) - float(p0.get("y", 0.0))
+                L = math.hypot(dx, dy)
+                prev = out[-1]
+                if L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract") and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5:
+                    ux, uy = dx / L, dy / L
+                    ax = float(p0.get("x", 0.0)) - ux * in_size
+                    ay = float(p0.get("y", 0.0)) - uy * in_size
+                    prev["x"] = round(ax, 4)
+                    prev["y"] = round(ay, 4)
+                    block.insert(0, {"type": "lead_in", "x": round(float(p0.get("x", 0.0)), 4),
+                                     "y": round(float(p0.get("y", 0.0)), 4), "z": float(p0.get("z", 0.0))})
+                    changed = True
+            if out_size > 0.0:
+                cut_idx = [k for k, m in enumerate(block) if str(m.get("type", "")) in cut_types]
+                if len(cut_idx) >= 2:
+                    a, b = block[cut_idx[-2]], block[cut_idx[-1]]
+                    dx = float(b.get("x", 0.0)) - float(a.get("x", 0.0))
+                    dy = float(b.get("y", 0.0)) - float(a.get("y", 0.0))
+                    L = math.hypot(dx, dy)
+                    if L > 1e-9:
+                        ux, uy = dx / L, dy / L
+                        ex = float(b.get("x", 0.0)) + ux * out_size
+                        ey = float(b.get("y", 0.0)) + uy * out_size
+                        block.insert(cut_idx[-1] + 1, {"type": "lead_out", "x": round(ex, 4),
+                                                       "y": round(ey, 4), "z": float(b.get("z", 0.0))})
+                        changed = True
+            out.extend(block)
+            i = j + 1
+        else:
+            out.append(mv)
+            i += 1
+    if changed:
+        result = dict(result)
+        result["moves"] = out
+    return result
+
+
 def generate_operation(operation: Any) -> dict[str, Any]:
     """Gera e grava a trajetória na operação; nunca levanta exceção."""
     doc = operation.Document
@@ -3986,6 +4133,10 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             result = _apply_extra_move_masks(operation, doc, result)
         try:
             _p = op.merge_parameters(operation.Proxy.get_parameters(operation))
+            if result.get("moves"):
+                result = _apply_link_policy(operation, result, _p)
+                if kind == "mill_adaptive" or kind.startswith("mill_3d_"):
+                    result = _apply_entry_exit_links(operation, result, _p)
             result.setdefault("tolerance", float(_p.get("passes", {}).get("tolerance", 0.01) or 0.0))
             result.setdefault("smoothing", int(_p.get("passes", {}).get("smoothing", 0) or 0))
         except Exception:

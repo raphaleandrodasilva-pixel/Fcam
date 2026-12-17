@@ -959,6 +959,22 @@ def main_stage_ui():
         assert dialog.select_contour_btn.isEnabled()
         dialog.boundary_mode_combo.setCurrentIndex(dialog.boundary_mode_combo.findData("stock"))
         app.processEvents()
+        # P1-2: Facear mostra a aba Ligações com retração, distância segura e avanços de ligação.
+        assert dialog.tabs.isTabVisible(4)
+        dialog.tabs.setCurrentIndex(4)
+        app.processEvents()
+        assert dialog.lead_in_combo.isVisible() and dialog.lead_out_combo.isVisible()
+        assert dialog.retract_policy_combo.isVisible() and dialog.safe_distance_spin.isVisible()
+        assert dialog.lead_in_feed_spin.isVisible() and dialog.transition_feed_spin.isVisible()
+        dialog.retract_policy_combo.setCurrentIndex(dialog.retract_policy_combo.findData("minimal"))
+        dialog.safe_distance_spin.setValue(1.5)
+        dialog.lead_in_feed_spin.setValue(120.0)
+        app.processEvents()
+        linkp = dialog._collect_params()
+        assert linkp["linking"]["retract_policy"] == "minimal" and abs(linkp["linking"]["safe_distance"] - 1.5) < 1e-9
+        assert abs(linkp["cutting"]["lead_in_feed"] - 120.0) < 1e-9
+        dialog.tabs.setCurrentIndex(3)
+        app.processEvents()
 
         # Estratégia Furação: controles de ciclo e mesmo diâmetro visíveis.
         dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("mill_drill"))

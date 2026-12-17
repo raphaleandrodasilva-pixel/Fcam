@@ -134,6 +134,10 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     feed_rate = max(1.0, float(cutting.get("rpm", 0)) * flutes * float(cutting.get("feed_per_tooth", 0.0)))
     plunge_feed = max(1.0, float(cutting.get("plunge_feed", 0.0)) or feed_rate * 0.5)
     ramp_feed = max(1.0, float(cutting.get("ramp_feed", 0.0)) or feed_rate * 0.6)
+    lead_in_feed = max(1.0, float(cutting.get("lead_in_feed", 0.0) or 0.0) or feed_rate)
+    lead_out_feed = max(1.0, float(cutting.get("lead_out_feed", 0.0) or 0.0) or feed_rate)
+    retract_feed = max(0.0, float(cutting.get("retract_feed", 0.0) or 0.0))
+    transition_feed = max(1.0, float(cutting.get("transition_feed", 0.0) or 0.0) or feed_rate)
     pf = _resolve_post_fields(setup, operation, program_number=program_number, comment=comment,
                               wcs=wcs, unit=unit, safe_z=safe_z,
                               default_label=str(getattr(operation, "Label", "Fcam")))
@@ -232,7 +236,10 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
                     lines.append(f"G04 P{ms}")
                 continue
             if mtype in ("rapid", "retract"):
-                lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(z)}")
+                if mtype == "retract" and retract_feed > 1e-9:
+                    lines.append(f"G01 X{n(x)} Y{n(y)} Z{n(z)} F{n(retract_feed, 1)}")
+                else:
+                    lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(z)}")
                 continue
             if comp_code and mtype in ("cut", "lead_in", "ramp") and not comp_active:
                 lines.append(f"{comp_code} D{tool_number:02d}")
@@ -241,6 +248,12 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
                 feed = plunge_feed
             elif mtype == "ramp":
                 feed = ramp_feed
+            elif mtype == "lead_in":
+                feed = lead_in_feed
+            elif mtype == "lead_out":
+                feed = lead_out_feed
+            elif mtype == "link":
+                feed = transition_feed
             else:
                 feed = feed_rate
             arc_meta = str(mv.get("arc", ""))
@@ -338,6 +351,10 @@ def _operation_section(operation: Any, index: int | None = None, *,
     feed_rate = max(1.0, float(cutting.get("rpm", 0)) * flutes * float(cutting.get("feed_per_tooth", 0.0)))
     plunge_feed = max(1.0, float(cutting.get("plunge_feed", 0.0)) or feed_rate * 0.5)
     ramp_feed = max(1.0, float(cutting.get("ramp_feed", 0.0)) or feed_rate * 0.6)
+    lead_in_feed = max(1.0, float(cutting.get("lead_in_feed", 0.0) or 0.0) or feed_rate)
+    lead_out_feed = max(1.0, float(cutting.get("lead_out_feed", 0.0) or 0.0) or feed_rate)
+    retract_feed = max(0.0, float(cutting.get("retract_feed", 0.0) or 0.0))
+    transition_feed = max(1.0, float(cutting.get("transition_feed", 0.0) or 0.0) or feed_rate)
     pf = _resolve_post_fields(setup, operation, program_number=program_number, comment=comment,
                               wcs=wcs, unit=unit, safe_z=safe_z, default_label=label)
     wcs_name = pf["wcs"]
@@ -429,7 +446,10 @@ def _operation_section(operation: Any, index: int | None = None, *,
                     lines.append(f"G04 P{ms}")
                 continue
             if mtype in ("rapid", "retract"):
-                lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(z)}")
+                if mtype == "retract" and retract_feed > 1e-9:
+                    lines.append(f"G01 X{n(x)} Y{n(y)} Z{n(z)} F{n(retract_feed, 1)}")
+                else:
+                    lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(z)}")
                 continue
             if comp_code and mtype in ("cut", "lead_in", "ramp") and not comp_active:
                 lines.append(f"{comp_code} D{tool_number:02d}")
@@ -438,6 +458,12 @@ def _operation_section(operation: Any, index: int | None = None, *,
                 feed = plunge_feed
             elif mtype == "ramp":
                 feed = ramp_feed
+            elif mtype == "lead_in":
+                feed = lead_in_feed
+            elif mtype == "lead_out":
+                feed = lead_out_feed
+            elif mtype == "link":
+                feed = transition_feed
             else:
                 feed = feed_rate
             arc_meta = str(mv.get("arc", ""))
