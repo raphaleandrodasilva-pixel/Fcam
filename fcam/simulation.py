@@ -191,7 +191,7 @@ class SimulationDialog(QtWidgets.QDialog):
         self._stats = simulate_operation(operation)
         self._index = 0
         self._playing = False
-        self.setWindowTitle("Fcam — Simular trajetória")
+        self.setWindowTitle("FCam — Simular trajetória")
         self.setWindowIcon(QtGui.QIcon(icon_path("simulate")))
         self.setStyleSheet(app_style())
         self.resize(760, 560)

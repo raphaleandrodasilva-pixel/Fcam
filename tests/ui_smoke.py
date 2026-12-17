@@ -1314,6 +1314,11 @@ def main_p1_live_selection_and_linking_visibility():
                                      family="milling", freecad_gui=None)
             dialog.show()
             app.processEvents()
+            # Tipo e Setup não aparecem mais no painel (estratégia vem do menu/botão;
+            # setup é o ativo do trabalho).
+            assert not dialog.kind_combo.isVisible() and not dialog.setup_combo.isVisible()
+            assert not dialog.kind_label.isVisible() and not dialog.setup_label.isVisible()
+            assert dialog.name_edit.width() > 300
             class Sel:
                 refs = []
                 def getSelectionEx(self):
@@ -1321,34 +1326,32 @@ def main_p1_live_selection_and_linking_visibility():
             sel = Sel()
             dialog._gui = types.SimpleNamespace(Selection=sel, getMainWindow=lambda: None)
             assert dialog.isVisible()
+            # No fluxo modal (exec_), selecionar fecha com código 2 e abre o
+            # seletor não modal no viewport; o wrapper reabre o painel depois.
+            dialog._in_exec = True
             dialog._on_select_contour()
             app.processEvents()
-            # Painel continua aberto e não modal durante a seleção.
-            assert dialog._live_selecting is True
-            assert dialog.isVisible()
-            assert dialog.isModal() is False
-            assert dialog.select_contour_btn.text() == "Concluir seleção"
-            sel.refs = ["Edge1"]
-            dialog._poll_live_selection()
+            assert dialog._pending_select is True
+            assert dialog.result() == 2
+            # Simula o retorno do seletor não modal e a aplicação da seleção.
+            dialog._pending_select = False
+            dialog._in_exec = False
+            dialog._apply_selected_contour_refs([["Bloco", "Edge1"]])
+            dialog.show()
             app.processEvents()
             n1 = dialog.contour_list.count()
             edges = [dialog.contour_list.item(i).text() for i in range(n1)]
             assert any("Bloco" in e or "Edge" in e or "Contorno" in e for e in edges), edges
-            status1 = dialog.status_label.text()
-            assert "ao vivo" in status1, status1
-            # Novo clique atualiza a lista/prévia sem fechar o painel.
-            sel.refs = ["Face1"]
-            dialog._poll_live_selection()
+            assert "selecionado" in dialog.status_label.text().lower(), dialog.status_label.text()
+            # Trocar a seleção atualiza lista e status (qualquer estratégia usa o mesmo seletor).
+            dialog._apply_selected_contour_refs([["Bloco", "Face1"]])
             app.processEvents()
             edges2 = [dialog.contour_list.item(i).text() for i in range(dialog.contour_list.count())]
             assert edges2 and edges2 != edges, (edges, edges2)
-            assert dialog.status_label.text() != status1 or dialog._live_refs == [["Bloco", "Face1"]]
-            # Concluir seleção encerra o modo ao vivo e mantém o painel aberto.
-            dialog._on_select_contour()
+            # Limpar remove a geometria.
+            dialog._on_clear_contour()
             app.processEvents()
-            assert dialog._live_selecting is False
-            assert dialog.isVisible()
-            assert dialog.select_contour_btn.text() == "Selecionar no modelo"
+            assert dialog.contour_list.count() == 1 and "Nenhuma" in dialog.contour_list.item(0).text()
             dialog.close()
             app.processEvents()
             # Ligações: Circular e Adaptive não mostram campos de hélice/every_pass sem efeito.

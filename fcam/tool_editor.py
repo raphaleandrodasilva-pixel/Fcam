@@ -37,7 +37,7 @@ class ToolEditorDialog(QtWidgets.QDialog):
         self._geo_rows: dict[str, tuple[QtWidgets.QLabel, QtWidgets.QWidget]] = {}
         self._data: dict[str, Any] = tool_obj.Proxy.get_tool_data(tool_obj)
 
-        self.setWindowTitle("Fcam — Editar ferramenta")
+        self.setWindowTitle("FCam — Editar ferramenta")
         self.setWindowIcon(QtGui.QIcon(icon_path("fcam_tool")))
         self.setStyleSheet(app_style())
         apply_app_palette(self)

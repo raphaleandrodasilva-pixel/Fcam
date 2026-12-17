@@ -310,6 +310,7 @@ class OperationDialog(QtWidgets.QDialog):
         self._geometry: dict[str, Any] = {}
         self._selection_bar: Any | None = None
         self._pending_select = False
+        self._in_exec = False
         self._select_target = "contour"
         self._live_selecting = False
         self._live_refs: list[list[str]] = []
@@ -345,35 +346,46 @@ class OperationDialog(QtWidgets.QDialog):
         """Executa o painel de forma modal, liberando o viewport durante a seleção.
 
         “Selecionar no modelo” fecha o painel com código 2; o wrapper abre a
-        barra de seleção sem modalidade (o usuário gira/zoom/seleciona no
-        viewport), aplica a seleção e reabre este painel.
+        barra de seleção não modal (o usuário gira/zoom/seleciona no viewport),
+        aplica a seleção e reabre este painel com os campos preservados.
         """
-        while True:
-            code = super().exec_()
-            if code == 2 and self._pending_select:
-                self._pending_select = False
-                refs = self._run_contour_selection()
-                if refs is not None:
-                    self._apply_selected_contour_refs(refs)
-                continue
-            if code == 2 and self._pending_pick:
-                pick_kind, key = self._pending_pick
-                self._pending_pick = None
-                if pick_kind == "point":
-                    res = pick_point_nonmodal(
-                        self._doc, self._gui, parent=None,
-                        title="Ponto de entrada" if key == "entry" else "Ponto de saída",
-                        hint="Clique no ponto do modelo desejado (o ponto é convertido para coordenadas do WCS) e conclua.",
-                    )
-                    self._apply_point_pick(key, res)
-                else:
-                    res = pick_face_nonmodal(
-                        self._doc, self._gui, parent=None, title="Face para a altura",
-                        hint="Clique na face do modelo que define a altura (o Z da face é usado como referência) e conclua.",
-                    )
-                    self._apply_height_face_pick(key, res)
-                continue
-            return code
+        self._in_exec = True
+        try:
+            while True:
+                code = super().exec_()
+                if code == 2 and self._pending_select:
+                    self._pending_select = False
+                    refs = self._run_contour_selection()
+                    if refs is not None:
+                        self._apply_selected_contour_refs(refs)
+                    continue
+                if code == 2 and self._pending_pick:
+                    pick_kind, key = self._pending_pick
+                    self._pending_pick = None
+                    if pick_kind == "point":
+                        res = pick_point_nonmodal(
+                            self._doc, self._gui, parent=None,
+                            title="Ponto de entrada" if key == "entry" else "Ponto de saída",
+                            hint="Clique no ponto do modelo desejado (o ponto é convertido para coordenadas do WCS) e conclua.",
+                        )
+                        self._apply_point_pick(key, res)
+                    elif pick_kind == "lathe_trim":
+                        res = pick_point_nonmodal(
+                            self._doc, self._gui, parent=None,
+                            title="Início do trecho do perfil" if key == "start" else "Fim do trecho do perfil",
+                            hint="Clique no perfil do modelo no ponto de início/fim do trecho e conclua.",
+                        )
+                        self._apply_profile_trim_pick(key, res)
+                    else:
+                        res = pick_face_nonmodal(
+                            self._doc, self._gui, parent=None, title="Face para a altura",
+                            hint="Clique na face do modelo que define a altura (o Z da face é usado como referência) e conclua.",
+                        )
+                        self._apply_height_face_pick(key, res)
+                    continue
+                return code
+        finally:
+            self._in_exec = False
 
     def _selection_bar_texts(self) -> tuple[str, str]:
         kind = self._kind()
@@ -603,20 +615,21 @@ class OperationDialog(QtWidgets.QDialog):
         ident.addWidget(QtWidgets.QLabel("Nome"), 0, 0)
         self.name_edit = QtWidgets.QLineEdit()
         self.name_edit.textChanged.connect(self._on_name_changed)
-        ident.addWidget(self.name_edit, 0, 1)
-        ident.addWidget(QtWidgets.QLabel("Tipo"), 0, 2)
+        ident.addWidget(self.name_edit, 0, 1, 1, 5)
+        # Estratégia vem do botão/menu escolhido e o setup é o ativo do trabalho:
+        # os seletores de Tipo/Setup ficam apenas como estado interno, sem aparecer.
+        self.kind_label = QtWidgets.QLabel("Tipo")
         self.kind_combo = QtWidgets.QComboBox()
         for key in self._kind_options:
             self.kind_combo.addItem(operations.op_type_label(key), key)
         self.kind_combo.currentIndexChanged.connect(self._on_kind_changed)
-        ident.addWidget(self.kind_combo, 0, 3)
-        ident.addWidget(QtWidgets.QLabel("Setup"), 0, 4)
+        self.setup_label = QtWidgets.QLabel("Setup")
         self.setup_combo = QtWidgets.QComboBox()
         self.setup_combo.currentIndexChanged.connect(self._on_setup_changed)
-        ident.addWidget(self.setup_combo, 0, 5)
+        for _w in (self.kind_label, self.kind_combo, self.setup_label, self.setup_combo):
+            _w.setParent(self)
+            _w.hide()
         ident.setColumnStretch(1, 2)
-        ident.setColumnStretch(3, 2)
-        ident.setColumnStretch(5, 2)
 
         ident.addWidget(QtWidgets.QLabel("Ferramenta"), 1, 0)
         self.tool_combo = QtWidgets.QComboBox()
@@ -1452,7 +1465,7 @@ class OperationDialog(QtWidgets.QDialog):
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("A escolha de ponto no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
             return
-        if self.isModal():
+        if self.isModal() or getattr(self, "_in_exec", False):
             self._pending_pick = ("point", which)
             self.done(2)
             return
@@ -2043,7 +2056,7 @@ class OperationDialog(QtWidgets.QDialog):
             self._on_height_field_changed(key)
             return
         # Escolher/trocar a face: fecha o painel modal e abre o seletor no viewport.
-        if self.isModal() and self._gui is not None and hasattr(self._gui, "getMainWindow"):
+        if (self.isModal() or getattr(self, "_in_exec", False)) and self._gui is not None and hasattr(self._gui, "getMainWindow"):
             self._pending_pick = ("op_height", key)
             self.done(2)
             return
@@ -3273,33 +3286,31 @@ class OperationDialog(QtWidgets.QDialog):
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("A escolha no modelo só está disponível na interface gráfica do FreeCAD.", "warn")
             return
-        from .lathe import geo as lgeo
+        # Painel modal fecha com código 2 e o seletor não modal abre no viewport.
+        if getattr(self, "_in_exec", False) or self.isModal():
+            self._pending_pick = ("lathe_trim", which)
+            self.done(2)
+            return
+        res = pick_point_nonmodal(
+            self._doc, self._gui, parent=None,
+            title="Início do trecho do perfil" if which == "start" else "Fim do trecho do perfil",
+            hint="Clique no perfil do modelo no ponto de início/fim do trecho e conclua.",
+        )
+        self.raise_()
+        self.activateWindow()
+        self._apply_profile_trim_pick(which, res)
 
+    def _apply_profile_trim_pick(self, which: str, res: dict[str, Any] | None) -> None:
+        setup = self._get_setup()
+        if setup is None or not camdoc.setup_compatible(setup, "turning"):
+            self._set_status("Escolha um setup de torneamento para escolher o trecho do perfil.", "warn")
+            return
+        from .lathe import geo as lgeo
         try:
             ctx = lgeo.setup_context(setup, self._doc)
         except Exception as exc:
             self._set_status(f"Não foi possível ler o setup de torno: {exc}", "warn")
             return
-        was_modal = bool(self.isModal())
-        if was_modal:
-            try:
-                self.setModal(False)
-            except Exception:
-                pass
-        try:
-            res = pick_point_nonmodal(
-                self._doc, self._gui, parent=None,
-                title="Início do trecho do perfil" if which == "start" else "Fim do trecho do perfil",
-                hint="Clique no perfil do modelo no ponto de início/fim do trecho e conclua. O painel permanece aberto.",
-            )
-        finally:
-            if was_modal:
-                try:
-                    self.setModal(True)
-                except Exception:
-                    pass
-            self.raise_()
-            self.activateWindow()
         if not res:
             return
         try:
@@ -3434,27 +3445,16 @@ class OperationDialog(QtWidgets.QDialog):
         if self._select_target != "stock_boundary" and kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
             self._set_status("Facear com Fronteira = Bruto usa a geometria automática; mude a Fronteira para Seleção para escolher faces.", "info")
             return
-        # Mantém o painel aberto: vira não modal durante a seleção e volta ao
-        # modo modal ao concluir. A lista/prévia são atualizadas por polling.
-        self._live_selecting = True
-        self._live_orig_modal = bool(self.isModal())
-        self._live_backup_geometry = copy.deepcopy(self._geometry)
-        self._live_refs = []
-        if self._live_orig_modal:
-            try:
-                self.setModal(False)
-            except Exception:
-                pass
-        if not self.isVisible():
-            self.show()
-        self.select_contour_btn.setText("Concluir seleção")
-        self._live_timer.start()
-        self._set_status(
-            "Selecione no modelo com o painel aberto; cada clique atualiza a lista e a prévia. "
-            "Clique em “Concluir seleção” ou pressione Esc para terminar.",
-            "info",
-        )
-        self._poll_live_selection()
+        # Fluxo confiável no FreeCAD: o painel modal fecha com código 2, o
+        # seletor não modal trabalha no viewport e o painel reabre depois com a
+        # seleção aplicada (o wrapper exec_() faz o ciclo).
+        if getattr(self, "_in_exec", False) or self.isModal():
+            self._pending_select = True
+            self.done(2)
+            return
+        refs = self._run_contour_selection()
+        if refs is not None:
+            self._apply_selected_contour_refs(refs)
 
     def _on_contour_selection_finished(self, result: int, bar: Any) -> None:
         refs = []

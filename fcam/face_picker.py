@@ -40,7 +40,7 @@ class FacePickBar(QtWidgets.QDialog):
         self._doc = doc
         self._gui = freecad_gui
         self._chosen: dict[str, Any] | None = None
-        self.setWindowTitle(f"Fcam — {title}")
+        self.setWindowTitle(f"FCam — {title}")
         self.setWindowIcon(QtGui.QIcon(icon_path("fcam_setup")))
         self.setStyleSheet(app_style())
         apply_app_palette(self)

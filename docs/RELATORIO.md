@@ -591,6 +591,45 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   ao revisar os testes `tests/test_sim.py`. A sequência segue para a Parte 4
   (fio: W1–W4 e pós).
 
+### Ajuste do painel de operação: sem Tipo/Setup e seleção no viewport funcionando
+
+**Feito**
+- **Tipo e Setup ocultos no painel de operação**: a estratégia já vem do
+  botão/menu clicado (Contorno, Desbaste, Facear, etc.) e o setup usado é o
+  ativo compatível do trabalho; os seletores “Tipo” e “Setup” e seus rótulos
+  não aparecem mais na linha de identificação (ficam apenas como estado
+  interno para compatibilidade e preenchimento do setup ativo). O campo Nome
+  ocupa a linha inteira e Ferramenta continua abaixo. Mover uma operação para
+  outro setup por botão direito do mouse ficou anotado como próximo passo
+  (não implementado nesta rodada).
+- **Seleção de geometria corrigida em todas as operações**: o modo anterior
+  tentava deixar o painel modal aberto e chamava `setModal(False)` durante o
+  `exec_()`; no FreeCAD real isso continuava bloqueando o viewport, então
+  clicar em “Selecionar no modelo” só trocava o texto para “Concluir seleção”
+  e não abria a seleção. Agora o clique fecha o painel com `done(2)`, o
+  wrapper `exec_()` abre a barra **não modal** `ContourSelectionBar` no
+  viewport (seleção por face, aresta, sketch, furos ou contorno), aplica a
+  seleção com `_apply_selected_contour_refs` e reabre o painel preservando os
+  campos. Funciona para contorno, cavidade, furação/bore/rosca, Adaptive,
+  Trace/Engrave, Facear com Fronteira = Seleção, bruto da cavidade e fio.
+- **Escolha de face de altura, pontos de entrada/saída e trecho do perfil do
+  torno** usam o mesmo ciclo `done(2)`/seletor não modal (o trecho do torno,
+  que ainda chamava `setModal(False)`, foi migrado para `_pending_pick`).
+- Títulos das janelas padronizados para **FCam — ...** (Operação, Setup,
+  Ferramentas, Simular, seletores).
+- Testes: `tests/ui_smoke.py` atualizado (Tipo/Setup ocultos, nome largo,
+  fluxo `pending_select` com código 2 e aplicação de seleção/limpeza);
+  `scripts/test_ui.sh` OK; `scripts/test_gui.sh` OK.
+
+**Parcial / mudança de comportamento**
+- O painel não permanece visível durante a seleção no viewport (ele é
+  fechado e reaberto ao concluir), pois a janela modal bloqueava o viewport
+  real do FreeCAD. A lista/campos são preservados; a barra de seleção é que
+  fica visível durante os cliques. A atualização “ao vivo” do painel P1 foi
+  substituída pelo fluxo não modal confiável; `tests/ui_smoke.py` reflete isso.
+- Mover operação para outro setup por botão direito não foi implementado
+  (fica para a próxima etapa, conforme combinado).
+
 ### Ajustes visuais após feedback: nome FCam e botão Inserir no rodapé
 
 - **Nome da bancada**: exibição alterada de “Fcam CAM” para **“FCam”** em

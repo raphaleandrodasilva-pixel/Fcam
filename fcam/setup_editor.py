@@ -581,7 +581,7 @@ class SetupDialog(QtWidgets.QDialog):
         self._pending_pick: Any | None = None
         self._syncing_setup_heights = False
 
-        self.setWindowTitle("Fcam — Setup")
+        self.setWindowTitle("FCam — Setup")
         self.setWindowIcon(QtGui.QIcon(icon_path("fcam_setup")))
         self.setStyleSheet(app_style())
         apply_dark_palette(self)

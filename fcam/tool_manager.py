@@ -311,7 +311,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self._category_keys: list[str] = []
 
         self.setObjectName("ToolManager")
-        self.setWindowTitle("Fcam — Gerenciador de ferramentas")
+        self.setWindowTitle("FCam — Gerenciador de ferramentas")
         self.setWindowIcon(QtGui.QIcon(icon_path("fcam_tool_manager")))
         self.resize(1340, 820)
         self.setMinimumSize(1280, 720)

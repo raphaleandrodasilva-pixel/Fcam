@@ -220,7 +220,7 @@ def ensure_holder(tool: dict[str, Any], parent: Any | None = None, *, ask: bool 
         return {"name": holder.get("name", ""), "diameter": 0.0, "length": 0.0,
                 "gauge_length": _num(holder, "gauge_length", 0.0)}
     dialog = QtWidgets.QDialog(parent)
-    dialog.setWindowTitle("Fcam — Dimensões do suporte")
+    dialog.setWindowTitle("FCam — Dimensões do suporte")
     form = QtWidgets.QFormLayout(dialog)
     info = QtWidgets.QLabel(
         "A biblioteca não tem as dimensões do suporte desta ferramenta. "
