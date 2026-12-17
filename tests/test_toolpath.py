@@ -28,6 +28,18 @@ def top_edges(shape, z):
     return refs
 
 
+def polyline_to_rect_distance(x: float, y: float, xmin: float, xmax: float, ymin: float, ymax: float) -> float:
+    dx = max(xmin - x, 0.0, x - xmax)
+    dy = max(ymin - y, 0.0, y - ymax)
+    if dx > 0.0 or dy > 0.0:
+        return math.hypot(dx, dy)
+    return min(x - xmin, xmax - x, y - ymin, ymax - y)
+
+
+def point_in_rect(x: float, y: float, xmin: float, xmax: float, ymin: float, ymax: float) -> bool:
+    return xmin <= x <= xmax and ymin <= y <= ymax
+
+
 class ToolpathTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -212,6 +224,275 @@ class ToolpathTest(unittest.TestCase):
         self.assertAlmostEqual(max(gx), 55.0, places=3)
         self.assertAlmostEqual(min(gy), 5.0, places=3)
         self.assertAlmostEqual(max(gy), 35.0, places=3)
+
+    def test_stage0_no_rapid_below_retract_and_ramp_every_pass(self):
+        op = self._new_op(
+            geometry={"side": "outside", "direction": "climb"},
+            passes={"multiple_depths": True, "max_stepdown": 3.0, "finish_passes": 1,
+                    "stock_to_leave_radial": 0.0, "stock_to_leave_axial": 0.0},
+            linking={"lead_in_type": "arc", "lead_in_size": 2.0, "lead_out_type": "arc", "lead_out_size": 2.0,
+                     "ramp_type": "linear", "ramp_angle": 5.0, "ramp_length": 5.0, "overlap": 0.0,
+                     "every_pass": True},
+        )
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        moves = res["moves"]
+        ctx = tpv.stock_context_for_setup(self.setup)
+        params = opp.merge_parameters(op.Proxy.get_parameters(op))
+        heights = opp.resolved_heights(params, ctx, setup=self.setup)
+        retract = heights["retract"]
+        # Nenhum rápido abaixo do plano de retração.
+        self.assertTrue(all(m["z"] >= retract - 1e-6 for m in moves if m["type"] == "rapid"), moves)
+        # Rampa desce gradualmente em todos os passes (pelo menos 3 movimentos de rampa por nível).
+        levels = res["levels"]
+        self.assertGreaterEqual(len(levels), 3)
+        ramp_moves = [m for m in moves if m["type"] == "ramp"]
+        self.assertGreaterEqual(len(ramp_moves), len(levels) * 3, len(ramp_moves))
+        # Cada passe tem rampa terminando exatamente no nível e com z monotonicamente decrescente.
+        for idx, z in enumerate(levels):
+            self.assertTrue(any(abs(m["z"] - z) < 1e-4 for m in ramp_moves if m["type"] == "ramp"), z)
+        # O primeiro movimento de rampa do primeiro passe parte da altura feed (não do topo em rápido).
+        first_ramp_idx = next(i for i, m in enumerate(moves) if m["type"] == "ramp")
+        prev_move = moves[first_ramp_idx - 1] if first_ramp_idx > 0 else moves[first_ramp_idx]
+        self.assertAlmostEqual(max(ramp_moves[0]["z"], prev_move["z"]), heights["feed"], places=3)
+        # Nunca há rápido abaixo da retração nem no primeiro passe em cima do topo.
+        self.assertNotEqual(moves[0]["z"], heights["top"])
+        self.assertAlmostEqual(moves[0]["z"], heights["clearance"], places=3)
+
+    def test_direction_changes_cut_order(self):
+        def area_for(side, direction):
+            op = self._new_op(
+                geometry={"side": side, "direction": direction},
+                passes={"multiple_depths": False, "finish_passes": 1, "stock_to_leave_radial": 0.0,
+                        "stock_to_leave_axial": 0.0},
+                linking={"lead_in_type": "none", "lead_out_type": "none", "ramp_type": "none",
+                         "overlap": 0.0},
+            )
+            res = tpv.generate_operation(op)
+            self.assertTrue(res["ok"], res.get("error"))
+            cut = [(m["x"], m["y"]) for m in res["moves"] if m["type"] == "cut"]
+            # remove repetição final do ponto inicial para calcular a área
+            if len(cut) > 1 and math.hypot(cut[0][0] - cut[-1][0], cut[0][1] - cut[-1][1]) < 1e-4:
+                cut = cut[:-1]
+            return tpv._signed_area(cut)
+        # M3, concordante: externo horário (área negativa), interno anti-horário (positiva).
+        self.assertLess(area_for("outside", "climb"), 0.0)
+        self.assertGreater(area_for("inside", "climb"), 0.0)
+        # Discordante inverte.
+        self.assertGreater(area_for("outside", "conventional"), 0.0)
+        self.assertLess(area_for("inside", "conventional"), 0.0)
+
+    def test_facear_automatic_and_stock_to_leave_axial(self):
+        params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool),
+                                        tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({
+            "multiple_depths": True, "max_stepdown": 0.4, "stepover": 8.0,
+            "pass_direction": "x", "pass_mode": "zigzag", "stock_to_leave_axial": 0.0,
+        })
+        op = camdoc.add_operation(self.doc, "mill_face", job=self.job, setup=self.setup, tool=self.tool,
+                                  parameters=params)
+        # Geometria automática: nenhuma seleção obrigatória.
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertEqual(op.Status, "Gerada")
+        self.assertEqual(res["region"], [-32.0, 32.0, -22.0, 22.0])
+        self.assertEqual(res["passes"], 3)
+        cut_z = sorted({round(m["z"], 3) for m in res["moves"] if m["type"] == "cut"})
+        self.assertEqual(cut_z, [-1.0, -0.667, -0.333])
+        # Entrada e saída por fora do bruto (X além de ±32 nas extremidades do corte).
+        cut_moves = [m for m in res["moves"] if m["type"] == "cut"]
+        self.assertTrue(cut_moves)
+        self.assertTrue(all(abs(m["x"]) > 32.0 for m in cut_moves), cut_moves[:4])
+        self.assertTrue(all(-22.0 <= m["y"] <= 22.0 for m in cut_moves))
+        # Nenhum rápido abaixo da retração.
+        ctx = tpv.stock_context_for_setup(self.setup)
+        heights = opp.resolved_heights(opp.merge_parameters(params), ctx, setup=self.setup)
+        self.assertTrue(all(m["z"] >= heights["retract"] - 1e-6 for m in res["moves"] if m["type"] == "rapid"))
+        # Direção do passe em Y e sobremetal axial (deixa material no topo do modelo).
+        params["passes"]["pass_direction"] = "y"
+        params["passes"]["stock_to_leave_axial"] = 0.3
+        params["passes"]["pass_mode"] = "one_way"
+        op.Proxy.set_parameters(op, params)
+        res2 = tpv.generate_operation(op)
+        self.assertTrue(res2["ok"], res2.get("error"))
+        cut2 = [m for m in res2["moves"] if m["type"] == "cut"]
+        self.assertTrue(all(abs(m["y"]) > 22.0 for m in cut2))
+        self.assertTrue(all(m["z"] >= -0.7 - 1e-6 for m in cut2), sorted({m["z"] for m in cut2}))
+        self.assertAlmostEqual(min(m["z"] for m in cut2), -0.7, places=3)
+
+    def _make_tool(self, diameter: float, name: str, number: int):
+        data = dict(self.catalog.all_tools()[1])
+        data["id"] = f"test-{name}"
+        data["name"] = name
+        data["number"] = number
+        data["diameter"] = diameter
+        data["corner_radius"] = 0.0
+        return camdoc.add_tool(self.doc, data, self.job, setup=self.setup)
+
+    def test_pocket_simple_island_and_tool_too_big(self):
+        # Cavidade 30x20 com fundo em z=5 dentro do bloco 60x40x10.
+        base = Part.makeBox(60.0, 40.0, 10.0)
+        pocket = Part.makeBox(30.0, 20.0, 5.0, App.Vector(15.0, 10.0, 5.0))
+        shape = base.cut(pocket)
+        self.box.Shape = shape
+        self.doc.recompute()
+        floor_ref = None
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if abs(c.z - 5.0) < 1e-6 and abs(face.normalAt(0, 0).z - 1.0) < 1e-6 and face.Area > 100.0:
+                floor_ref = ["Bloco", f"Face{i + 1}"]
+                break
+        self.assertIsNotNone(floor_ref)
+        tool6 = self._make_tool(6.0, "EM-0600 teste", 20)
+        params = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({"multiple_depths": True, "max_stepdown": 2.0, "stepover": 4.0})
+        params["linking"].update({"ramp_type": "linear", "ramp_angle": 10.0})
+        op = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup, tool=tool6,
+                                  parameters=params)
+        op.Proxy.set_geometry(op, {"contour": {"refs": [floor_ref]}})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertEqual(op.Status, "Gerada")
+        self.assertGreaterEqual(res["loops"], 1)
+        self.assertAlmostEqual(res["levels"][-1], -6.0, places=3)  # fundo da cavidade no WCS
+        cut_like = [m for m in res["moves"] if m["type"] in ("cut", "ramp", "plunge")]
+        # Paredes da cavidade no WCS: x ±15, y ±10; ferramenta Ø6 => centro >= 3 mm da parede.
+        for m in cut_like:
+            self.assertGreaterEqual(polyline_to_rect_distance(m["x"], m["y"], -15.0, 15.0, -10.0, 10.0), 3.0 - 1e-3, m)
+            self.assertTrue(point_in_rect(m["x"], m["y"], -15.0, 15.0, -10.0, 10.0), m)
+        ctx = tpv.stock_context_for_setup(self.setup)
+        heights = opp.resolved_heights(opp.merge_parameters(params), ctx, setup=self.setup)
+        self.assertTrue(all(m["z"] >= heights["retract"] - 1e-6 for m in res["moves"] if m["type"] == "rapid"))
+
+        # Com ilha central 8x6: ilha no WCS x ±4, y ±3; folga entre parede e ilha 7 mm > Ø6.
+        base = Part.makeBox(60.0, 40.0, 10.0)
+        pocket = Part.makeBox(40.0, 20.0, 5.0, App.Vector(10.0, 10.0, 5.0))
+        shape = base.cut(pocket)
+        island = Part.makeBox(8.0, 6.0, 5.0, App.Vector(26.0, 17.0, 5.0))
+        shape = shape.fuse(island)
+        self.box.Shape = shape
+        self.doc.recompute()
+        island_floor = None
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if abs(c.z - 5.0) < 1e-6 and abs(face.normalAt(0, 0).z - 1.0) < 1e-6 and len(face.Wires) >= 2:
+                island_floor = ["Bloco", f"Face{i + 1}"]
+                break
+        self.assertIsNotNone(island_floor)
+        op2 = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup, tool=tool6,
+                                   parameters=params)
+        op2.Proxy.set_geometry(op2, {"contour": {"refs": [island_floor]}})
+        res2 = tpv.generate_operation(op2)
+        self.assertTrue(res2["ok"], res2.get("error"))
+        self.assertGreaterEqual(res2["islands"], 1)
+        cut2 = [m for m in res2["moves"] if m["type"] in ("cut", "ramp", "plunge")]
+        for m in cut2:
+            # Parede da cavidade 40x20 => WCS x ±20, y ±10, distância >= 3.
+            self.assertGreaterEqual(polyline_to_rect_distance(m["x"], m["y"], -20.0, 20.0, -10.0, 10.0), 3.0 - 1e-3, m)
+            # Ilha 8x6 => WCS x ±4, y ±3; ferramenta não pode invadir raio 3 ao redor da ilha.
+            inside_island = point_in_rect(m["x"], m["y"], -4.0, 4.0, -3.0, 3.0)
+            self.assertFalse(inside_island, m)
+            self.assertGreaterEqual(polyline_to_rect_distance(m["x"], m["y"], -4.0, 4.0, -3.0, 3.0), 3.0 - 1e-3, m)
+
+        # Ferramenta grande demais (Ø20) não cabe na cavidade 30x20: erro, não trajetória.
+        tool20 = self._make_tool(20.0, "EM-2000 teste", 21)
+        op3 = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup, tool=tool20,
+                                   parameters=opp.default_parameters(
+                                       tool20.Proxy.get_tool_data(tool20), tpv.stock_context_for_setup(self.setup)))
+        op3.Proxy.set_geometry(op3, {"contour": {"refs": [floor_ref]}})
+        res3 = tpv.generate_operation(op3)
+        self.assertFalse(res3["ok"])
+        self.assertIn("não cabe", res3["error"].lower())
+        self.assertEqual(op3.Status, "Erro")
+        self.assertEqual(op3.ToolpathJson, "[]")
+
+    def test_contour_chain_click_multi_z_open_and_chamfer(self):
+        # Clicar em uma aresta sozinha completa o laço planar de 4 arestas.
+        self.assertEqual(len(tpv.expand_chain_refs(self.doc, [self.refs[0]])), 4)
+        op = camdoc.add_operation(self.doc, "mill_contour_2d", job=self.job, setup=self.setup, tool=self.tool,
+                                  parameters=opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool),
+                                                                    tpv.stock_context_for_setup(self.setup)))
+        op.Proxy.set_geometry(op, {"contour": {"refs": [self.refs[0]]}})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertEqual(res.get("chains"), 1)
+
+        # Duas cadeias em níveis Z diferentes (blocos em z=10 e z=5).
+        b1 = Part.makeBox(20.0, 20.0, 10.0)
+        b2 = Part.makeBox(20.0, 20.0, 5.0, App.Vector(40.0, 0.0, 0.0))
+        multi = self.doc.addObject("Part::Feature", "Multi")
+        multi.Shape = Part.makeCompound([b1, b2])
+        self.doc.recompute()
+        refs_a = []
+        refs_b = []
+        for idx, edge in enumerate(multi.Shape.Edges):
+            zs = [float(v.Point.z) for v in edge.Vertexes]
+            if len(zs) >= 2 and all(abs(z - 10.0) < 1e-6 for z in zs):
+                refs_a.append(["Multi", f"Edge{idx + 1}"])
+            elif len(zs) >= 2 and all(abs(z - 5.0) < 1e-6 for z in zs):
+                refs_b.append(["Multi", f"Edge{idx + 1}"])
+        self.assertEqual((len(refs_a), len(refs_b)), (4, 4))
+        chains = tpv.resolve_chains(self.doc, refs_a + refs_b, origin_z=11.0)
+        closed_chains = [c for c in chains if c["closed"]]
+        self.assertEqual(len(closed_chains), 2)
+        self.assertEqual(sorted(round(c["z_wcs"], 3) for c in closed_chains), [-6.0, -1.0])
+        # Gera duas cadeias na mesma operação, cada uma no seu nível Z (delta de 5 mm).
+        self.setup.Model = multi
+        op_multi = camdoc.add_operation(self.doc, "mill_contour_2d", job=self.job, setup=self.setup, tool=self.tool,
+                                        parameters=opp.default_parameters(
+                                            self.tool.Proxy.get_tool_data(self.tool),
+                                            tpv.stock_context_for_setup(self.setup)))
+        op_multi.Proxy.set_geometry(op_multi, {"contour": {"refs": refs_a + refs_b}})
+        res_multi = tpv.generate_operation(op_multi)
+        self.assertTrue(res_multi["ok"], res_multi.get("error"))
+        self.assertEqual(res_multi.get("chains"), 2)
+        cut_zs = {round(m["z"], 3) for m in res_multi["moves"] if m["type"] == "cut"}
+        self.assertIn(-6.0, cut_zs)
+        self.assertIn(-11.0, cut_zs)
+        self.assertIn(-16.0, cut_zs)
+        self.setup.Model = self.box
+
+        # Contorno aberto (duas arestas adjacentes do topo).
+        pair = None
+        # Encontra duas arestas do topo que compartilham um vértice.
+        edge_ends = {}
+        for ref in self.refs:
+            edge = self.box.Shape.getElement(ref[1])
+            pts = [(round(v.Point.x, 4), round(v.Point.y, 4), round(v.Point.z, 4)) for v in edge.Vertexes]
+            edge_ends[tuple(ref)] = pts
+        keys = list(edge_ends)
+        for i in range(len(keys)):
+            for j in range(i + 1, len(keys)):
+                if set(edge_ends[keys[i]]) & set(edge_ends[keys[j]]):
+                    pair = [list(keys[i]), list(keys[j])]
+                    break
+            if pair:
+                break
+        if pair is None:
+            pair = self.refs[:2]
+        # Só usa as duas arestas escolhidas (sem expandir) para manter o contorno aberto.
+        open_chains = tpv.resolve_chains(self.doc, pair, origin_z=11.0, expand=False)
+        self.assertEqual(len(open_chains), 1)
+        self.assertFalse(open_chains[0]["closed"])
+        op_open = camdoc.add_operation(self.doc, "mill_contour_2d", job=self.job, setup=self.setup, tool=self.tool,
+                                       parameters=opp.default_parameters(
+                                           self.tool.Proxy.get_tool_data(self.tool),
+                                           tpv.stock_context_for_setup(self.setup)))
+        op_open.Proxy.set_geometry(op_open, {"contour": {"refs": pair}})
+        res_open = tpv.generate_operation(op_open)
+        self.assertTrue(res_open["ok"], res_open.get("error"))
+        self.assertTrue(any(m["type"] == "cut" for m in res_open["moves"]))
+
+        # Chanfro 2D usa a mesma base com offset da ponta da ferramenta.
+        op_ch = camdoc.add_operation(self.doc, "mill_chamfer_2d", job=self.job, setup=self.setup, tool=self.tool,
+                                     parameters=opp.default_parameters(
+                                         self.tool.Proxy.get_tool_data(self.tool),
+                                         tpv.stock_context_for_setup(self.setup)))
+        op_ch.Proxy.set_geometry(op_ch, {"contour": {"refs": self.refs}})
+        res_ch = tpv.generate_operation(op_ch)
+        self.assertTrue(res_ch["ok"], res_ch.get("error"))
+        self.assertEqual(res_ch["kind"], "mill_chamfer_2d")
+        self.assertTrue(any(m["type"] == "cut" for m in res_ch["moves"]))
 
     def test_entry_and_exit_points_define_approach_and_retreat(self):
         op = self._new_op(
@@ -476,11 +757,133 @@ class DrillToolpathTest(unittest.TestCase):
         self.assertEqual((moves[-1]["type"], moves[-1]["x"], moves[-1]["y"], moves[-1]["z"]),
                          ("rapid", 18.0, 4.0, clearance))
 
-    def test_unsupported_operation_generation_message(self):
+    def test_unsupported_family_generation_message(self):
         params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool))
-        op = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup, tool=self.tool, parameters=params)
-        op.Proxy.set_geometry(op, {"contour": {"refs": [["Placa", self.top_face]]}})
+        op = camdoc.add_operation(self.doc, "lathe_face", job=self.job, setup=self.setup, tool=self.tool, parameters=params)
         res = tpv.generate_operation(op)
         self.assertFalse(res["ok"])
         self.assertIn("ainda não foi implementada", res["error"])
-        self.assertIn("Furação", res["error"])
+
+    def test_cylindrical_face_detection_same_diameter_and_depth(self):
+        # Face cilíndrica do furo Ø6 detecta o furo com topo e fundo pela geometria.
+        cyl_ref = None
+        for i, face in enumerate(self.plate.Shape.Faces):
+            surf = getattr(face, "Surface", None)
+            if surf is not None and hasattr(surf, "Radius") and abs(float(surf.Radius) - 3.0) < 1e-6:
+                cyl_ref = ["Placa", f"Face{i + 1}"]
+                break
+        self.assertIsNotNone(cyl_ref)
+        holes = tpv.detect_holes(self.doc, [cyl_ref])
+        self.assertEqual(len(holes), 1)
+        self.assertAlmostEqual(holes[0]["diameter"], 6.0, places=3)
+        self.assertAlmostEqual(holes[0]["top_z"], 10.0, places=3)
+        self.assertAlmostEqual(holes[0]["bottom_z"], 0.0, places=3)
+        # "Selecionar mesmo diâmetro": cria uma segunda placa com dois furos Ø6 e um Ø10.
+        doc2 = App.newDocument("FcamSameDiamTest")
+        try:
+            box = Part.makeBox(70.0, 40.0, 10.0)
+            h1 = Part.makeCylinder(3.0, 12.0, App.Vector(15.0, 20.0, -1.0))
+            h2 = Part.makeCylinder(3.0, 12.0, App.Vector(35.0, 20.0, -1.0))
+            h3 = Part.makeCylinder(5.0, 12.0, App.Vector(55.0, 20.0, -1.0))
+            plate = doc2.addObject("Part::Feature", "Placa2")
+            plate.Shape = box.cut(h1.fuse(h2).fuse(h3))
+            doc2.recompute()
+            same = tpv.detect_same_diameter_holes(doc2, 6.0)
+            self.assertEqual(len(same), 2)
+            self.assertEqual(sorted((round(h["x"]), round(h["y"])) for h in same), [(15, 20), (35, 20)])
+            self.assertTrue(all(abs(h["bottom_z"] - 0.0) < 1e-6 for h in same))
+        finally:
+            if doc2.Name in App.listDocuments():
+                App.closeDocument(doc2.Name)
+
+    def test_drill_cycles_and_tip_through(self):
+        ctx = tpv.stock_context_for_setup(self.setup)
+        heights = opp.resolved_heights(opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool), ctx), ctx, setup=self.setup)
+        retract = heights["retract"]
+
+        def gen(cycle, **extra):
+            op = self._drill_op(5.0, 8.0)  # apenas Ø6
+            params = op.Proxy.get_parameters(op)
+            params["passes"]["drill_cycle"] = cycle
+            params["passes"]["peck_depth"] = 2.0
+            params["passes"]["chip_break_retract"] = 1.0
+            params["passes"].update(extra)
+            op.Proxy.set_parameters(op, params)
+            res = tpv.generate_operation(op)
+            self.assertTrue(res["ok"], res.get("error"))
+            self.assertTrue(all(m["z"] >= retract - 1e-6 for m in res["moves"] if m["type"] == "rapid"))
+            return res, params
+
+        base_res, _ = gen("drill")
+        self.assertEqual(base_res["cycle"], "drill")
+        base_plunges = [m for m in base_res["moves"] if m["type"] == "plunge"]
+        self.assertEqual([round(m["z"], 3) for m in base_plunges], [-1.0, -11.0])
+
+        chip_res, _ = gen("chip_break")
+        self.assertEqual(chip_res["cycle"], "chip_break")
+        chip_plunges = [m for m in chip_res["moves"] if m["type"] == "plunge"]
+        self.assertGreater(len(chip_plunges), len(base_plunges))
+        # Quebra-cavaco: pequenas retrações entre os piques (abaixo do plano de retração).
+        small_retracts = [m for m in chip_res["moves"] if m["type"] == "retract" and m["z"] < retract - 1e-6]
+        self.assertTrue(small_retracts)
+
+        peck_res, _ = gen("peck")
+        self.assertEqual(peck_res["cycle"], "peck")
+        peck_plunges = [m for m in peck_res["moves"] if m["type"] == "plunge"]
+        self.assertGreater(len(peck_plunges), len(base_plunges))
+        peck_rets = [m for m in peck_res["moves"] if m["type"] == "retract" and abs(m["z"] - retract) < 1e-6]
+        self.assertGreaterEqual(len(peck_rets), 3)
+        self.assertAlmostEqual(min(m["z"] for m in peck_plunges), -11.0, places=3)
+
+        tap_res, _ = gen("tap")
+        self.assertEqual(tap_res["cycle"], "tap")
+        self.assertTrue(any(m["type"] == "tap" for m in tap_res["moves"]))
+        tap_ups = [m for m in tap_res["moves"] if m["type"] == "tap"]
+        self.assertTrue(tap_ups and abs(tap_ups[-1]["z"] - (-1.0)) < 1e-6)
+
+        # Ponta atravessa o fundo: acrescenta comprimento da ponta (raio/tan(118°/2)) além de z=0 (WCS -11).
+        tip_res, _ = gen("drill", drill_tip_through=True)
+        tip_plunges = [m for m in tip_res["moves"] if m["type"] == "plunge"]
+        tip_bottom = min(m["z"] for m in tip_plunges)
+        expected_extra = 3.0 / math.tan(math.radians(118.0 / 2.0))
+        self.assertAlmostEqual(tip_bottom, -11.0 - expected_extra, places=3)
+
+    def test_drill_same_diameter_geometry_flag(self):
+        # Usa uma placa com dois furos Ø6 e um Ø10; salvar uma única face Ø6 com same_diameter gera 2 furos.
+        doc2 = App.newDocument("FcamDrillSameUi")
+        try:
+            box = Part.makeBox(70.0, 40.0, 10.0)
+            h1 = Part.makeCylinder(3.0, 12.0, App.Vector(15.0, 20.0, -1.0))
+            h2 = Part.makeCylinder(3.0, 12.0, App.Vector(35.0, 20.0, -1.0))
+            h3 = Part.makeCylinder(5.0, 12.0, App.Vector(55.0, 20.0, -1.0))
+            plate = doc2.addObject("Part::Feature", "Placa2")
+            plate.Shape = box.cut(h1.fuse(h2).fuse(h3))
+            doc2.recompute()
+            job = camdoc.create_job(doc2)
+            setup = camdoc.add_setup(doc2, job, model=plate, stock=(74.0, 44.0, 12.0))
+            setup.StockMode = "RelativeBox"
+            setup.StockTopOffset = 1.0
+            setup.StockSideOffset = 2.0
+            setup.StockBottomOffset = 1.0
+            tool = camdoc.add_tool(doc2, self.catalog_tool, job, setup=setup)
+            cyl_ref = None
+            for i, face in enumerate(plate.Shape.Faces):
+                surf = getattr(face, "Surface", None)
+                if surf is not None and hasattr(surf, "Radius") and abs(float(surf.Radius) - 3.0) < 1e-6:
+                    cyl_ref = ["Placa2", f"Face{i + 1}"]
+                    break
+            self.assertIsNotNone(cyl_ref)
+            params = opp.default_parameters(tool.Proxy.get_tool_data(tool), tpv.stock_context_for_setup(setup))
+            op = camdoc.add_operation(doc2, "mill_drill", job=job, setup=setup, tool=tool, parameters=params)
+            op.Proxy.set_geometry(op, {
+                "holes_source": {"refs": [cyl_ref]},
+                "holes": tpv.detect_holes(doc2, [cyl_ref]),
+                "diameter_min": 0.0, "diameter_max": 1000.0,
+                "same_diameter": True,
+            })
+            res = tpv.generate_operation(op)
+            self.assertTrue(res["ok"], res.get("error"))
+            self.assertEqual(res["holes"], 2)
+        finally:
+            if doc2.Name in App.listDocuments():
+                App.closeDocument(doc2.Name)

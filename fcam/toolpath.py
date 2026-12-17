@@ -1,25 +1,18 @@
-"""Núcleo 2,5D — geração de trajetória para Contorno 2D.
+"""Núcleo 2,5D — geração de trajetórias neutras (Facear, Contorno, Cavidade, Canal, Chanfro e Furação).
 
-Implementação inicial, própria, em cima do Part/OCCT do FreeCAD:
-- resolve as arestas selecionadas em um contorno fechado;
-- aplica offset de ferramenta + sobremetal radial;
-- calcula passes por profundidade;
-- gera entrada (mergulho ou rampa linear/zigzag/helicoidal), lead-in,
-  corte no contorno, lead-out e retração;
-- guarda os movimentos neutros em ToolpathJson e o estado na operação.
-
-Os movimentos são neutros (rapid, plunge, ramp, lead_in, cut, lead_out,
-retract); o pós-processador entra em uma fase posterior.
+Implementação própria em cima do Part/OCCT do FreeCAD. Os movimentos são
+guardados em ToolpathJson como dicionários neutros {type,x,y,z} em
+coordenadas do WCS; o campo origin informa onde fica o zero do WCS no
+documento para a prévia 3D e para o pós-processador.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from typing import Any
+from typing import Any, Iterable
 
 from . import operation_params as op
-from . import operations
 
 
 class ToolpathError(RuntimeError):
@@ -31,15 +24,7 @@ class ToolpathError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 def stock_context_for_setup(setup: Any) -> dict[str, float]:
-    """Alturas, centro e origem global do WCS do setup.
-
-    Chaves de altura no referencial do WCS: stock_top, stock_bottom, model_top,
-    model_bottom. Extras:
-    - center_x/center_y: coordenadas de modelo do centro XY do estoque (usadas
-      para converter XY do modelo no referencial do WCS);
-    - origin_x/origin_y/origin_z: posição global (do documento) do zero do WCS,
-      usada para desenhar a prévia da trajetória junto do modelo 3D.
-    """
+    """Alturas, centro e origem global do WCS do setup."""
     height = float(getattr(setup, "StockHeight", 20.0)) if setup is not None else 20.0
     mode = str(getattr(setup, "StockMode", "FixedBox") or "FixedBox") if setup is not None else "FixedBox"
     wcs = getattr(setup, "WCSOrigin", None) if setup is not None else None
@@ -65,10 +50,10 @@ def stock_context_for_setup(setup: Any) -> dict[str, float]:
         zlen = zmax - zmin
         if mode == "RelativeBox":
             top_offset = float(getattr(setup, "StockTopOffset", 0.0) or 0.0)
-            stock_top_model = zmax + top_offset   # topo do estoque em coordenadas do modelo
+            stock_top_model = zmax + top_offset
         else:
             stock_top_model = (zmin + zmax) / 2.0 + height / 2.0
-        model_top_stock = zmax - stock_top_model  # topo do modelo no referencial do estoque (topo=0)
+        model_top_stock = zmax - stock_top_model
     else:
         zlen = height
         stock_top_model = 0.0
@@ -89,8 +74,16 @@ def stock_context_for_setup(setup: Any) -> dict[str, float]:
     }
 
 
+def _origin(ctx: dict[str, float]) -> list[float]:
+    return [
+        round(float(ctx.get("origin_x", 0.0)), 4),
+        round(float(ctx.get("origin_y", 0.0)), 4),
+        round(float(ctx.get("origin_z", 0.0)), 4),
+    ]
+
+
 # ---------------------------------------------------------------------------
-# Geometria: arestas selecionadas -> contorno 2D fechado
+# Polígonos e utilidades geométricas 2D
 # ---------------------------------------------------------------------------
 
 def _signed_area(points: list[tuple[float, float]]) -> float:
@@ -113,25 +106,652 @@ def _clean_loop(points: list[tuple[float, float]], tol: float = 1e-6) -> list[tu
     return out
 
 
+def _clean_path(points: list[tuple[float, float]], tol: float = 1e-6) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    for x, y in points:
+        if not out or math.hypot(x - out[-1][0], y - out[-1][1]) > tol:
+            out.append((x, y))
+    return out
+
+
 def _ccw(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
     return list(reversed(points)) if _signed_area(points) < 0.0 else list(points)
+
+
+def _orient_closed(points: list[tuple[float, float]], clockwise: bool) -> list[tuple[float, float]]:
+    ccw = _ccw(points)
+    return list(reversed(ccw)) if clockwise else ccw
+
+
+def _unit(dx: float, dy: float) -> tuple[float, float]:
+    length = math.hypot(dx, dy)
+    if length < 1e-12:
+        return (1.0, 0.0)
+    return (dx / length, dy / length)
+
+
+def _point_in_polygon(pt: tuple[float, float], poly: list[tuple[float, float]]) -> bool:
+    x, y = pt
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 1e-30) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _point_segment_distance(pt: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    px, py = pt
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-18:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _segments_intersect(a: tuple[float, float], b: tuple[float, float],
+                        c: tuple[float, float], d: tuple[float, float]) -> bool:
+    def orient(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    o1, o2, o3, o4 = orient(a, b, c), orient(a, b, d), orient(c, d, a), orient(c, d, b)
+    if ((o1 > 1e-12 and o2 < -1e-12) or (o1 < -1e-12 and o2 > 1e-12)) and (
+        (o3 > 1e-12 and o4 < -1e-12) or (o3 < -1e-12 and o4 > 1e-12)
+    ):
+        return True
+    return False
+
+
+def _polyline_min_distance(points: list[tuple[float, float]], closed: bool,
+                           poly: list[tuple[float, float]]) -> float:
+    """Distância mínima entre uma polilinha e o contorno de um polígono (0 se cruzar)."""
+    if not points or len(poly) < 2:
+        return float("inf")
+    best = float("inf")
+    n = len(poly)
+    m = len(points)
+    # ponto dentro do polígono = distância negativa/zero para efeito de segurança
+    for pt in points:
+        if _point_in_polygon(pt, poly):
+            return 0.0
+        for i in range(n):
+            d = _point_segment_distance(pt, poly[i], poly[(i + 1) % n])
+            if d < best:
+                best = d
+    seg_count = m if closed else m - 1
+    for i in range(seg_count):
+        a = points[i]
+        b = points[(i + 1) % m]
+        for j in range(n):
+            c = poly[j]
+            d = poly[(j + 1) % n]
+            if _segments_intersect(a, b, c, d):
+                return 0.0
+            for pt in (a, b):
+                dist = _point_segment_distance(pt, c, d)
+                if dist < best:
+                    best = dist
+            for pt in (c, d):
+                dist = _point_segment_distance(pt, a, b)
+                if dist < best:
+                    best = dist
+    return best
+
+
+def _polygon_min_distance(poly_a: list[tuple[float, float]],
+                          poly_b: list[tuple[float, float]]) -> float:
+    best = _polyline_min_distance(poly_a, True, poly_b)
+    best2 = _polyline_min_distance(poly_b, True, poly_a)
+    return min(best, best2)
+
+
+def _polyline_edge_distance(points: list[tuple[float, float]], closed: bool,
+                            poly: list[tuple[float, float]]) -> float:
+    """Distância mínima entre uma polilinha e as ARESTAS do polígono (sem teste dentro/fora)."""
+    if not points or len(poly) < 2:
+        return float("inf")
+    best = float("inf")
+    n = len(poly)
+    m = len(points)
+    for pt in points:
+        for i in range(n):
+            d = _point_segment_distance(pt, poly[i], poly[(i + 1) % n])
+            if d < best:
+                best = d
+    seg_count = m if closed else m - 1
+    for i in range(seg_count):
+        a = points[i]
+        b = points[(i + 1) % m]
+        for j in range(n):
+            c = poly[j]
+            d = poly[(j + 1) % n]
+            if _segments_intersect(a, b, c, d):
+                return 0.0
+            for pt in (a, b):
+                dist = _point_segment_distance(pt, c, d)
+                if dist < best:
+                    best = dist
+            for pt in (c, d):
+                dist = _point_segment_distance(pt, a, b)
+                if dist < best:
+                    best = dist
+    return best
+
+
+def _polygon_edge_distance(poly_a: list[tuple[float, float]],
+                           poly_b: list[tuple[float, float]]) -> float:
+    return min(_polyline_edge_distance(poly_a, True, poly_b),
+               _polyline_edge_distance(poly_b, True, poly_a))
+
+
+# ---------------------------------------------------------------------------
+# Resolução de contornos: face, sketch e cadeias de arestas
+# ---------------------------------------------------------------------------
+
+def _wire_polygon(wire: Any) -> list[tuple[float, float]]:
+    if not wire.isClosed():
+        raise ToolpathError("O contorno selecionado não é fechado.")
+    try:
+        pts3 = wire.discretize(Deflection=0.05)
+    except Exception as exc:
+        raise ToolpathError(f"Não foi possível discretizar o contorno: {exc}") from exc
+    pts = _clean_loop([(float(p.x), float(p.y)) for p in pts3])
+    if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+        raise ToolpathError(
+            "O contorno selecionado não tem área útil no plano XY (arestas verticais ou degeneradas)."
+        )
+    return pts
+
+
+def _wire_path(wire: Any) -> tuple[list[tuple[float, float]], bool]:
+    try:
+        pts3 = wire.discretize(Deflection=0.05)
+    except Exception as exc:
+        raise ToolpathError(f"Não foi possível discretizar o contorno: {exc}") from exc
+    closed = bool(wire.isClosed())
+    pts = _clean_loop([(float(p.x), float(p.y)) for p in pts3]) if closed else _clean_path(
+        [(float(p.x), float(p.y)) for p in pts3]
+    )
+    if len(pts) < 2:
+        raise ToolpathError("O contorno selecionado não tem extensão útil.")
+    if closed and abs(_signed_area(pts)) < 1e-6:
+        raise ToolpathError("O contorno selecionado não tem área útil no plano XY.")
+    return pts, closed
+
+
+def _slice_z(poly_or_points: list[tuple[float, float, float]]) -> tuple[bool, float]:
+    if not poly_or_points:
+        return True, 0.0
+    zs = [p[2] for p in poly_or_points]
+    z0 = sum(zs) / len(zs)
+    return (max(zs) - min(zs) <= 1e-4), z0
+
+
+def _find_planar_wire_for_edge(shape: Any, edge: Any) -> Any | None:
+    """Acha o laço planar fechado (face) que contém uma aresta horizontal."""
+    try:
+        bb = edge.BoundBox
+        if bb.ZMax - bb.ZMin > 1e-4:
+            return None
+        z0 = (bb.ZMin + bb.ZMax) / 2.0
+    except Exception:
+        return None
+    best = None
+    best_area = 0.0
+    for wire in list(getattr(shape, "Wires", []) or []):
+        try:
+            wb = wire.BoundBox
+            if wb.ZMax - wb.ZMin > 1e-4 or abs((wb.ZMin + wb.ZMax) / 2.0 - z0) > 1e-4:
+                continue
+            if not wire.isClosed():
+                continue
+            contains = False
+            for we in getattr(wire, "Edges", []) or []:
+                try:
+                    if edge.isSame(we):
+                        contains = True
+                        break
+                except Exception:
+                    continue
+            if not contains:
+                continue
+            pts = _wire_polygon(wire)
+            area = abs(_signed_area(pts))
+            if area > best_area:
+                best_area = area
+                best = wire
+        except Exception:
+            continue
+    return best
+
+
+def _edge_index_ref(shape: Any, obj_name: str, edge_list: list[Any], edge: Any) -> str | None:
+    for idx, candidate in enumerate(edge_list):
+        try:
+            if candidate.isSame(edge):
+                return f"Edge{idx + 1}"
+        except Exception:
+            continue
+    return None
+
+
+def expand_chain_refs(doc: Any, refs: list[Any]) -> list[list[str]]:
+    """Expande uma aresta clicada sozinha no laço planar completo da face.
+
+    Se mais de uma aresta do mesmo laço foi selecionada, respeita a seleção
+    (permite contornos abertos ou trechos escolhidos manualmente).
+    """
+    clean: list[list[str]] = []
+    for ref in refs or []:
+        if isinstance(ref, (list, tuple)) and len(ref) == 2:
+            pair = [str(ref[0]), str(ref[1])]
+            if pair not in clean:
+                clean.append(pair)
+    if not clean or not hasattr(doc, "getObject"):
+        return clean
+
+    # Agrupa por objeto as referências de aresta e identifica o laço planar.
+    by_obj: dict[str, list[tuple[int, str]]] = {}
+    for pos, (obj_name, sub) in enumerate(clean):
+        if sub.startswith("Edge"):
+            by_obj.setdefault(obj_name, []).append((pos, sub))
+
+    replacements: dict[int, list[list[str]]] = {}
+    for obj_name, items in by_obj.items():
+        obj = doc.getObject(obj_name)
+        shape = getattr(obj, "Shape", None) if obj is not None else None
+        if shape is None:
+            continue
+        edge_list = list(getattr(shape, "Edges", []) or [])
+        # Mapeia cada aresta selecionada ao laço planar que a contém.
+        wire_groups: dict[int, dict[str, Any]] = {}
+        for pos, sub in items:
+            try:
+                edge = shape.getElement(sub)
+            except Exception:
+                continue
+            wire = _find_planar_wire_for_edge(shape, edge)
+            if wire is None:
+                continue
+            wire_refs: list[list[str]] = []
+            for we in getattr(wire, "Edges", []) or []:
+                ref = _edge_index_ref(shape, obj_name, edge_list, we)
+                if ref is not None:
+                    pair = [obj_name, ref]
+                    if pair not in wire_refs:
+                        wire_refs.append(pair)
+            if len(wire_refs) <= 1:
+                continue
+            key = id(wire)
+            try:
+                wire_bbox = wire.BoundBox
+                key = (round(wire_bbox.XMin, 3), round(wire_bbox.YMin, 3),
+                       round(wire_bbox.XMax, 3), round(wire_bbox.YMax, 3), round(wire_bbox.ZMin, 3))
+            except Exception:
+                pass
+            entry = wire_groups.setdefault(key, {"refs": wire_refs, "items": []})
+            entry["items"].append((pos, [obj_name, sub]))
+        for entry in wire_groups.values():
+            selected_pairs = [pair for _pos, pair in entry["items"]]
+            if len(entry["items"]) == 1:
+                pos, _pair = entry["items"][0]
+                replacements[pos] = entry["refs"]
+            else:
+                # Várias arestas do mesmo laço: mantém a seleção original,
+                # apenas completando com o restante do laço se o usuário
+                # selecionou exatamente todos? Não: preserva trecho aberto.
+                pass
+
+    out: list[list[str]] = []
+    for pos, pair in enumerate(clean):
+        if pos in replacements:
+            for rep in replacements[pos]:
+                if rep not in out:
+                    out.append(rep)
+        elif pair not in out:
+            out.append(pair)
+    return out
+
+
+def _edge_points3(edge: Any) -> list[tuple[float, float, float]]:
+    try:
+        raw = list(edge.discretize(Deflection=0.05))
+    except Exception:
+        raw = []
+    return [(float(p.x), float(p.y), float(p.z)) for p in raw]
+
+
+def _edges_to_chains(edge_items: list[tuple[str, Any]]) -> list[tuple[list[tuple[float, float, float]], bool, list[Any]]]:
+    """Agrupa arestas conectadas em cadeias ordenadas (abertas ou fechadas)."""
+    items = [(sub, edge, _edge_points3(edge)) for sub, edge in edge_items if edge is not None]
+    items = [(sub, edge, pts) for sub, edge, pts in items if len(pts) >= 2]
+    chains: list[tuple[list[tuple[float, float, float]], bool, list[Any]]] = []
+    tol = 1e-3
+    while items:
+        sub0, edge0, pts0 = items.pop(0)
+        poly = list(pts0)
+        used = [edge0]
+        # estende pelo fim (ou começo) enquanto houver aresta conectada
+        changed = True
+        while changed and items:
+            changed = False
+            for idx, (sub, edge, pts) in enumerate(items):
+                end = poly[-1]
+                if math.dist(end, pts[0]) <= tol:
+                    poly.extend(pts[1:])
+                elif math.dist(end, pts[-1]) <= tol:
+                    poly.extend(list(reversed(pts))[1:])
+                else:
+                    start_pt = poly[0]
+                    if math.dist(start_pt, pts[-1]) <= tol:
+                        poly = pts[:-1] + poly
+                    elif math.dist(start_pt, pts[0]) <= tol:
+                        poly = list(reversed(pts))[:-1] + poly
+                    else:
+                        continue
+                used.append(edge)
+                items.pop(idx)
+                changed = True
+                break
+        closed = len(poly) > 2 and math.dist(poly[0], poly[-1]) <= tol
+        if closed:
+            poly = poly[:-1]
+        chains.append((poly, closed, used))
+    return chains
+
+
+def resolve_chains(doc: Any, refs: list[Any], *, origin_z: float = 0.0,
+                   expand: bool = True, allow_mixed: bool = True) -> list[dict[str, Any]]:
+    """Resolve referências em cadeias 2D (fechadas ou abertas), cada uma com seu Z.
+
+    Aceita faces, sketches e arestas. Clicar em uma aresta horizontal sozinha
+    completa o laço planar da face quando `expand=True`.
+    """
+    if not refs:
+        raise ToolpathError("Selecione o contorno no modelo (aba Geometria) antes de gerar.")
+    clean = expand_chain_refs(doc, refs) if expand else [
+        [str(r[0]), str(r[1])] for r in refs if isinstance(r, (list, tuple)) and len(r) == 2
+    ]
+    if not clean:
+        raise ToolpathError("Nenhuma geometria válida selecionada para o contorno.")
+    for obj_name, sub in clean:
+        obj = doc.getObject(obj_name) if hasattr(doc, "getObject") else None
+        if obj is None:
+            raise ToolpathError(f"Referência perdida: o objeto '{obj_name}' não existe mais no documento.")
+        if not (sub.startswith("Edge") or sub.startswith("Face") or sub in ("Sketch", "") or
+                str(getattr(obj, "TypeId", "")).startswith("Sketcher::")):
+            raise ToolpathError(f"A referência {obj_name}:{sub} não é uma aresta, face ou sketch.")
+
+    chains: list[dict[str, Any]] = []
+    face_and_sketch = [r for r in clean if r[1].startswith("Face") or
+                       str(getattr(doc.getObject(r[0]), "TypeId", "")).startswith("Sketcher::") or r[1] in ("Sketch", "")]
+    edge_refs = [r for r in clean if r[1].startswith("Edge")]
+    if not allow_mixed and face_and_sketch and edge_refs:
+        raise ToolpathError("Selecione uma face, um sketch OU arestas de um contorno — não misture tipos na mesma seleção.")
+
+    # Faces: contorno externo da face; furos internos ficam como ilhas para a cavidade.
+    for obj_name, sub in face_and_sketch:
+        obj = doc.getObject(obj_name)
+        shape = getattr(obj, "Shape", None)
+        if shape is None:
+            raise ToolpathError(f"O objeto '{getattr(obj, 'Label', obj_name)}' não tem geometria.")
+        type_id = str(getattr(obj, "TypeId", ""))
+        if type_id.startswith("Sketcher::") or sub in ("Sketch", ""):
+            try:
+                wires = list(getattr(shape, "Wires", []) or [])
+                if not wires:
+                    edges = list(getattr(shape, "Edges", []) or [])
+                    if not edges:
+                        raise ToolpathError("O sketch selecionado está vazio.")
+                    wires = [__import__("Part").Wire(__import__("Part").__sortEdges__(edges))]
+            except ToolpathError:
+                raise
+            except Exception as exc:
+                raise ToolpathError(f"Não foi possível ler o sketch '{getattr(obj, 'Label', obj_name)}'.") from exc
+            if not wires:
+                raise ToolpathError("O sketch selecionado está vazio.")
+            try:
+                z0 = 0.0
+                if getattr(shape, "Vertexes", None):
+                    z0 = sum(float(v.Point.z) for v in shape.Vertexes) / len(shape.Vertexes)
+                pts = _wire_polygon(wires[0])
+                closed = True
+            except ToolpathError:
+                raise
+            except Exception as exc:
+                raise ToolpathError(f"Não foi possível ler o sketch '{getattr(obj, 'Label', obj_name)}'.") from exc
+            chains.append({
+                "points": pts, "closed": closed, "z_wcs": z0 - origin_z,
+                "z_global": z0, "refs": [[obj_name, sub]], "source": "sketch",
+                "islands": [],
+            })
+            continue
+
+        try:
+            if shape.isNull():
+                raise ValueError("forma vazia")
+            face = shape.getElement(sub)
+            wires = list(getattr(face, "Wires", []) or [])
+        except Exception as exc:
+            raise ToolpathError(
+                f"A referência {obj_name}:{sub} não existe mais no modelo. Refaça a seleção do contorno."
+            ) from exc
+        if not wires:
+            raise ToolpathError(f"A face {obj_name}:{sub} não tem contorno fechado.")
+        loops: list[tuple[float, list[tuple[float, float]]]] = []
+        for wire in wires:
+            try:
+                poly = _wire_polygon(wire)
+            except ToolpathError:
+                continue
+            loops.append((abs(_signed_area(poly)), poly))
+        if not loops:
+            raise ToolpathError(f"A face {obj_name}:{sub} não tem contorno planar fechado.")
+        loops.sort(key=lambda item: -item[0])
+        outer = loops[0][1]
+        islands = [poly for _area, poly in loops[1:]]
+        try:
+            z0 = float(face.CenterOfMass.z)
+        except Exception:
+            try:
+                z0 = float((face.BoundBox.ZMin + face.BoundBox.ZMax) / 2.0)
+            except Exception:
+                z0 = 0.0
+        chains.append({
+            "points": outer, "closed": True, "z_wcs": z0 - origin_z,
+            "z_global": z0, "refs": [[obj_name, sub]], "source": "face",
+            "islands": islands, "islands_source": "face_inner_wires",
+        })
+
+    # Arestas: agrupa por objeto e conecta em cadeias.
+    by_obj: dict[str, list[tuple[str, Any]]] = {}
+    for obj_name, sub in edge_refs:
+        obj = doc.getObject(obj_name)
+        shape = getattr(obj, "Shape", None) if obj is not None else None
+        if shape is None:
+            raise ToolpathError(f"O objeto '{obj_name}' não tem geometria.")
+        try:
+            if shape.isNull():
+                raise ValueError
+            edge = shape.getElement(sub)
+        except Exception as exc:
+            raise ToolpathError(
+                f"A referência {obj_name}:{sub} não existe mais no modelo. Refaça a seleção do contorno."
+            ) from exc
+        by_obj.setdefault(obj_name, []).append((sub, edge))
+    for obj_name, items in by_obj.items():
+        obj = doc.getObject(obj_name)
+        shape = obj.Shape
+        edge_list = list(getattr(shape, "Edges", []) or [])
+        for pts3, closed, used_edges in _edges_to_chains(items):
+            if len(pts3) < 2:
+                continue
+            planar, z0 = _slice_z(pts3)
+            if not planar:
+                raise ToolpathError(
+                    "O contorno selecionado não é planar em Z. Selecione cadeias em um mesmo nível Z por operação."
+                )
+            pts2 = _clean_loop([(x, y) for x, y, _z in pts3]) if closed else _clean_path(
+                [(x, y) for x, y, _z in pts3]
+            )
+            if closed and len(pts2) >= 3 and abs(_signed_area(pts2)) < 1e-6:
+                continue
+            if len(pts2) < 2:
+                continue
+            refs_chain: list[list[str]] = []
+            for edge in used_edges:
+                for idx, candidate in enumerate(edge_list):
+                    try:
+                        if candidate.isSame(edge):
+                            pair = [obj_name, f"Edge{idx + 1}"]
+                            if pair not in refs_chain:
+                                refs_chain.append(pair)
+                            break
+                    except Exception:
+                        continue
+            chains.append({
+                "points": pts2, "closed": closed, "z_wcs": z0 - origin_z,
+                "z_global": z0, "refs": refs_chain, "source": "edge", "islands": [],
+            })
+    if not chains:
+        raise ToolpathError("Nenhum contorno válido foi encontrado na seleção.")
+    return chains
+
+
+# ---------------------------------------------------------------------------
+# Compatibilidade: contorno 2D único fechado (testes e código antigo)
+# ---------------------------------------------------------------------------
+
+def resolve_contour(doc: Any, refs: list[Any]) -> list[tuple[float, float]]:
+    """Converte referências em um contorno XY fechado (anti-horário)."""
+    if not refs:
+        raise ToolpathError("Selecione o contorno no modelo (aba Geometria) antes de gerar.")
+    clean: list[tuple[str, str]] = []
+    for ref in refs:
+        if isinstance(ref, (list, tuple)) and len(ref) == 2:
+            clean.append((str(ref[0]), str(ref[1])))
+    if not clean:
+        raise ToolpathError("Nenhuma geometria válida selecionada para o contorno.")
+    kinds = []
+    for obj_name, sub in clean:
+        obj = doc.getObject(obj_name) if hasattr(doc, "getObject") else None
+        if obj is None:
+            raise ToolpathError(f"Referência perdida: o objeto '{obj_name}' não existe mais no documento.")
+        type_id = str(getattr(obj, "TypeId", ""))
+        if type_id.startswith("Sketcher::") or sub in ("Sketch", ""):
+            kinds.append("sketch")
+        elif sub.startswith("Face"):
+            kinds.append("face")
+        elif sub.startswith("Edge"):
+            kinds.append("edge")
+        else:
+            raise ToolpathError(f"A referência {obj_name}:{sub} não é uma aresta, face ou sketch.")
+    kinds_set = set(kinds)
+    if len(kinds_set) > 1 or (("face" in kinds_set or "sketch" in kinds_set) and len(clean) > 1):
+        raise ToolpathError(
+            "Selecione uma face, um sketch OU arestas de um contorno — não misture tipos na mesma seleção."
+        )
+    if kinds[0] == "sketch":
+        obj_name, _sub = clean[0]
+        obj = doc.getObject(obj_name)
+        shape = getattr(obj, "Shape", None)
+        if shape is None:
+            raise ToolpathError(f"O sketch '{getattr(obj, 'Label', obj_name)}' não tem geometria.")
+        try:
+            if shape.isNull():
+                raise ValueError("forma vazia")
+            wires = list(getattr(shape, "Wires", []) or [])
+            if not wires:
+                edges = list(getattr(shape, "Edges", []) or [])
+                if not edges:
+                    raise ToolpathError("O sketch selecionado está vazio.")
+                try:
+                    ordered = list(__import__("Part").__sortEdges__(edges))
+                except Exception:
+                    ordered = edges
+                wires = [__import__("Part").Wire(ordered)]
+        except ToolpathError:
+            raise
+        except Exception as exc:
+            raise ToolpathError(
+                f"Não foi possível ler o sketch '{getattr(obj, 'Label', obj_name)}'. Verifique se ele é fechado."
+            ) from exc
+        return _largest_wire_loop(wires, "contorno do sketch")
+    if kinds[0] == "face":
+        obj_name, sub = clean[0]
+        obj = doc.getObject(obj_name)
+        shape = getattr(obj, "Shape", None)
+        if shape is None:
+            raise ToolpathError(f"O objeto '{getattr(obj, 'Label', obj_name)}' não tem geometria.")
+        try:
+            if shape.isNull():
+                raise ValueError("forma vazia")
+            face = shape.getElement(sub)
+            wires = list(getattr(face, "Wires", []) or [])
+        except Exception as exc:
+            raise ToolpathError(
+                f"A referência {obj_name}:{sub} não existe mais no modelo. Refaça a seleção do contorno."
+            ) from exc
+        if not wires:
+            raise ToolpathError(f"A face {obj_name}:{sub} não tem contorno fechado.")
+        return _largest_wire_loop(wires, "contorno da face")
+    # arestas (clicar em uma aresta horizontal sozinha completa o laço planar)
+    expanded_edges = expand_chain_refs(doc, [[n, s_] for n, s_ in clean])
+    clean = [(r[0], r[1]) for r in expanded_edges]
+    edges = []
+    for obj_name, sub in clean:
+        obj = doc.getObject(obj_name)
+        if obj is None:
+            raise ToolpathError(f"Referência perdida: o objeto '{obj_name}' não existe mais no documento.")
+        shape = getattr(obj, "Shape", None)
+        if shape is None:
+            raise ToolpathError(f"O objeto '{obj_name}' não tem geometria.")
+        try:
+            if shape.isNull():
+                raise ValueError("forma vazia")
+            element = shape.getElement(sub)
+        except Exception as exc:
+            raise ToolpathError(
+                f"A referência {obj_name}:{sub} não existe mais no modelo. Refaça a seleção do contorno."
+            ) from exc
+        edges.append(element)
+    try:
+        try:
+            ordered = list(__import__("Part").__sortEdges__(edges))
+        except Exception:
+            ordered = list(edges)
+        wire = __import__("Part").Wire(ordered) if len(ordered) > 1 else ordered[0]
+        if not wire.isClosed():
+            raise ToolpathError("As arestas selecionadas não formam um contorno fechado. Selecione as arestas de um laço fechado.")
+        return _ccw(_wire_polygon(wire))
+    except ToolpathError:
+        raise
+    except Exception as exc:
+        raise ToolpathError(
+            "Não foi possível montar um contorno fechado com as arestas selecionadas. "
+            "Verifique se elas se conectam formando um laço."
+        ) from exc
 
 
 def _loop_from_wire(wire: Any, exciton_context: str = "contorno") -> list[tuple[float, float]]:
     try:
         if not wire.isClosed():
             raise ToolpathError(f"O {exciton_context} selecionado não é fechado.")
-        points3 = wire.discretize(Deflection=0.05)
-    except ToolpathError:
+        pts = _wire_polygon(wire)
+    except ToolpathError as exc:
+        if "não é fechado" in str(exc):
+            raise ToolpathError(f"O {exciton_context} selecionado não é fechado.") from exc
         raise
-    except Exception as exc:
-        raise ToolpathError(f"Não foi possível discretizar o {exciton_context} selecionado.") from exc
-    points = _clean_loop([(float(p.x), float(p.y)) for p in points3])
-    if len(points) < 3 or abs(_signed_area(points)) < 1e-6:
-        raise ToolpathError(
-            f"O {exciton_context} selecionado não tem área útil no plano XY (arestas verticais ou degeneradas)."
-        )
-    return _ccw(points)
+    if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+        raise ToolpathError(f"O {exciton_context} selecionado não tem área útil no plano XY.")
+    return _ccw(pts)
 
 
 def _largest_wire_loop(wires: list[Any], exciton_context: str = "contorno") -> list[tuple[float, float]]:
@@ -153,131 +773,13 @@ def _largest_wire_loop(wires: list[Any], exciton_context: str = "contorno") -> l
     return best
 
 
-def resolve_contour(doc: Any, refs: list[Any]) -> list[tuple[float, float]]:
-    """Converte referências em um contorno XY fechado (anti-horário).
+def _wire_loop_raw(wire: Any) -> list[tuple[float, float]]:
+    return _wire_polygon(wire)
 
-    Aceita:
-    - uma Face (usa o contorno externo da face no plano XY; furos internos são ignorados);
-    - um Sketch fechado (usa o maior laço fechado do sketch);
-    - arestas Edge que formem um laço fechado.
-    """
-    try:
-        import FreeCAD as App
-        import Part
-    except Exception as exc:  # pragma: no cover
-        raise ToolpathError(f"FreeCAD Part indisponível: {exc}") from exc
-    if not refs:
-        raise ToolpathError("Selecione o contorno no modelo (aba Geometria) antes de gerar.")
-    clean: list[tuple[str, str]] = []
-    for ref in refs:
-        if isinstance(ref, (list, tuple)) and len(ref) == 2:
-            clean.append((str(ref[0]), str(ref[1])))
-    if not clean:
-        raise ToolpathError("Nenhuma geometria válida selecionada para o contorno.")
 
-    kinds = []
-    for obj_name, sub in clean:
-        obj = doc.getObject(obj_name) if hasattr(doc, "getObject") else None
-        if obj is None:
-            raise ToolpathError(f"Referência perdida: o objeto '{obj_name}' não existe mais no documento.")
-        type_id = str(getattr(obj, "TypeId", ""))
-        if type_id.startswith("Sketcher::") or sub in ("Sketch", ""):
-            kinds.append("sketch")
-        elif sub.startswith("Face"):
-            kinds.append("face")
-        elif sub.startswith("Edge"):
-            kinds.append("edge")
-        else:
-            raise ToolpathError(
-                f"A referência {obj_name}:{sub} não é uma aresta, face ou sketch."
-            )
-    kinds_set = set(kinds)
-    if len(kinds_set) > 1 or (("face" in kinds_set or "sketch" in kinds_set) and len(clean) > 1):
-        raise ToolpathError(
-            "Selecione uma face, um sketch OU arestas de um contorno — não misture tipos na mesma seleção."
-        )
-
-    if kinds[0] == "sketch":
-        obj_name, _sub = clean[0]
-        obj = doc.getObject(obj_name)
-        shape = getattr(obj, "Shape", None)
-        if shape is None:
-            raise ToolpathError(f"O sketch '{getattr(obj, 'Label', obj_name)}' não tem geometria.")
-        try:
-            if shape.isNull():
-                raise ValueError("forma vazia")
-            wires = list(getattr(shape, "Wires", []) or [])
-            if not wires:
-                edges = list(getattr(shape, "Edges", []) or [])
-                if not edges:
-                    raise ToolpathError("O sketch selecionado está vazio.")
-                try:
-                    ordered = list(Part.__sortEdges__(edges))
-                except Exception:
-                    ordered = edges
-                wires = [Part.Wire(ordered)]
-        except ToolpathError:
-            raise
-        except Exception as exc:
-            raise ToolpathError(
-                f"Não foi possível ler o sketch '{getattr(obj, 'Label', obj_name)}'. Verifique se ele é fechado."
-            ) from exc
-        return _largest_wire_loop(wires, "contorno do sketch")
-
-    if kinds[0] == "face":
-        obj_name, sub = clean[0]
-        obj = doc.getObject(obj_name)
-        shape = getattr(obj, "Shape", None)
-        if shape is None:
-            raise ToolpathError(f"O objeto '{getattr(obj, 'Label', obj_name)}' não tem geometria.")
-        try:
-            if shape.isNull():
-                raise ValueError("forma vazia")
-            face = shape.getElement(sub)
-            wires = list(getattr(face, "Wires", []) or [])
-        except Exception as exc:
-            raise ToolpathError(
-                f"A referência {obj_name}:{sub} não existe mais no modelo. Refaça a seleção do contorno."
-            ) from exc
-        if not wires:
-            raise ToolpathError(f"A face {obj_name}:{sub} não tem contorno fechado.")
-        return _largest_wire_loop(wires, "contorno da face")
-
-    # arestas
-    edges = []
-    for obj_name, sub in clean:
-        obj = doc.getObject(obj_name)
-        if obj is None:
-            raise ToolpathError(f"Referência perdida: o objeto '{obj_name}' não existe mais no documento.")
-        shape = getattr(obj, "Shape", None)
-        if shape is None:
-            raise ToolpathError(f"O objeto '{obj_name}' não tem geometria.")
-        try:
-            if shape.isNull():
-                raise ValueError("forma vazia")
-            element = shape.getElement(sub)
-        except Exception as exc:
-            raise ToolpathError(
-                f"A referência {obj_name}:{sub} não existe mais no modelo. Refaça a seleção do contorno."
-            ) from exc
-        edges.append(element)
-    try:
-        try:
-            ordered = list(Part.__sortEdges__(edges))
-        except Exception:
-            ordered = list(edges)
-        wire = Part.Wire(ordered) if len(ordered) > 1 else (ordered[0] if hasattr(ordered[0], "isClosed") and ordered[0].isClosed() else Part.Wire(ordered))
-        if not wire.isClosed():
-            raise ToolpathError("As arestas selecionadas não formam um contorno fechado. Selecione as arestas de um laço fechado.")
-        return _loop_from_wire(wire, "contorno")
-    except ToolpathError:
-        raise
-    except Exception as exc:
-        raise ToolpathError(
-            "Não foi possível montar um contorno fechado com as arestas selecionadas. "
-            "Verifique se elas se conectam formando um laço."
-        ) from exc
-
+# ---------------------------------------------------------------------------
+# Offset e utilidades de lead/rampa
+# ---------------------------------------------------------------------------
 
 def offset_contour(points: list[tuple[float, float]], offset: float) -> list[tuple[float, float]]:
     """Offset 2D do polígono fechado via OCCT (positivo = para fora em CCW)."""
@@ -291,7 +793,7 @@ def offset_contour(points: list[tuple[float, float]], offset: float) -> list[tup
     loop = _ccw(points)
     wire = Part.makePolygon([App.Vector(x, y, 0.0) for x, y in loop + [loop[0]]])
     try:
-        result = wire.makeOffset2D(float(offset), 2)  # join = intersection
+        result = wire.makeOffset2D(float(offset), 2)
         wires = list(getattr(result, "Wires", []) or [])
     except Exception as exc:
         raise ToolpathError(f"Não foi possível calcular o offset da ferramenta: {exc}") from exc
@@ -315,23 +817,11 @@ def offset_contour(points: list[tuple[float, float]], offset: float) -> list[tup
         raise ToolpathError(
             "O offset da ferramenta esvaziou o contorno (ferramenta grande demais ou sobremetal excessivo)."
         )
-    # Se o offset para dentro fragmentar o contorno em vários laços, avisa.
     if offset < 0.0 and len(candidates) > 1:
         raise ToolpathError(
             "O offset interno dividiu o contorno em várias regiões; reduza a ferramenta/sobremetal ou selecione um contorno mais simples."
         )
     return _ccw(best)
-
-
-# ---------------------------------------------------------------------------
-# Utilidades de vetor/lead
-# ---------------------------------------------------------------------------
-
-def _unit(dx: float, dy: float) -> tuple[float, float]:
-    length = math.hypot(dx, dy)
-    if length < 1e-12:
-        return (1.0, 0.0)
-    return (dx / length, dy / length)
 
 
 def _quad_bezier(p0: tuple[float, float], ctrl: tuple[float, float], p1: tuple[float, float], steps: int = 8) -> list[tuple[float, float]]:
@@ -345,32 +835,30 @@ def _quad_bezier(p0: tuple[float, float], ctrl: tuple[float, float], p1: tuple[f
 
 
 def _lead_in_points(p0: tuple[float, float], p1: tuple[float, float], side: str,
-                    lead_type: str, size: float) -> list[tuple[float, float]]:
-    if lead_type == "none" or size <= 0.0:
+                    lead_type: str, size: float, orientation_sign: float = 1.0) -> list[tuple[float, float]]:
+    if lead_type == "none" or size <= 0.0 or p0 == p1:
         return [p0]
     tx, ty = _unit(p1[0] - p0[0], p1[1] - p0[1])
-    # normal segura (para fora do material): direita para contorno externo, esquerda para interno
     right = (ty, -tx)
-    sign = 1.0 if side == "outside" else -1.0
+    sign = (1.0 if side in ("outside", "center") else -1.0) * orientation_sign
     nx, ny = right[0] * sign, right[1] * sign
     if lead_type == "perp":
         return [(p0[0] + nx * size, p0[1] + ny * size), p0]
     if lead_type == "line":
         start = (p0[0] + nx * size - tx * size * 0.35, p0[1] + ny * size - ty * size * 0.35)
         return [start, p0]
-    # arco tangente aproximado por Bézier
     start = (p0[0] + nx * size * 0.85 - tx * size, p0[1] + ny * size * 0.85 - ty * size)
     ctrl = (p0[0] + nx * size * 0.35 - tx * size * 0.15, p0[1] + ny * size * 0.35 - ty * size * 0.15)
     return _quad_bezier(start, ctrl, p0, 8)
 
 
 def _lead_out_points(p0: tuple[float, float], p_prev: tuple[float, float], side: str,
-                     lead_type: str, size: float) -> list[tuple[float, float]]:
-    if lead_type == "none" or size <= 0.0:
+                     lead_type: str, size: float, orientation_sign: float = 1.0) -> list[tuple[float, float]]:
+    if lead_type == "none" or size <= 0.0 or p0 == p_prev:
         return [p0]
     tx, ty = _unit(p0[0] - p_prev[0], p0[1] - p_prev[1])
     right = (ty, -tx)
-    sign = 1.0 if side == "outside" else -1.0
+    sign = (1.0 if side in ("outside", "center") else -1.0) * orientation_sign
     nx, ny = right[0] * sign, right[1] * sign
     if lead_type == "perp":
         return [p0, (p0[0] + nx * size, p0[1] + ny * size)]
@@ -382,46 +870,253 @@ def _lead_out_points(p0: tuple[float, float], p_prev: tuple[float, float], side:
     return _quad_bezier(p0, ctrl, end, 8)
 
 
-def _ramp_entry_points(start_xy: tuple[float, float], tangent: tuple[float, float], z_from: float, z_to: float,
-                       ramp_type: str, angle_deg: float, ramp_length: float, helix_d: float) -> list[tuple[float, float, float]]:
-    """Pontos 3D da entrada (inclui o ponto inicial em z_from e termina em start_xy, z_to)."""
-    sx, sy = start_xy
-    tx, ty = tangent
-    nx, ny = -ty, tx
-    drop = z_from - z_to
-    if ramp_type == "none" or drop <= 1e-9:
-        return [(sx, sy, z_from), (sx, sy, z_to)]
-    if ramp_type in ("linear", "zigzag"):
-        ang = math.radians(max(0.2, min(45.0, angle_deg)))
-        length = drop / math.tan(ang)
-        length = max(1.0, min(length, 150.0))
-        if ramp_type == "linear":
-            return [(sx - tx * length, sy - ty * length, z_from), (sx, sy, z_to)]
-        amp = max(0.5, length * 0.18)
-        mid = (sx - tx * length * 0.5 + nx * amp, sy - ty * length * 0.5 + ny * amp, (z_from + z_to) / 2.0)
-        return [(sx - tx * length, sy - ty * length, z_from), mid, (sx, sy, z_to)]
-    # helicoidal: círculo tangente ao ponto de entrada, descendo de z_from até z_to
-    r = max(0.2, helix_d / 2.0)
-    cx, cy = sx - tx * r, sy - ty * r
-    turns = max(1.0, min(6.0, drop / max(0.5, ramp_length / 3.0)))
-    steps = max(12, int(round(turns * 28)))
-    pts: list[tuple[float, float, float]] = []
-    for i in range(steps + 1):
-        a = 2.0 * math.pi * turns * i / steps
-        # começa em start_xy (ângulo 0 => +t) e termina no mesmo XY em z_to
-        x = cx + r * (math.cos(a) * tx + math.sin(a) * nx)
-        y = cy + r * (math.cos(a) * ty + math.sin(a) * ny)
-        z = z_from + (z_to - z_from) * i / steps
-        pts.append((x, y, z))
+def _depth_levels(top: float, bottom: float, multiple: bool, max_stepdown: float) -> list[float]:
+    depth = top - bottom
+    if depth <= 1e-9:
+        raise ToolpathError("A altura do topo precisa ficar acima da altura do fundo.")
+    if not multiple:
+        return [float(bottom)]
+    if max_stepdown <= 1e-9:
+        raise ToolpathError("A profundidade máxima por passe precisa ser maior que zero.")
+    count = max(1, int(math.ceil(depth / max_stepdown - 1e-9)))
+    return [top - depth * (i + 1) / count for i in range(count)]
+
+
+def _mv(type_: str, x: float, y: float, z: float) -> dict[str, Any]:
+    return {"type": type_, "x": round(float(x), 4), "y": round(float(y), 4), "z": round(float(z), 4)}
+
+
+def _add_rapid(moves: list[dict[str, Any]], x: float, y: float, z: float) -> None:
+    if moves:
+        last = moves[-1]
+        if (last["type"] == "rapid" and abs(last["x"] - x) < 1e-4 and
+                abs(last["y"] - y) < 1e-4 and abs(last["z"] - z) < 1e-4):
+            return
+    moves.append(_mv("rapid", x, y, z))
+
+
+def _add_move(moves: list[dict[str, Any]], type_: str, x: float, y: float, z: float) -> None:
+    if moves:
+        last = moves[-1]
+        if abs(last["x"] - x) < 1e-5 and abs(last["y"] - y) < 1e-5 and abs(last["z"] - z) < 1e-5:
+            return
+    moves.append(_mv(type_, x, y, z))
+
+
+# ---------------------------------------------------------------------------
+# Rampa acompanhando o percurso (sem sair do contorno)
+# ---------------------------------------------------------------------------
+
+def _path_segments(points: list[tuple[float, float]], closed: bool) -> list[tuple[tuple[float, float], tuple[float, float], float]]:
+    segs = []
+    n = len(points)
+    count = n if closed else n - 1
+    for i in range(count):
+        a = points[i]
+        b = points[(i + 1) % n]
+        length = math.hypot(b[0] - a[0], b[1] - a[1])
+        if length > 1e-9:
+            segs.append((a, b, length))
+    return segs
+
+
+def _path_total_length(points: list[tuple[float, float]], closed: bool) -> float:
+    return sum(seg[2] for seg in _path_segments(points, closed))
+
+
+def _path_between(points: list[tuple[float, float]], closed: bool, start_dist: float,
+                  span: float) -> list[tuple[float, float]]:
+    """Pontos ao longo do percurso de start_dist até start_dist+span."""
+    segs = _path_segments(points, closed)
+    if not segs:
+        return list(points[:1])
+    total = sum(seg[2] for seg in segs)
+    if total <= 1e-9:
+        return [points[0]]
+    if closed:
+        start_dist = start_dist % total
+        span = max(0.0, min(span, total))
+    else:
+        start_dist = max(0.0, min(total, start_dist))
+        span = max(0.0, min(span, total - start_dist))
+    # localiza o segmento inicial
+    acc = 0.0
+    seg_idx = 0
+    offset = 0.0
+    for i, (_a, _b, length) in enumerate(segs):
+        if start_dist <= acc + length + 1e-12:
+            seg_idx = i
+            offset = max(0.0, start_dist - acc)
+            break
+        acc += length
+    pts: list[tuple[float, float]] = []
+    if span <= 1e-12:
+        a, b, length = segs[seg_idx]
+        t = min(1.0, max(0.0, offset / length))
+        return [(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)]
+    remaining = span
+    guard = 0
+    while remaining > 1e-9 and guard < len(segs) * 4 + 10:
+        guard += 1
+        a, b, length = segs[seg_idx]
+        avail = max(0.0, length - offset)
+        take = min(remaining, avail)
+        if not pts:
+            t0 = min(1.0, max(0.0, offset / length))
+            pts.append((a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0))
+        t1 = min(1.0, max(0.0, (offset + take) / length))
+        end_pt = (a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1)
+        if not pts or math.hypot(end_pt[0] - pts[-1][0], end_pt[1] - pts[-1][1]) > 1e-7:
+            pts.append(end_pt)
+        remaining -= take
+        if remaining <= 1e-9:
+            break
+        seg_idx += 1
+        if seg_idx >= len(segs):
+            if not closed:
+                break
+            seg_idx = 0
+        offset = 0.0
     return pts
 
 
+def _ramp_distance(drop: float, angle_deg: float, path_len: float, closed: bool) -> float:
+    ang = math.radians(max(0.2, min(45.0, angle_deg)))
+    dist = drop / max(math.tan(ang), 1e-6)
+    max_span = path_len * (0.5 if closed else 0.85)
+    return max(0.2, min(dist, max_span))
+
+
+def _ramp_behind_closed(points: list[tuple[float, float]], closed: bool,
+                        x: float, y: float) -> tuple[list[tuple[float, float]], float, float]:
+    """Rotaciona o percurso para começar no vértice mais próximo de (x,y)."""
+    if not points:
+        return points, 0.0, 0.0
+    if not closed:
+        return points, 0.0, 0.0
+    idx = min(range(len(points)), key=lambda i: (points[i][0] - x) ** 2 + (points[i][1] - y) ** 2)
+    return points[idx:] + points[:idx], points[0][0], points[0][1]
+
+
+def _append_path_ramp(moves: list[dict[str, Any]], path: list[tuple[float, float]], closed: bool,
+                      z_from: float, z: float, ramp_type: str, angle: float,
+                      ramp_length: float, tool_radius: float,
+                      start_dist: float = 0.0) -> tuple[float, float, float, float, float, float]:
+    """Desce de z_from até z acompanhando o percurso; depois corta o percurso a z.
+
+    Devolve (x_fim, y_fim, x_anterior, y_anterior, comprimento_cortado, dist_fim).
+    """
+    total = _path_total_length(path, closed)
+    if total <= 1e-9:
+        return path[0][0], path[0][1], path[0][0], path[0][1], 0.0, 0.0
+    drop = z_from - z
+    cut_len = 0.0
+    last_xy = path[0]
+    prev_xy = path[0]
+    if drop <= 1e-9:
+        ramp_span = 0.0
+    elif ramp_type == "none":
+        ramp_span = 0.0
+    else:
+        if ramp_type == "helix":
+            # hélice segue o percurso com descida gradual (segura dentro do offset)
+            run = max(0.5, min(float(ramp_length) if ramp_length > 0 else 2.0, total * 0.5))
+            ramp_span = max(0.2, min(run, total * 0.5))
+        else:
+            ramp_span = _ramp_distance(drop, angle, total, closed)
+    # pontos da rampa (amostrados ao longo do percurso para descida gradual)
+    if ramp_span > 1e-9:
+        raw_pts = _path_between(path, closed, start_dist, ramp_span)
+        if len(raw_pts) >= 2:
+            cum = [0.0]
+            for i in range(1, len(raw_pts)):
+                cum.append(cum[-1] + math.hypot(raw_pts[i][0] - raw_pts[i - 1][0],
+                                                raw_pts[i][1] - raw_pts[i - 1][1]))
+            total_raw = cum[-1]
+            steps = 8 if total_raw > 1e-9 else max(1, len(raw_pts) - 1)
+            rpts = []
+            for i in range(steps + 1):
+                target = total_raw * i / steps
+                j = 1
+                while j < len(cum) and cum[j] < target - 1e-12:
+                    j += 1
+                if j >= len(cum):
+                    rpts.append(raw_pts[-1])
+                elif abs(cum[j] - cum[j - 1]) < 1e-12:
+                    rpts.append(raw_pts[j])
+                else:
+                    t = (target - cum[j - 1]) / (cum[j] - cum[j - 1])
+                    t = max(0.0, min(1.0, t))
+                    rpts.append((
+                        raw_pts[j - 1][0] + (raw_pts[j][0] - raw_pts[j - 1][0]) * t,
+                        raw_pts[j - 1][1] + (raw_pts[j][1] - raw_pts[j - 1][1]) * t,
+                    ))
+        else:
+            rpts = raw_pts * 2 if raw_pts else [path[0], path[0]]
+        for idx, (qx, qy) in enumerate(rpts):
+            dist = ramp_span * (idx / max(1, len(rpts) - 1)) if len(rpts) > 1 else ramp_span
+            zz = z_from - drop * (dist / ramp_span)
+            if idx == len(rpts) - 1:
+                zz = z
+            moves.append(_mv("ramp", qx, qy, zz))
+            if idx > 0:
+                cut_len += math.hypot(qx - prev_xy[0], qy - prev_xy[1])
+                prev_xy = last_xy
+            last_xy = (qx, qy)
+    # corte a z
+    cut_start = start_dist + ramp_span
+    if closed:
+        cut_span = total
+    else:
+        cut_span = max(0.0, total - cut_start)
+    if cut_span > 1e-9:
+        cpts = _path_between(path, closed, cut_start, cut_span)
+        # se não houve rampa, garante primeiro ponto no início do percurso
+        for idx, (qx, qy) in enumerate(cpts):
+            if idx == 0 and ramp_span > 1e-9:
+                continue
+            _add_move(moves, "cut", qx, qy, z)
+            if idx > 0:
+                cut_len += math.hypot(qx - prev_xy[0], qy - prev_xy[1])
+                prev_xy = last_xy
+            last_xy = (qx, qy)
+        if len(cpts) == 1:
+            last_xy = cpts[0]
+    end_dist = (start_dist + ramp_span + (total if closed else max(0.0, total - start_dist - ramp_span)))
+    if closed:
+        end_dist = end_dist % total if total > 1e-9 else 0.0
+    return last_xy[0], last_xy[1], prev_xy[0], prev_xy[1], cut_len, end_dist
+
+
+def _append_flat_loop(moves: list[dict[str, Any]], path: list[tuple[float, float]], closed: bool,
+                      z: float, start_dist: float = 0.0) -> tuple[float, float, float, float, float, float]:
+    total = _path_total_length(path, closed)
+    if total <= 1e-9:
+        return path[0][0], path[0][1], path[0][0], path[0][1], 0.0, 0.0
+    pts = _path_between(path, closed, start_dist, total if closed else max(0.0, total - start_dist))
+    cut_len = 0.0
+    if len(pts) < 2:
+        return pts[0][0], pts[0][1], pts[0][0], pts[0][1], 0.0, start_dist
+    prev = pts[0]
+    second_last = pts[0]
+    last = pts[0]
+    for qx, qy in pts[1:]:
+        _add_move(moves, "cut", qx, qy, z)
+        cut_len += math.hypot(qx - prev[0], qy - prev[1])
+        second_last = prev
+        prev = (qx, qy)
+        last = (qx, qy)
+    end_dist = (start_dist + (total if closed else max(0.0, total - start_dist)))
+    if closed and total > 1e-9:
+        end_dist %= total
+    return last[0], last[1], second_last[0], second_last[1], cut_len, end_dist
+
+
 # ---------------------------------------------------------------------------
-# Geração
+# Preparação comum
 # ---------------------------------------------------------------------------
 
-def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
-    """Gera os movimentos neutros do Contorno 2D para a operação."""
+def _prepare_operation(operation: Any, doc: Any | None = None) -> tuple[Any, Any, dict[str, Any], dict[str, Any], dict[str, float]]:
     doc = doc or operation.Document
     setup = getattr(operation, "Setup", None)
     tool_obj = getattr(operation, "Tool", None)
@@ -436,6 +1131,61 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     errors = op.validate_parameters(params, tool, ctx, setup=setup)
     if errors:
         raise ToolpathError("; ".join(errors[:3]))
+    return doc, setup, tool, params, ctx
+
+
+def _audit_rapids(moves: list[dict[str, Any]], retract: float, clearance: float) -> None:
+    for mv in moves:
+        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) < float(retract) - 1e-4:
+            raise ToolpathError(
+                "Rápido abaixo do plano de retração detectado na trajetória; operação cancelada."
+            )
+        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) > float(clearance) + 1e-4:
+            raise ToolpathError("Rápido acima do plano de clearance detectado na trajetória.")
+
+
+def _kind_is_chamfer(kind: str) -> bool:
+    return kind == "mill_chamfer_2d"
+
+
+def _contour_clockwise(kind: str, geometry: dict[str, Any], side: str) -> bool:
+    climb = str(geometry.get("direction", "climb")) != "conventional"
+    if side == "outside":
+        return climb       # M3 concordante externo = horário
+    if side == "inside":
+        return not climb   # M3 concordante interno = anti-horário
+    return False
+
+
+def _finish_offsets(rough_offset: float, side: str, finish_passes: int, finish_stepover: float) -> list[float]:
+    """Offsets radiais das passadas (sempre afastados >= raio+sobremetal)."""
+    count = max(1, int(finish_passes))
+    sign = 1.0 if side == "outside" else (-1.0 if side == "inside" else 0.0)
+    out = []
+    for k in range(count):
+        out.append(rough_offset + sign * k * max(0.0, float(finish_stepover)))
+    return out
+
+
+def _effective_bottom(top: float, bottom: float, stock_axial: float, label: str = "operação") -> float:
+    if stock_axial < 0.0:
+        raise ToolpathError("O sobremetal axial não pode ser negativo.")
+    target = bottom + stock_axial
+    if target >= top - 1e-9:
+        raise ToolpathError(
+            f"O sobremetal axial ({stock_axial:.2f} mm) é maior ou igual à profundidade total da {label}."
+        )
+    return target
+
+
+# ---------------------------------------------------------------------------
+# Contorno 2D / Chanfro 2D / Canal
+# ---------------------------------------------------------------------------
+
+def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    """Gera movimentos neutros de Contorno 2D, Chanfro 2D e Canal."""
+    doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
+    kind = str(getattr(operation, "Kind", "") or "mill_contour_2d")
     geometry = operation.Proxy.get_geometry(operation)
     contour = geometry.get("contour") if isinstance(geometry, dict) else None
     refs = (contour or {}).get("refs") if isinstance(contour, dict) else None
@@ -443,54 +1193,40 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         raise ToolpathError(
             "Nenhum contorno selecionado. Na aba Geometria, clique em “Selecionar no modelo” e escolha as arestas do contorno."
         )
-    kind = str(getattr(operation, "Kind", ""))
-    if kind != "contour_2d" and kind != operations.DEFAULT_OPERATION_KIND:
-        raise ToolpathError(
-            f"A geração de trajetória para “{operations.op_type_label(kind)}” ainda não foi implementada. "
-            "Disponível nesta etapa: Contorno 2D."
-        )
-
-    model_points = resolve_contour(doc, refs)
-    cx, cy = float(ctx.get("center_x", 0.0)), float(ctx.get("center_y", 0.0))
-    wkt_points = [(x - cx, y - cy) for x, y in model_points]
-    side = str(params["geometry"].get("side", "outside"))
-    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
-    stock_radial = float(params["passes"].get("stock_to_leave_radial", 0.0))
-    if side == "outside":
-        offset = tool_radius + stock_radial
-    elif side == "inside":
-        offset = -(tool_radius + stock_radial)
-    else:
-        offset = 0.0
-    path = offset_contour(wkt_points, offset)
-
+    origin_x = float(ctx.get("origin_x", 0.0))
+    origin_y = float(ctx.get("origin_y", 0.0))
+    origin_z = float(ctx.get("origin_z", 0.0))
+    chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
     heights = op.resolved_heights(params, ctx, setup)
-    clearance, retract = heights["clearance"], heights["retract"]
-    top, bottom = heights["top"], heights["bottom"]
-    total_depth = top - bottom
-    if total_depth <= 1e-9:
-        raise ToolpathError("A altura do topo precisa ficar acima da altura do fundo.")
-    passes_cfg = params["passes"]
-    if passes_cfg.get("multiple_depths", True):
-        max_step = float(passes_cfg.get("max_stepdown", 0.0))
-        if max_step <= 1e-9:
-            raise ToolpathError("A profundidade máxima por passe precisa ser maior que zero.")
-        count = max(1, int(math.ceil(total_depth / max_step - 1e-9)))
-        levels = [top - total_depth * (i + 1) / count for i in range(count)]
-    else:
-        levels = [bottom]
-
-    linking = params["linking"]
+    clearance = float(heights["clearance"])
+    retract = float(heights["retract"])
+    feed_z = float(heights["feed"])
+    base_top = float(heights["top"])
+    base_bottom = float(heights["bottom"])
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    passes_cfg = params.get("passes", {})
+    stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
+    stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
+    finish_passes = int(passes_cfg.get("finish_passes", 1) or 1)
+    finish_stepover = float(passes_cfg.get("finish_stepover", 0.0) or 0.0)
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    geometry_cfg = params.get("geometry", {})
+    side = str(geometry_cfg.get("side", "outside"))
+    direction = str(geometry_cfg.get("direction", "climb"))
+    linking = params.get("linking", {})
     lead_in_type = str(linking.get("lead_in_type", "none"))
-    lead_in_size = float(linking.get("lead_in_size", 0.0))
+    lead_in_size = float(linking.get("lead_in_size", 0.0) or 0.0)
     lead_out_type = str(linking.get("lead_out_type", "none"))
-    lead_out_size = float(linking.get("lead_out_size", 0.0))
-    overlap = float(linking.get("overlap", 0.0))
+    lead_out_size = float(linking.get("lead_out_size", 0.0) or 0.0)
+    overlap = float(linking.get("overlap", 0.0) or 0.0)
     ramp_type = str(linking.get("ramp_type", "none"))
-    ramp_angle = float(linking.get("ramp_angle", 3.0))
-    ramp_length = float(linking.get("ramp_length", 5.0))
-    helix_d = float(linking.get("helix_diameter", 6.0))
-
+    ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
+    ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
+    helix_d = float(linking.get("helix_diameter", 6.0) or 6.0)
+    every_pass = bool(linking.get("every_pass", True))
     entry_cfg = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
     exit_cfg = linking.get("exit") if isinstance(linking.get("exit"), dict) else {}
     try:
@@ -507,116 +1243,179 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         )
     except (TypeError, ValueError):
         exit_target = None
-    if entry_target is not None:
-        # Recomeça o contorno no vértice mais próximo do ponto de entrada escolhido.
-        start_index = min(
-            range(len(path)),
-            key=lambda i: (path[i][0] - entry_target[0]) ** 2 + (path[i][1] - entry_target[1]) ** 2,
-        )
-        if start_index:
-            path = path[start_index:] + path[:start_index]
-    n = len(path)
-    p0, p1, p_prev = path[0], path[1], path[-1]
-    lead_in_override = False
-    if entry_target is not None and math.hypot(entry_target[0] - p0[0], entry_target[1] - p0[1]) > 1e-6:
-        lead_in = [entry_target, p0]
-        lead_in_override = True
-    else:
-        lead_in = _lead_in_points(p0, p1, side, lead_in_type, lead_in_size)
-    if exit_target is not None and math.hypot(exit_target[0] - p0[0], exit_target[1] - p0[1]) > 1e-6:
-        lead_out = [p0, exit_target]
-        exit_point_override = True
-    else:
-        lead_out = _lead_out_points(p0, p_prev, side, lead_out_type, lead_out_size)
-        exit_point_override = False
-    # entry point = início do lead-in (ou o próprio início do contorno)
-    start_xy = lead_in[0]
-    if math.hypot(p0[0] - start_xy[0], p0[1] - start_xy[1]) > 1e-6:
-        tangent = _unit(p0[0] - start_xy[0], p0[1] - start_xy[1])
-    else:
-        tangent = _unit(p1[0] - p0[0], p1[1] - p0[1])
-    # Se o lead-in tem tamanho, a rampa/mergulho acontece na origem do lead-in;
-    # a tangente da rampa é a direção do primeiro segmento do lead-in (ou do contorno).
-    # Para a rampa, usa a direção oposta ao avanço para vir de trás do ponto de entrada.
 
-    def mv(type_: str, x: float, y: float, z: float) -> dict[str, Any]:
-        return {"type": type_, "x": round(float(x), 4), "y": round(float(y), 4), "z": round(float(z), 4)}
+    # Deslocamento de nível Z entre cadeias (cada cadeia no seu nível Z).
+    chain_zs = [float(c.get("z_wcs", base_top)) for c in chains]
+    ref_z = max(chain_zs) if len(chains) > 1 else (chain_zs[0] if chain_zs else base_top)
+    if len(chains) == 1:
+        ref_z = chain_zs[0] if chain_zs else base_top
+
+    tip_offset = 0.0
+    if _kind_is_chamfer(kind):
+        try:
+            tip_angle = float(tool.get("tip_angle", 90.0) or 90.0)
+        except (TypeError, ValueError):
+            tip_angle = 90.0
+        depth_total = max(0.0, base_top - base_bottom)
+        tip_offset = depth_total * math.tan(math.radians(max(0.0, (180.0 - tip_angle) / 2.0)))
+        tip_offset = max(0.0, min(tip_offset, tool_radius))
 
     moves: list[dict[str, Any]] = []
-    start_pt = start_xy
-    # Posição inicial: acima do ponto de entrada, no plano de clearance.
-    moves.append(mv("rapid", start_pt[0], start_pt[1], clearance))
-    z_prev = top
     cut_length = 0.0
-    lead_overlap_pts: list[tuple[float, float]] = []
+    all_levels: list[float] = []
+    passes_count = 0
+    initialized = False
+    last_x = 0.0
+    last_y = 0.0
 
-    for level_index, z in enumerate(levels):
-        # desce do plano de clearance/retração até a origem da rampa
-        if level_index == 0:
-            moves.append(mv("rapid", start_pt[0], start_pt[1], z_prev))
-        # rampa/mergulho: do nível anterior (ou topo) até o nível atual
-        if ramp_type == "none":
-            moves.append(mv("plunge", start_pt[0], start_pt[1], z))
+    def emit_path_pass(path: list[tuple[float, float]], closed: bool, z: float, z_from: float,
+                       level_index: int, orientation_sign: float, use_ramp: bool) -> None:
+        nonlocal cut_length, initialized, last_x, last_y
+        if not path:
+            return
+        p0 = path[0]
+        p1 = path[1] if len(path) > 1 else p0
+        p_prev = path[-1]
+        if closed and entry_target is not None:
+            idx = min(range(len(path)), key=lambda i: (path[i][0] - entry_target[0]) ** 2 + (path[i][1] - entry_target[1]) ** 2)
+            if idx:
+                path = path[idx:] + path[:idx]
+                p0 = path[0]
+                p1 = path[1] if len(path) > 1 else p0
+                p_prev = path[-1]
+        if entry_target is not None and math.hypot(entry_target[0] - p0[0], entry_target[1] - p0[1]) > 1e-6:
+            lead_in = [entry_target, p0]
         else:
-            ramp_pts = _ramp_entry_points(start_pt, tangent, z_prev, z, ramp_type, ramp_angle, ramp_length, helix_d)
-            if level_index > 0:
-                # já estamos em retract acima do último ponto; vai em rápido até o início da rampa
-                rx, ry, rz = ramp_pts[0]
-                moves.append(mv("rapid", rx, ry, retract))
-                moves.append(mv("rapid", rx, ry, rz))
-            for k in range(1, len(ramp_pts)):
-                px, py, pz = ramp_pts[k]
-                moves.append(mv("ramp", px, py, pz))
-                cut_length += math.hypot(px - ramp_pts[k - 1][0], py - ramp_pts[k - 1][1])
-        # lead-in até o ponto inicial do contorno (ou do ponto de entrada escolhido)
-        if lead_in_override or (lead_in_type != "none" and lead_in_size > 0.0):
-            prev = lead_in[0]
+            lead_in = _lead_in_points(p0, p1, side, lead_in_type, lead_in_size, orientation_sign)
+        start_xy = lead_in[0]
+        if not initialized:
+            _add_rapid(moves, start_xy[0], start_xy[1], clearance)
+            initialized = True
+        # rápido de descida só até a retração; abaixo disso, avanço
+        _add_rapid(moves, start_xy[0], start_xy[1], retract)
+        if retract > z_from + 1e-9:
+            _add_move(moves, "plunge", start_xy[0], start_xy[1], z_from)
+        elif z_from > retract + 1e-9:
+            z_from = retract
+        if use_ramp:
+            # lead-in na altura de entrada/rampa
             for k in range(1, len(lead_in)):
                 qx, qy = lead_in[k]
-                moves.append(mv("lead_in", qx, qy, z))
+                _add_move(moves, "lead_in", qx, qy, z_from)
+            end_x, end_y, prev_x, prev_y, ln, end_dist = _append_path_ramp(
+                moves, path, closed, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+            )
+            cut_length += ln
+        else:
+            if z_from > z + 1e-9:
+                _add_move(moves, "plunge", start_xy[0], start_xy[1], z)
+            for k in range(1, len(lead_in)):
+                qx, qy = lead_in[k]
+                _add_move(moves, "lead_in", qx, qy, z)
+            if not closed:
+                path = path
+            end_x, end_y, prev_x, prev_y, ln, end_dist = _append_flat_loop(moves, path, closed, z, 0.0)
+            cut_length += ln
+        # sobreposição (overlap) opcional ao redor do início/fim
+        if overlap > 0.0 and closed:
+            ov_pts = _path_between(path, True, end_dist, overlap)
+            prev = (end_x, end_y)
+            before = prev
+            for qx, qy in ov_pts[1:]:
+                _add_move(moves, "cut", qx, qy, z)
+                cut_length += math.hypot(qx - prev[0], qy - prev[1])
+                before = prev
+                prev = (qx, qy)
+            end_x, end_y = prev
+            prev_x, prev_y = before
+        # lead-out / ponto de saída
+        lead_out: list[tuple[float, float]]
+        if exit_target is not None and math.hypot(exit_target[0] - end_x, exit_target[1] - end_y) > 1e-6:
+            lead_out = [(end_x, end_y), exit_target]
+        else:
+            lead_out = _lead_out_points((end_x, end_y), (prev_x, prev_y), side,
+                                        lead_out_type, lead_out_size, orientation_sign)
+        if len(lead_out) > 1:
+            prev = (end_x, end_y)
+            for qx, qy in lead_out[1:]:
+                _add_move(moves, "lead_out", qx, qy, z)
                 cut_length += math.hypot(qx - prev[0], qy - prev[1])
                 prev = (qx, qy)
-        # corte no contorno (uma volta fechada); se houver sobreposição, continua um pouco além do início
-        prev = path[0]
-        for k in range(1, n + 1):
-            qx, qy = path[k % n]
-            moves.append(mv("cut", qx, qy, z))
-            cut_length += math.hypot(qx - prev[0], qy - prev[1])
-            prev = (qx, qy)
-        if overlap > 0.0:
-            # avança mais alguns pontos ao longo do contorno para sobrepor o início
-            travelled = 0.0
-            idx = 1
-            while travelled < overlap and idx <= n:
-                qx, qy = path[idx % n]
-                moves.append(mv("cut", qx, qy, z))
-                seg = math.hypot(qx - prev[0], qy - prev[1])
-                cut_length += seg
-                travelled += seg
-                prev = (qx, qy)
-                idx += 1
-        # lead-out a partir do último ponto (que coincide com o início do contorno)
-        end_xy = (prev[0], prev[1])
-        if exit_point_override or (lead_out_type != "none" and lead_out_size > 0.0 and not exit_point_override):
-            if not exit_point_override:
-                lead_out = _lead_out_points(path[0], path[-1], side, lead_out_type, lead_out_size)
-            for k in range(1, len(lead_out)):
-                qx, qy = lead_out[k]
-                moves.append(mv("lead_out", qx, qy, z))
-                cut_length += math.hypot(qx - prev[0], qy - prev[1])
-                prev = (qx, qy)
-            end_xy = prev
-        # retrai para o plano de retração
-        moves.append(mv("retract", end_xy[0], end_xy[1], retract))
-        if level_index + 1 < len(levels):
-            # próximo nível começa com rápido em XY (no plano de retração) até o ponto de entrada
-            moves.append(mv("rapid", start_pt[0], start_pt[1], retract))
-        z_prev = z
+            end_x, end_y = prev
+        _add_move(moves, "retract", end_x, end_y, retract)
+        last_x, last_y = end_x, end_y
 
-    # retrai para clearance no final
-    last = moves[-1]
-    moves.append(mv("rapid", last["x"], last["y"], clearance))
+    for chain in chains:
+        raw_points = list(chain.get("points", []))
+        closed = bool(chain.get("closed", True))
+        if not raw_points:
+            continue
+        pts_model = _clean_loop(raw_points) if closed else _clean_path(raw_points)
+        if closed and len(pts_model) < 3:
+            raise ToolpathError("Contorno selecionado inválido.")
+        if not closed and len(pts_model) < 2:
+            raise ToolpathError("Contorno aberto selecionado inválido.")
+        pts_wcs = [(x - origin_x, y - origin_y) for x, y in pts_model]
+        chain_shift = (float(chain.get("z_wcs", base_top)) - ref_z) if len(chains) > 1 else 0.0
+        top = base_top + chain_shift
+        bottom = base_bottom + chain_shift
+        target_bottom = _effective_bottom(top, bottom, stock_axial, "operação")
+        levels = _depth_levels(top, target_bottom, multiple, max_stepdown)
+        all_levels.extend(levels)
+        passes_count = max(passes_count, len(levels))
+        clockwise = _contour_clockwise(kind, geometry_cfg, side)
+        if closed:
+            oriented = _orient_closed(pts_wcs, clockwise)
+            orientation_sign = -1.0 if clockwise else 1.0
+        else:
+            oriented = list(pts_wcs)
+            if direction == "conventional":
+                oriented = list(reversed(oriented))
+            orientation_sign = 1.0
+        if side == "outside":
+            rough_offset = tool_radius + stock_radial + tip_offset
+        elif side == "inside":
+            rough_offset = -(tool_radius + stock_radial + tip_offset)
+        else:
+            rough_offset = 0.0
+        radial_offsets = _finish_offsets(rough_offset, side, finish_passes, finish_stepover) if closed else [rough_offset]
+        prev_level = feed_z
+        pass_index = 0
+        for offset in radial_offsets:
+            base_poly = oriented
+            try:
+                path = offset_contour(base_poly, offset) if closed else list(base_poly)
+            except ToolpathError:
+                raise
+            if closed and clockwise:
+                path = list(reversed(_ccw(path)))
+            elif closed:
+                path = _ccw(path)
+            # path para open: desloca pela normal? para open contorno, usar offset simples aproximado
+            if not closed and abs(offset) > 1e-9:
+                # desloca a polilinha pela normal à direita (para fora em CCW) * orientation_sign
+                shifted = []
+                n = len(base_poly)
+                for i, (x, y) in enumerate(base_poly):
+                    a = base_poly[max(0, i - 1)]
+                    b = base_poly[min(n - 1, i + 1)]
+                    tx, ty = _unit(b[0] - a[0], b[1] - a[1])
+                    nx, ny = ty * orientation_sign, -tx * orientation_sign
+                    shifted.append((x + nx * offset, y + ny * offset))
+                path = shifted
+            for li, z in enumerate(levels):
+                z_from = feed_z if (pass_index == 0 and li == 0) else prev_level
+                if z_from > z + 1e-9:
+                    z_from = min(z_from, retract)
+                use_ramp = (ramp_type != "none") and (every_pass or li == 0)
+                emit_path_pass(path if closed else list(path), closed, z, z_from, li, orientation_sign, use_ramp)
+                prev_level = z
+                pass_index += 1
 
+    if not initialized:
+        raise ToolpathError("Nenhum contorno selecionado.")
+    _add_rapid(moves, last_x, last_y, clearance)
+    _audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
     warnings = list(summary.get("warnings", []))
     if ramp_type == "helix" and helix_d > float(tool.get("diameter", 0.0)) + 1e-9:
@@ -627,46 +1426,488 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         "kind": kind,
         "moves": moves,
         "warnings": warnings,
-        "levels": [round(float(z), 4) for z in levels],
-        "passes": len(levels),
+        "levels": [round(float(z), 4) for z in sorted(set(round(z, 6) for z in all_levels), reverse=True)],
+        "passes": passes_count,
         "cut_length": round(cut_length, 3),
-        "contour_points": n,
-        "offset": round(offset, 4),
-        # Zero do WCS em coordenadas globais do documento: prévia = movimento + origem.
-        "origin": [
-            round(float(ctx.get("origin_x", 0.0)), 4),
-            round(float(ctx.get("origin_y", 0.0)), 4),
-            round(float(ctx.get("origin_z", 0.0)), 4),
-        ],
+        "contour_points": len(chains[0]["points"]) if chains else 0,
+        "offset": round(float(rough_offset if chains else 0.0), 4),
+        "chains": len(chains),
+        "origin": _origin(ctx),
     }
 
 
-def detect_holes(doc: Any, refs: list[Any]) -> list[dict[str, Any]]:
-    """Detecta furos a partir de faces (laços internos) ou arestas circulares.
+# ---------------------------------------------------------------------------
+# Facear (mill_face)
+# ---------------------------------------------------------------------------
 
-    Cada furo: x, y, diâmetro, top_z (Z global do centro da face/aresta),
-    referência e rótulo. Deduplica por centro + diâmetro.
-    """
+def _stock_xy_bounds_wcs(setup: Any, ctx: dict[str, float]) -> tuple[float, float, float, float]:
+    model = getattr(setup, "Model", None) if setup is not None else None
+    shape = getattr(model, "Shape", None) if model is not None else None
+    if shape is None:
+        raise ToolpathError("Selecione um modelo no Setup para gerar a geometria automática do Facear.")
     try:
-        import FreeCAD as App
-        import Part
-    except Exception as exc:  # pragma: no cover
-        raise ToolpathError(f"FreeCAD Part indisponível: {exc}") from exc
+        if shape.isNull():
+            raise ValueError
+        box = shape.BoundBox
+    except Exception as exc:
+        raise ToolpathError("O modelo do Setup não tem geometria válida para Facear.") from exc
+    mode = str(getattr(setup, "StockMode", "FixedBox") or "FixedBox")
+    origin_x = float(ctx.get("origin_x", 0.0))
+    origin_y = float(ctx.get("origin_y", 0.0))
+    if mode == "RelativeBox":
+        side = float(getattr(setup, "StockSideOffset", 0.0) or 0.0)
+        xmin, xmax = box.XMin - side, box.XMax + side
+        ymin, ymax = box.YMin - side, box.YMax + side
+    else:
+        length = float(getattr(setup, "StockLength", box.XLength) or box.XLength)
+        width = float(getattr(setup, "StockWidth", box.YLength) or box.YLength)
+        cx = (box.XMin + box.XMax) / 2.0
+        cy = (box.YMin + box.YMax) / 2.0
+        xmin, xmax = cx - length / 2.0, cx + length / 2.0
+        ymin, ymax = cy - width / 2.0, cy + width / 2.0
+    return xmin - origin_x, xmax - origin_x, ymin - origin_y, ymax - origin_y
+
+
+def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    z_model_top = float(ctx.get("model_top", 0.0))
+    z_stock_top = float(ctx.get("stock_top", 0.0))
+    z_target_model = float(heights["top"])  # padrão = model_top
+    passes_cfg = params.get("passes", {})
+    stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
+    if stock_axial < 0.0:
+        raise ToolpathError("O sobremetal axial não pode ser negativo.")
+    z_target = z_target_model + stock_axial
+    if z_stock_top - z_target <= 1e-9:
+        raise ToolpathError(
+            "Não há material acima do topo do modelo para facear (topo do bruto já está na altura do topo ou sobremetal excessivo)."
+        )
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    levels = _depth_levels(z_stock_top, z_target, multiple, max_stepdown)
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
+    if stepover <= 1e-9:
+        raise ToolpathError("O passo lateral precisa ser maior que zero para Facear.")
+    pass_direction = str(passes_cfg.get("pass_direction", "x"))
+    pass_mode = str(passes_cfg.get("pass_mode", "zigzag"))
+    xmin, xmax, ymin, ymax = _stock_xy_bounds_wcs(setup, ctx)
+    cx_lo, cx_hi = xmin + tool_radius, xmax - tool_radius
+    cy_lo, cy_hi = ymin + tool_radius, ymax - tool_radius
+
+    def axis_lines(lo: float, hi: float) -> list[float]:
+        span = hi - lo
+        if span <= 1e-9:
+            return [(lo + hi) / 2.0]
+        n = max(2, int(math.ceil(span / stepover - 1e-9)) + 1)
+        return [lo + span * i / (n - 1) for i in range(n)]
+
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    margin = tool_radius + 2.0
+
+    def emit_line(a: tuple[float, float], b: tuple[float, float], z: float, z_from: float, first: bool) -> None:
+        nonlocal cut_length
+        if not first:
+            _add_rapid(moves, a[0], a[1], retract)
+        _add_rapid(moves, a[0], a[1], retract)
+        if retract > feed_z + 1e-9:
+            _add_move(moves, "plunge", a[0], a[1], feed_z)
+        if feed_z > z + 1e-9:
+            _add_move(moves, "plunge", a[0], a[1], z)
+        elif retract > z + 1e-9:
+            _add_move(moves, "plunge", a[0], a[1], z)
+        _add_move(moves, "cut", b[0], b[1], z)
+        cut_length += math.hypot(b[0] - a[0], b[1] - a[1])
+        _add_move(moves, "retract", b[0], b[1], retract)
+
+    first_move = True
+    line_index = 0
+    for z in levels:
+        if pass_direction == "y":
+            fixed_vals = axis_lines(cx_lo, cx_hi)
+            for fixed in fixed_vals:
+                forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
+                start_y = (ymin - margin) if forward else (ymax + margin)
+                end_y = (ymax + margin) if forward else (ymin - margin)
+                a = (fixed, start_y)
+                b = (fixed, end_y)
+                if first_move:
+                    _add_rapid(moves, a[0], a[1], clearance)
+                    first_move = False
+                emit_line(a, b, z, feed_z, first=(line_index == 0 and abs(z - levels[0]) < 1e-9))
+                line_index += 1
+        else:
+            fixed_vals = axis_lines(cy_lo, cy_hi)
+            for fixed in fixed_vals:
+                forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
+                start_x = (xmin - margin) if forward else (xmax + margin)
+                end_x = (xmax + margin) if forward else (xmin - margin)
+                a = (start_x, fixed)
+                b = (end_x, fixed)
+                if first_move:
+                    _add_rapid(moves, a[0], a[1], clearance)
+                    first_move = False
+                emit_line(a, b, z, feed_z, first=(line_index == 0 and abs(z - levels[0]) < 1e-9))
+                line_index += 1
+    if moves:
+        last = moves[-1]
+        _add_rapid(moves, last["x"], last["y"], clearance)
+    _audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", []))
+    return {
+        "kind": "mill_face",
+        "moves": moves,
+        "warnings": warnings,
+        "levels": [round(float(z), 4) for z in levels],
+        "passes": len(levels),
+        "passes_lateral": line_index // max(1, len(levels)),
+        "cut_length": round(cut_length, 3),
+        "region": [round(xmin, 4), round(xmax, 4), round(ymin, 4), round(ymax, 4)],
+        "origin": _origin(ctx),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Cavidade 2D (mill_pocket_2d)
+# ---------------------------------------------------------------------------
+
+def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict[str, float],
+                     heights: dict[str, float]) -> tuple[list[tuple[float, float]], list[list[tuple[float, float]]], float]:
+    geometry = operation.Proxy.get_geometry(operation)
+    contour = geometry.get("contour") if isinstance(geometry, dict) else None
+    refs = (contour or {}).get("refs") if isinstance(contour, dict) else None
+    if not refs:
+        alt = geometry.get("contour") if isinstance(geometry, dict) else None
+        if isinstance(alt, list):
+            refs = alt
+    if not refs:
+        raise ToolpathError(
+            "Nenhuma geometria de cavidade selecionada. Na aba Geometria, selecione a face do fundo ou o contorno da cavidade."
+        )
+    origin_x = float(ctx.get("origin_x", 0.0))
+    origin_y = float(ctx.get("origin_y", 0.0))
+    origin_z = float(ctx.get("origin_z", 0.0))
+    chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
+    face_chains = [c for c in chains if c.get("source") == "face"]
+    closed_chains = [c for c in chains if c.get("closed")]
+    if not closed_chains:
+        raise ToolpathError("A cavidade precisa de um contorno fechado (face do fundo, sketch ou arestas fechadas).")
+    # Ordena por área: maior = contorno externo da cavidade.
+    loops = []
+    for c in closed_chains:
+        pts_wcs = [(x - origin_x, y - origin_y) for x, y in c["points"]]
+        area = abs(_signed_area(pts_wcs))
+        loops.append((area, c, pts_wcs))
+    loops.sort(key=lambda item: -item[0])
+    _area, boundary_chain, boundary = loops[0]
+    islands: list[list[tuple[float, float]]] = []
+    floor_z: float | None = None
+    if face_chains:
+        # Se a face selecionada é o fundo da cavidade, sua altura define o fundo.
+        # Furos internos da face viram ilhas.
+        try:
+            fc = face_chains[0]
+            floor_z = float(fc.get("z_global", 0.0)) - origin_z
+            for isl in fc.get("islands", []) or []:
+                islands.append([(x - origin_x, y - origin_y) for x, y in isl])
+        except Exception:
+            floor_z = None
+    # Outros laços fechados dentro do contorno externo são ilhas.
+    for idx, (_a, c, pts) in enumerate(loops[1:]):
+        if c in face_chains and idx == 0 and floor_z is not None:
+            # a própria face contém as ilhas internas já adicionadas
+            continue
+        # está contido no contorno externo?
+        if all(_point_in_polygon(p, boundary) for p in pts[:min(4, len(pts))]):
+            islands.append(pts)
+    bottom = floor_z if floor_z is not None else float(heights["bottom"])
+    top = float(heights["top"])
+    if top <= bottom + 1e-9:
+        if floor_z is not None:
+            # face selecionada pode estar acima do topo padrão? usa o fundo da face e topo = altura do modelo
+            top = max(float(ctx.get("model_top", 0.0)), bottom + 1e-6)
+        if top <= bottom + 1e-9:
+            raise ToolpathError("A altura do topo precisa ficar acima do fundo da cavidade.")
+    return boundary, islands, bottom
+
+
+def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    boundary, islands, floor_z = _pocket_geometry(operation, doc, params, ctx, heights)
+    top = float(heights["top"])
+    if top <= floor_z + 1e-9:
+        top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
+    passes_cfg = params.get("passes", {})
+    stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
+    stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
+    stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
+    if stepover <= 1e-9:
+        raise ToolpathError("O passo lateral precisa ser maior que zero para Cavidade 2D.")
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    clearance_margin = tool_radius + stock_radial
+    target_bottom = _effective_bottom(top, floor_z, stock_axial, "cavidade")
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    levels = _depth_levels(top, target_bottom, multiple, max_stepdown)
+    direction = str(params.get("geometry", {}).get("direction", "climb"))
+    clockwise_boundary = not (direction != "conventional")  # interno concordante = CCW; boundary pocket loop é interno: convencional -> CW? 
+    # Pela regra do documento: interno, concordante => anti-horário (CCW). Discordante => horário.
+    clockwise_boundary = direction == "conventional"
+    linking = params.get("linking", {})
+    ramp_type = str(linking.get("ramp_type", "none"))
+    ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
+    ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
+    helix_d = float(linking.get("helix_diameter", 6.0) or 6.0)
+    every_pass = bool(linking.get("every_pass", True))
+    entry_cfg = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
+    exit_cfg = linking.get("exit") if isinstance(linking.get("exit"), dict) else {}
+
+    # Contorno interno seguro: afastado da parede e das ilhas por raio + sobremetal.
+    try:
+        inner_boundary = offset_contour(boundary, -clearance_margin)
+    except ToolpathError as exc:
+        raise ToolpathError(
+            f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (espaço insuficiente para o raio + sobremetal)."
+        ) from exc
+    expanded_islands: list[list[tuple[float, float]]] = []
+    for island in islands:
+        try:
+            expanded = offset_contour(island, clearance_margin)
+        except ToolpathError as exc:
+            raise ToolpathError(
+                "A ferramenta não cabe ao redor de uma ilha da cavidade (espaço insuficiente)."
+            ) from exc
+        expanded_islands.append(expanded)
+        # Verifica se sobra espaço entre ilha e parede para o centro da ferramenta.
+        try:
+            gap = _polygon_edge_distance(boundary, island)
+        except Exception:
+            gap = clearance_margin * 2.0
+        if gap < 2.0 * clearance_margin - 1e-3:
+            raise ToolpathError(
+                f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe entre a parede e a ilha "
+                f"(folga {gap:.2f} mm menor que {2.0 * clearance_margin:.2f} mm)."
+            )
+        # Ilha expandida não pode encostar na parede erodida.
+        if _polyline_edge_distance(expanded, True, inner_boundary) < 1e-3 or _polyline_edge_distance(inner_boundary, True, expanded) < 1e-3:
+            raise ToolpathError(
+                f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe entre a parede e a ilha da cavidade."
+            )
+
+    def loop_clear_of_islands(loop: list[tuple[float, float]], min_dist: float) -> bool:
+        for island, expanded in zip(islands, expanded_islands):
+            # não pode cruzar/entrar na ilha expandida
+            if _polyline_edge_distance(loop, True, expanded) < 1e-4:
+                return False
+            if any(_point_in_polygon(p, expanded) for p in loop):
+                return False
+            if _polyline_edge_distance(loop, True, island) < min_dist - 1e-4:
+                return False
+        return True
+
+    # Laços concêntricos a partir da parede erodida, recuando por passo lateral.
+    boundary_loops: list[list[tuple[float, float]]] = []
+    distance = clearance_margin
+    guard = 0
+    while guard < 500:
+        guard += 1
+        try:
+            loop = offset_contour(boundary, -distance)
+        except ToolpathError:
+            break
+        if abs(_signed_area(loop)) < max(1e-4, stepover * 0.05):
+            break
+        # Precisa caber dentro da cavidade (distância >= folga da parede) e longe das ilhas.
+        if _polyline_edge_distance(loop, True, boundary) < clearance_margin - 1e-3:
+            break
+        if loop_clear_of_islands(loop, clearance_margin + 1e-4):
+            boundary_loops.append(loop)
+        distance += stepover
+    if not boundary_loops:
+        raise ToolpathError(
+            f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (nenhum percurso seguro)."
+        )
+    # Laços ao redor das ilhas (afastados >= folga), só se couberem dentro da parede erodida.
+    island_loops: list[list[tuple[float, float]]] = []
+    for island_index, expanded in enumerate(expanded_islands):
+        island = islands[island_index]
+        try:
+            loop = offset_contour(island, clearance_margin)
+        except ToolpathError:
+            continue
+        # Loop da ilha deve ficar dentro da região erodida da parede e a >= folga da ilha.
+        if _polyline_edge_distance(loop, True, inner_boundary) < 1e-4 and False:
+            continue
+        if any(_point_in_polygon(p, boundary) is False for p in loop):
+            continue
+        if _polyline_edge_distance(loop, True, boundary) < clearance_margin - 1e-3:
+            continue
+        if _polyline_edge_distance(loop, True, island) < clearance_margin - 1e-3:
+            continue
+        if not loop_clear_of_islands(loop, clearance_margin):
+            continue
+        island_loops.append(loop)
+    # Ordena: laços da parede (de fora para dentro) + laços das ilhas.
+    loops = boundary_loops + island_loops
+    # Orientação: parede da cavidade é contorno interno; ilha é contorno externo (material dentro).
+    for idx in range(len(loops)):
+        is_island_loop = idx >= len(boundary_loops)
+        if is_island_loop:
+            # ao redor de ilha (material dentro): concordante externo => horário
+            cw = direction != "conventional"
+        else:
+            # parede da cavidade (material fora): concordante interno => anti-horário
+            cw = direction == "conventional"
+        loops[idx] = _orient_closed(loops[idx], cw)
+
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    initialized = False
+    last_x = last_y = 0.0
+    prev_level = feed_z
+    pass_index = 0
+    total_loops = 0
+
+    def emit_pocket_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
+        nonlocal cut_length, initialized, last_x, last_y
+        start = loop[0]
+        if not initialized:
+            _add_rapid(moves, start[0], start[1], clearance)
+            initialized = True
+        _add_rapid(moves, start[0], start[1], retract)
+        if retract > z_from + 1e-9:
+            _add_move(moves, "plunge", start[0], start[1], z_from)
+        if use_ramp:
+            ex, ey, _px, _py, ln, _ed = _append_path_ramp(
+                moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+            )
+            cut_length += ln
+        else:
+            if z_from > z + 1e-9:
+                _add_move(moves, "plunge", start[0], start[1], z)
+            ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, True, z, 0.0)
+            cut_length += ln
+        _add_move(moves, "retract", ex, ey, retract)
+        last_x, last_y = ex, ey
+
+    for li, z in enumerate(levels):
+        for loop in loops:
+            z_from = feed_z if (pass_index == 0 and li == 0) else prev_level
+            if z_from > z + 1e-9:
+                z_from = min(z_from, retract)
+            first_loop_of_level = (loop is loops[0])
+            use_ramp = (ramp_type != "none") and (every_pass or li == 0) and first_loop_of_level
+            emit_pocket_loop(loop, z, z_from, use_ramp)
+            prev_level = z
+            pass_index += 1
+            total_loops += 1
+    if not initialized:
+        raise ToolpathError("Nenhum percurso de cavidade foi gerado.")
+    _add_rapid(moves, last_x, last_y, clearance)
+    _audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", []))
+    return {
+        "kind": "mill_pocket_2d",
+        "moves": moves,
+        "warnings": warnings,
+        "levels": [round(float(z), 4) for z in levels],
+        "passes": len(levels),
+        "loops": total_loops,
+        "islands": len(islands),
+        "cut_length": round(cut_length, 3),
+        "origin": _origin(ctx),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Furação: detecção de furos em faces cilíndricas, faces com furos e arestas
+# ---------------------------------------------------------------------------
+
+def _flatten_hole(doc: Any, refs: list[Any] | None, *, origin_z: float = 0.0) -> list[dict[str, Any]]:
+    return detect_holes(doc, refs or [])
+
+
+def _cylinder_faces(obj: Any) -> list[tuple[int, Any, dict[str, Any]]]:
+    shape = getattr(obj, "Shape", None)
+    if shape is None:
+        return []
+    out = []
+    try:
+        faces = list(getattr(shape, "Faces", []) or [])
+    except Exception:
+        return []
+    for idx, face in enumerate(faces):
+        surf = getattr(face, "Surface", None)
+        if surf is None or not hasattr(surf, "Radius") or not hasattr(surf, "Axis"):
+            continue
+        try:
+            axis = surf.Axis
+            if abs(float(axis.z)) < 0.5:
+                continue
+            center = getattr(surf, "Center", None)
+            if center is None:
+                center = face.CenterOfMass
+            radius = float(surf.Radius)
+            bb = face.BoundBox
+            out.append((idx, face, {
+                "x": float(center.x), "y": float(center.y), "radius": radius,
+                "top_z": float(bb.ZMax), "bottom_z": float(bb.ZMin),
+                "ref": [obj.Name, f"Face{idx + 1}"],
+                "label": f"{getattr(obj, 'Label', obj.Name)} · Face{idx + 1}",
+            }))
+        except Exception:
+            continue
+    return out
+
+
+def _hole_lookup(obj: Any) -> dict[tuple[float, float, float], dict[str, Any]]:
+    lookup: dict[tuple[float, float, float], dict[str, Any]] = {}
+    for _idx, _face, data in _cylinder_faces(obj):
+        key = (round(data["x"], 3), round(data["y"], 3), round(data["radius"] * 2.0, 3))
+        prev = lookup.get(key)
+        if prev is None:
+            lookup[key] = dict(data)
+        else:
+            prev["top_z"] = max(prev["top_z"], data["top_z"])
+            prev["bottom_z"] = min(prev["bottom_z"], data["bottom_z"])
+    return lookup
+
+
+def detect_holes(doc: Any, refs: list[Any]) -> list[dict[str, Any]]:
+    """Detecta furos a partir de faces cilíndricas, faces planas com furos ou arestas circulares."""
     holes: list[dict[str, Any]] = []
     seen: set[tuple[float, float, float]] = set()
+    lookups: dict[str, dict[tuple[float, float, float], dict[str, Any]]] = {}
 
-    def add_hole(cx: float, cy: float, z: float, radius: float, ref: list[str], label: str) -> None:
+    def add_hole(cx: float, cy: float, z: float, radius: float, ref: list[str], label: str,
+                 bottom_z: float | None = None, top_z: float | None = None) -> None:
         if radius <= 1e-6:
             return
         key = (round(cx, 3), round(cy, 3), round(radius * 2.0, 3))
         if key in seen:
             return
         seen.add(key)
+        top = float(top_z if top_z is not None else z)
+        bottom = float(bottom_z if bottom_z is not None else z)
+        if bottom > top:
+            bottom, top = top, bottom
         holes.append({
             "x": round(float(cx), 4),
             "y": round(float(cy), 4),
             "diameter": round(float(radius) * 2.0, 4),
-            "top_z": round(float(z), 4),
+            "top_z": round(top, 4),
+            "bottom_z": round(bottom, 4),
             "ref": [str(ref[0]), str(ref[1])],
             "label": label,
         })
@@ -687,14 +1928,29 @@ def detect_holes(doc: Any, refs: list[Any]) -> list[dict[str, Any]]:
         except Exception:
             continue
         label_base = getattr(obj, "Label", obj_name)
+        if obj_name not in lookups:
+            lookups[obj_name] = _hole_lookup(obj)
+        lookup = lookups[obj_name]
         if sub.startswith("Face"):
             try:
                 face = shape.getElement(sub)
             except Exception:
                 continue
+            surf = getattr(face, "Surface", None)
+            if surf is not None and hasattr(surf, "Radius") and hasattr(surf, "Axis"):
+                try:
+                    axis = surf.Axis
+                    if abs(float(axis.z)) >= 0.5:
+                        center = getattr(surf, "Center", None) or face.CenterOfMass
+                        radius = float(surf.Radius)
+                        bb = face.BoundBox
+                        add_hole(center.x, center.y, bb.ZMax, radius, [obj_name, sub],
+                                 f"{label_base} · {sub}", bottom_z=bb.ZMin, top_z=bb.ZMax)
+                except Exception:
+                    pass
+                continue
             wires = list(getattr(face, "Wires", []) or [])
             inner_wires = wires[1:] if len(wires) > 1 else []
-            z_face = None
             try:
                 z_face = float(face.CenterOfMass.z)
             except Exception:
@@ -705,56 +1961,105 @@ def detect_holes(doc: Any, refs: list[Any]) -> list[dict[str, Any]]:
             for wire in inner_wires:
                 for edge in getattr(wire, "Edges", []) or []:
                     curve = getattr(edge, "Curve", None)
-                    if curve is None:
+                    if curve is None or not hasattr(curve, "Radius"):
                         continue
                     try:
                         center = curve.Center
                         radius = float(curve.Radius)
                     except Exception:
                         continue
-                    add_hole(center.x, center.y, z_face, radius, [obj_name, sub], f"{label_base} · {sub}")
+                    key2 = (round(center.x, 3), round(center.y, 3), round(radius * 2.0, 3))
+                    cyl = lookup.get(key2, {})
+                    add_hole(center.x, center.y, z_face, radius, [obj_name, sub], f"{label_base} · {sub}",
+                             bottom_z=cyl.get("bottom_z"), top_z=cyl.get("top_z", z_face))
                     break
         elif sub.startswith("Edge"):
             try:
                 edge = shape.getElement(sub)
                 curve = getattr(edge, "Curve", None)
+                if curve is None or not hasattr(curve, "Radius"):
+                    continue
                 center = curve.Center
                 radius = float(curve.Radius)
-                add_hole(center.x, center.y, float(center.z), radius, [obj_name, sub], f"{label_base} · {sub}")
+                key2 = (round(center.x, 3), round(center.y, 3), round(radius * 2.0, 3))
+                cyl = lookup.get(key2, {})
+                add_hole(center.x, center.y, float(center.z), radius, [obj_name, sub], f"{label_base} · {sub}",
+                         bottom_z=cyl.get("bottom_z"), top_z=cyl.get("top_z", float(center.z)))
             except Exception:
                 continue
     holes.sort(key=lambda h: (round(float(h["diameter"]), 3), float(h["x"]), float(h["y"])))
     return holes
 
 
-def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
-    """Geração de furação: um furo por centro detectado, dentro do filtro de Ø."""
-    doc = doc or operation.Document
-    setup = getattr(operation, "Setup", None)
-    tool_obj = getattr(operation, "Tool", None)
-    if tool_obj is None:
-        raise ToolpathError("Selecione uma ferramenta na operação.")
+def detect_same_diameter_holes(doc: Any, diameter: float, *, tol: float = 1e-3,
+                               exclude: set[str] | None = None) -> list[dict[str, Any]]:
+    """Detecta todos os furos cilíndricos do documento com o mesmo diâmetro."""
+    target = float(diameter)
+    found: list[dict[str, Any]] = []
+    seen: set[tuple[float, float, float]] = set()
+    cam_types = {"FcamSetup", "FcamOperation", "FcamJob", "FcamToolsGroup", "FcamTool"}
+    exclude = exclude or set()
+    for obj in getattr(doc, "Objects", []) or []:
+        if obj.Name in exclude:
+            continue
+        type_id = str(getattr(obj, "TypeId", ""))
+        if any(type_id.endswith(t) for t in cam_types) or hasattr(obj, "StockLength") or hasattr(obj, "Definition") or hasattr(obj, "Kind"):
+            continue
+        label_base = getattr(obj, "Label", obj.Name)
+        for idx, _face, data in _cylinder_faces(obj):
+            if abs(data["radius"] * 2.0 - target) > tol:
+                continue
+            key = (round(data["x"], 3), round(data["y"], 3), round(data["radius"] * 2.0, 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append({
+                "x": round(float(data["x"]), 4),
+                "y": round(float(data["y"]), 4),
+                "diameter": round(float(data["radius"]) * 2.0, 4),
+                "top_z": round(float(data["top_z"]), 4),
+                "bottom_z": round(float(data["bottom_z"]), 4),
+                "ref": [str(obj.Name), f"Face{idx + 1}"],
+                "label": f"{label_base} · Face{idx + 1}",
+            })
+    found.sort(key=lambda h: (float(h["x"]), float(h["y"])))
+    return found
+
+
+def _drill_tip_extra(tool: dict[str, Any]) -> float:
+    radius = float(tool.get("diameter", 0.0)) / 2.0
+    if radius <= 0.0:
+        return 0.0
     try:
-        tool = tool_obj.Proxy.get_tool_data(tool_obj)
-    except Exception as exc:
-        raise ToolpathError(f"Não foi possível ler a ferramenta: {exc}") from exc
-    params = op.merge_parameters(operation.Proxy.get_parameters(operation))
-    ctx = stock_context_for_setup(setup)
-    errors = op.validate_parameters(params, tool, ctx, setup=setup)
-    if errors:
-        raise ToolpathError("; ".join(errors[:3]))
+        angle = float(tool.get("tip_angle", 118.0) or 118.0)
+    except (TypeError, ValueError):
+        angle = 118.0
+    if angle <= 1.0 or angle >= 179.0:
+        return 0.0
+    tool_type = str(tool.get("type", ""))
+    if tool_type not in ("drill", "tap", "thread_mill"):
+        return 0.0
+    return radius / max(1e-6, math.tan(math.radians(angle / 2.0)))
+
+
+def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    """Geração de furação: ciclos drill/quebra-cavaco/pica-pau/roscar por furo detectado."""
+    doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract = heights["clearance"], heights["retract"]
+    origin_x, origin_y, origin_z = (float(ctx.get(k, 0.0)) for k in ("origin_x", "origin_y", "origin_z"))
     geometry = operation.Proxy.get_geometry(operation)
     source = geometry.get("holes_source") if isinstance(geometry, dict) else None
     refs = (source or {}).get("refs") if isinstance(source, dict) else None
     if not refs:
         raise ToolpathError(
             "Nenhuma geometria de furação selecionada. Na aba Geometria, clique em “Selecionar no modelo” "
-            "e escolha faces com furos ou arestas circulares."
+            "e escolha faces cilíndricas/faces com furos ou arestas circulares."
         )
     holes = geometry.get("holes") if isinstance(geometry, dict) else None
     if not isinstance(holes, list) or not holes:
-        # Recalcula se o projeto abriu sem a lista salva.
         holes = detect_holes(doc, refs)
+    same_diameter = bool(geometry.get("same_diameter", False)) if isinstance(geometry, dict) else False
     try:
         d_min = float(geometry.get("diameter_min", 0.0) or 0.0)
         d_max = float(geometry.get("diameter_max", 1000.0) or 1000.0)
@@ -762,6 +2067,15 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         d_min, d_max = 0.0, 1000.0
     if d_max < d_min:
         d_min, d_max = d_max, d_min
+    if same_diameter and holes:
+        try:
+            first_diam = float(holes[0].get("diameter", 0.0))
+        except Exception:
+            first_diam = 0.0
+        if first_diam > 0.0:
+            all_same = detect_same_diameter_holes(doc, first_diam)
+            if all_same:
+                holes = all_same
     selected = []
     for hole in holes:
         try:
@@ -776,20 +2090,17 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             f"Nenhum furo na faixa de diâmetro selecionada (Ø {d_min:.2f} a Ø {d_max:.2f} mm). "
             "Ajuste o filtro de diâmetro ou selecione outra face."
         )
-    heights = op.resolved_heights(params, ctx, setup)
-    clearance, retract = heights["clearance"], heights["retract"]
-    top, bottom = heights["top"], heights["bottom"]
-    depth = top - bottom
-    if depth <= 1e-9:
-        raise ToolpathError("A altura do topo precisa ficar acima da altura do fundo.")
-    origin_x, origin_y, origin_z = (float(ctx.get(k, 0.0)) for k in ("origin_x", "origin_y", "origin_z"))
+    passes_cfg = params.get("passes", {})
+    cycle = str(passes_cfg.get("drill_cycle", "drill") or "drill")
+    peck_depth = float(passes_cfg.get("peck_depth", 2.0) or 2.0)
+    if peck_depth <= 0.0:
+        raise ToolpathError("A profundidade do ciclo de pica-pau/quebra-cavaco precisa ser maior que zero.")
+    chip_retract = float(passes_cfg.get("chip_break_retract", 1.0) or 0.0)
+    tip_through = bool(passes_cfg.get("drill_tip_through", False))
+    tip_extra = _drill_tip_extra(tool) if tip_through else 0.0
+    linking = params.get("linking", {})
 
-    def mv(type_: str, x: float, y: float, z: float) -> dict[str, Any]:
-        return {"type": type_, "x": round(float(x), 4), "y": round(float(y), 4), "z": round(float(z), 4)}
-
-    linking = params["linking"]
-
-    def _point_xy(which: str) -> tuple[float, float] | None:
+    def point_xy(which: str) -> tuple[float, float] | None:
         cfg = linking.get(which) if isinstance(linking.get(which), dict) else {}
         if cfg.get("mode") not in ("absolute", "point"):
             return None
@@ -798,64 +2109,138 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         except (TypeError, ValueError):
             return None
 
-    entry_xy = _point_xy("entry")
-    exit_xy = _point_xy("exit")
+    entry_xy = point_xy("entry")
+    exit_xy = point_xy("exit")
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     if entry_xy is not None:
-        moves.append(mv("rapid", entry_xy[0], entry_xy[1], clearance))
+        _add_rapid(moves, entry_xy[0], entry_xy[1], clearance)
+    hole_list_out: list[dict[str, Any]] = []
     for wx, wy, diameter, hole in selected:
         xw, yw = wx - origin_x, wy - origin_y
-        moves.append(mv("rapid", xw, yw, clearance))
-        moves.append(mv("rapid", xw, yw, retract))
-        moves.append(mv("plunge", xw, yw, top))
-        moves.append(mv("plunge", xw, yw, bottom))
-        cut_length += depth
-        moves.append(mv("retract", xw, yw, retract))
+        try:
+            top = float(hole.get("top_z")) - origin_z
+        except Exception:
+            top = float(heights["top"])
+        try:
+            bottom = float(hole.get("bottom_z")) - origin_z
+        except Exception:
+            bottom = float(heights["bottom"])
+        if bottom > top:
+            bottom, top = top, bottom
+        if tip_through and tip_extra > 0.0:
+            bottom -= tip_extra
+        if top - bottom <= 1e-9:
+            raise ToolpathError("Profundidade de furação nula; verifique a geometria do furo.")
+        _add_rapid(moves, xw, yw, clearance)
+        _add_rapid(moves, xw, yw, retract)
+        if cycle == "tap":
+            # Roscar: desce em avanço e sobe em avanço (sem rápido dentro do furo).
+            _add_move(moves, "plunge", xw, yw, top)
+            _add_move(moves, "plunge", xw, yw, bottom)
+            _add_move(moves, "tap", xw, yw, top)
+            cut_length += 2.0 * (top - bottom)
+        elif cycle == "chip_break":
+            _add_move(moves, "plunge", xw, yw, top)
+            z_cur = top
+            guard = 0
+            while z_cur > bottom + 1e-9 and guard < 10000:
+                guard += 1
+                z_next = max(bottom, z_cur - peck_depth)
+                _add_move(moves, "plunge", xw, yw, z_next)
+                cut_length += z_cur - z_next
+                z_cur = z_next
+                if z_cur > bottom + 1e-9:
+                    _add_move(moves, "retract", xw, yw, z_cur + max(0.0, chip_retract))
+        elif cycle == "peck":
+            _add_move(moves, "plunge", xw, yw, top)
+            z_cur = top
+            guard = 0
+            while z_cur > bottom + 1e-9 and guard < 10000:
+                guard += 1
+                z_next = max(bottom, z_cur - peck_depth)
+                _add_move(moves, "plunge", xw, yw, z_next)
+                cut_length += z_cur - z_next
+                z_cur = z_next
+                if z_cur > bottom + 1e-9:
+                    _add_move(moves, "retract", xw, yw, retract)
+        else:
+            # Furar simples (G81)
+            _add_move(moves, "plunge", xw, yw, top)
+            _add_move(moves, "plunge", xw, yw, bottom)
+            cut_length += top - bottom
+        _add_move(moves, "retract", xw, yw, retract)
+        hole_list_out.append({
+            "x": round(xw, 4), "y": round(yw, 4), "diameter": round(diameter, 4),
+            "top_z": round(top, 4), "bottom_z": round(bottom, 4),
+        })
+    if not moves:
+        raise ToolpathError("Nenhum furo gerou movimentos.")
     last = moves[-1]
     if exit_xy is not None:
-        moves.append(mv("rapid", last["x"], last["y"], clearance))
-        moves.append(mv("rapid", exit_xy[0], exit_xy[1], clearance))
+        _add_rapid(moves, last["x"], last["y"], clearance)
+        _add_rapid(moves, exit_xy[0], exit_xy[1], clearance)
     else:
-        moves.append(mv("rapid", last["x"], last["y"], clearance))
+        _add_rapid(moves, last["x"], last["y"], clearance)
+    _audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
     warnings = list(summary.get("warnings", []))
+    if cycle == "tap":
+        if str(tool.get("type", "")) not in ("tap", "thread_mill"):
+            warnings.append("O ciclo de roscar foi usado com uma ferramenta que não é macho/fresa de rosca.")
     return {
         "kind": "mill_drill",
         "moves": moves,
         "warnings": warnings,
-        "levels": [round(float(bottom), 4)],
+        "levels": [round(float(min(h["bottom_z"] for h in hole_list_out)), 4)],
         "passes": 1,
         "holes": len(selected),
+        "cycle": cycle,
         "cut_length": round(cut_length, 3),
-        "origin": [round(origin_x, 4), round(origin_y, 4), round(origin_z, 4)],
-        "hole_list": [
-            {"x": round(wx, 4), "y": round(wy, 4), "diameter": round(d, 4)} for wx, wy, d, _h in selected
-        ],
+        "origin": _origin(ctx),
+        "hole_list": hole_list_out,
     }
 
+
+# ---------------------------------------------------------------------------
+# Dispatcher
+# ---------------------------------------------------------------------------
 
 def generate_operation(operation: Any) -> dict[str, Any]:
     """Gera e grava a trajetória na operação; nunca levanta exceção."""
     doc = operation.Document
     try:
         kind = str(getattr(operation, "Kind", ""))
-        if kind == "mill_contour_2d":
+        if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot"):
             result = generate_contour_toolpath(operation, doc)
+        elif kind == "mill_face":
+            result = generate_face_toolpath(operation, doc)
+        elif kind == "mill_pocket_2d":
+            result = generate_pocket_toolpath(operation, doc)
         elif kind == "mill_drill":
             result = generate_drill_toolpath(operation, doc)
         else:
+            from . import operations
             raise ToolpathError(
-                f"A geração de trajetória para “{operations.op_type_label(kind)}” ainda não foi implementada. "
-                "Disponíveis nesta etapa: Contorno 2D e Furação."
+                f"A geração de trajetória para “{operations.op_type_label(kind)}” ainda não foi implementada nesta família."
             )
         operation.ToolpathJson = json.dumps(result, ensure_ascii=False)
         operation.Status = "Gerada"
         if kind == "mill_drill":
             msg = f"{result['holes']} furo(s), {len(result['moves'])} movimentos, {result['cut_length']:.1f} mm de furação"
+        elif kind == "mill_face":
+            msg = (
+                f"{result['passes']} nível(is), {result.get('passes_lateral', 0)} passe(s) lateral(is), "
+                f"{len(result['moves'])} movimentos, {result['cut_length']:.1f} mm de corte"
+            )
+        elif kind == "mill_pocket_2d":
+            msg = (
+                f"{result['passes']} passe(s), {result.get('loops', 0)} laço(s), {len(result['moves'])} movimentos, "
+                f"{result['cut_length']:.1f} mm de corte"
+            )
         else:
             msg = f"{result['passes']} passe(s), {len(result['moves'])} movimentos, {result['cut_length']:.1f} mm de corte"
-        if result["warnings"]:
+        if result.get("warnings"):
             msg += " — aviso: " + result["warnings"][0]
         operation.StatusMessage = msg
         doc.recompute()
@@ -866,7 +2251,7 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         operation.StatusMessage = str(exc)
         doc.recompute()
         return {"ok": False, "error": str(exc)}
-    except Exception as exc:  # erro inesperado também vira estado da operação
+    except Exception as exc:
         operation.ToolpathJson = "[]"
         operation.Status = "Erro"
         operation.StatusMessage = f"Erro interno ao gerar trajetória: {exc}"

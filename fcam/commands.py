@@ -10,8 +10,8 @@ import FreeCADGui as Gui
 from . import document as camdoc
 from .icons import icon_path
 
-TOOLBAR = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager"]
-MENU = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager"]
+TOOLBAR = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc"]
+MENU = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc"]
 
 
 def _status(message: str, timeout: int = 7000) -> None:
@@ -167,6 +167,88 @@ class ToolManagerCommand:
             _status(catalog.load_error, 10000)
 
 
+def _selected_operation() -> Any | None:
+    try:
+        selection = Gui.Selection.getSelection()
+    except Exception:
+        selection = []
+    for obj in selection:
+        if camdoc._is_operation(obj):
+            return obj
+    doc = App.ActiveDocument
+    if doc is None:
+        return None
+    job = camdoc.find_job(doc)
+    if job is None:
+        return None
+    ops = camdoc.job_operations(job)
+    return ops[-1] if ops else None
+
+
+class SimulateCommand:
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Simular trajetória",
+            "Simular a operação selecionada com a ferramenta antes de liberar o G-code",
+            "simulate",
+        )
+
+    def IsActive(self) -> bool:
+        return True
+
+    def Activated(self) -> None:
+        from .simulation import SimulationDialog
+
+        op = _selected_operation()
+        if op is None:
+            _status("Selecione uma operação CAM na árvore para simular.", 6000)
+            return
+        dialog = SimulationDialog(op, parent=None)
+        dialog.exec_()
+
+
+class PostFanucCommand:
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Gerar G-code (Fanuc)",
+            "Pós-processar a operação selecionada para Fanuc (somente operação Gerada)",
+            "tools_export",
+        )
+
+    def IsActive(self) -> bool:
+        return True
+
+    def Activated(self) -> None:
+        from PySide6 import QtWidgets
+        from .post import PostError, write_gcode
+
+        op = _selected_operation()
+        if op is None:
+            _status("Selecione uma operação CAM na árvore para gerar o G-code.", 6000)
+            return
+        try:
+            from .post import fanuc_gcode
+
+            test_text = fanuc_gcode(op)
+        except PostError as exc:
+            QtWidgets.QMessageBox.warning(None, "Não foi possível gerar o G-code", str(exc))
+            return
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(None, "Não foi possível gerar o G-code", str(exc))
+            return
+        default_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(op.Label)) + ".nc"
+        path, _filter = QtWidgets.QFileDialog.getSaveFileName(
+            None, "Salvar G-code Fanuc", default_name, "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)"
+        )
+        if not path:
+            return
+        try:
+            write_gcode(op, path)
+            _status(f'G-code Fanuc de "{op.Label}" salvo em {path}.', 8000)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(None, "Não foi possível salvar o G-code", str(exc))
+
+
 def register_commands() -> None:
     existing = set(Gui.listCommands())
     commands = {
@@ -174,6 +256,8 @@ def register_commands() -> None:
         "Fcam_NewSetup": NewSetupCommand,
         "Fcam_NewOperation": NewOperationCommand,
         "Fcam_ToolManager": ToolManagerCommand,
+        "Fcam_Simulate": SimulateCommand,
+        "Fcam_PostFanuc": PostFanucCommand,
     }
     for name, cls in commands.items():
         if name not in existing:

@@ -29,6 +29,7 @@ class OperationParamsTest(unittest.TestCase):
         self.assertEqual(op.validate_parameters(params, require_tool=False), [])
         self.assertEqual(params["linking"]["lead_in_type"], "arc")
         self.assertEqual(params["linking"]["ramp_type"], "linear")
+        self.assertFalse(params["linking"]["lead_out_same_as_in"])
 
         tool = sample_tool()
         params = op.default_parameters(tool)
@@ -227,6 +228,24 @@ class OperationParamsTest(unittest.TestCase):
         merged["linking"]["exit"] = {"mode": "absolute", "x": float("nan"), "y": 0.0, "z": 0.0}
         errors = op.validate_parameters(merged, require_tool=False)
         self.assertTrue(any("coordenada x" in e.lower() for e in errors), errors)
+
+    def test_lead_out_same_as_in_mirrors_lead_in_type(self):
+        params = op.merge_parameters({"linking": {
+            "lead_in_type": "line", "lead_out_type": "arc", "lead_out_same_as_in": True,
+        }})
+        self.assertTrue(params["linking"]["lead_out_same_as_in"])
+        self.assertEqual(params["linking"]["lead_out_type"], "line")
+        self.assertEqual(op.validate_parameters(params, require_tool=False), [])
+        # Desmarcada, cada lado mantém o próprio tipo.
+        params = op.merge_parameters({"linking": {
+            "lead_in_type": "line", "lead_out_type": "arc", "lead_out_same_as_in": False,
+        }})
+        self.assertFalse(params["linking"]["lead_out_same_as_in"])
+        self.assertEqual(params["linking"]["lead_out_type"], "arc")
+        # Legado sem a chave continua com tipos independentes.
+        legacy = op.merge_parameters({"linking": {"lead_in_type": "perp", "lead_out_type": "arc"}})
+        self.assertFalse(legacy["linking"]["lead_out_same_as_in"])
+        self.assertEqual(legacy["linking"]["lead_out_type"], "arc")
 
     def test_computed_summary(self):
         tool = sample_tool()

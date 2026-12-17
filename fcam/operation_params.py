@@ -40,6 +40,23 @@ DIRECTIONS: dict[str, str] = {
     "conventional": "Discordante (descendo)",
 }
 
+PASS_DIRECTIONS: dict[str, str] = {
+    "x": "Ao longo de X",
+    "y": "Ao longo de Y",
+}
+
+PASS_MODES: dict[str, str] = {
+    "zigzag": "Vai-e-volta (zigue-zague)",
+    "one_way": "Mão única",
+}
+
+DRILL_CYCLES: dict[str, str] = {
+    "drill": "Furar (G81)",
+    "chip_break": "Quebra-cavaco (G73)",
+    "peck": "Pica-pau (G83)",
+    "tap": "Roscar (G84)",
+}
+
 REFERENCE_LABELS: dict[str, str] = {
     "clearance_plane": "Absoluto (Z)",
     "stock_top": "Topo do bruto",
@@ -99,6 +116,12 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "stock_to_leave_axial": 0.0,
         "finish_passes": 1,
         "finish_stepover": 0.2,
+        "pass_direction": "x",
+        "pass_mode": "zigzag",
+        "drill_cycle": "drill",
+        "peck_depth": 2.0,
+        "chip_break_retract": 1.0,
+        "drill_tip_through": False,
     },
     "linking": {
         "lead_in_type": "arc",
@@ -110,7 +133,8 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "ramp_angle": 3.0,
         "ramp_length": 5.0,
         "helix_diameter": 6.0,
-        "every_pass": False,
+        "every_pass": True,
+        "lead_out_same_as_in": False,
         "entry": {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0},
         "exit": {"mode": "auto", "x": 0.0, "y": 0.0, "z": 0.0},
     },
@@ -138,6 +162,8 @@ _FLOAT_FIELDS = {
     ("passes", "stock_to_leave_radial"),
     ("passes", "stock_to_leave_axial"),
     ("passes", "finish_stepover"),
+    ("passes", "peck_depth"),
+    ("passes", "chip_break_retract"),
     ("linking", "lead_in_size"),
     ("linking", "lead_out_size"),
     ("linking", "overlap"),
@@ -271,6 +297,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     params["cutting"]["preset"] = str(params["cutting"]["preset"] or "Padrão")
     params["cutting"]["coolant"] = str(params["cutting"]["coolant"] or "off")
     params["passes"]["multiple_depths"] = bool(params["passes"]["multiple_depths"])
+    params["passes"]["drill_tip_through"] = bool(params["passes"].get("drill_tip_through", False))
     for which in ("entry", "exit"):
         raw_point = data.get("linking", {}).get(which) if isinstance(data, dict) and isinstance(data.get("linking"), dict) else None
         default_point = copy.deepcopy(DEFAULT_PARAMETERS["linking"][which])
@@ -290,10 +317,18 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
                 if raw_point.get("label"):
                     default_point["label"] = str(raw_point["label"])
         params["linking"][which] = default_point
-    params["linking"]["every_pass"] = bool(params["linking"]["every_pass"])
+    params["linking"]["every_pass"] = bool(params["linking"].get("every_pass", True))
+    params["linking"]["lead_out_same_as_in"] = bool(params["linking"].get("lead_out_same_as_in", False))
     for group, key in (("geometry", "side"), ("geometry", "direction"), ("geometry", "compensation"),
                        ("linking", "lead_in_type"), ("linking", "lead_out_type"), ("linking", "ramp_type")):
         params[group][key] = str(params[group][key] or "none")
+    # Quando "saída igual à entrada" está marcada, o tipo de saída espelha o da entrada.
+    if params["linking"]["lead_out_same_as_in"] and params["linking"]["lead_in_type"] in LEAD_TYPES:
+        params["linking"]["lead_out_type"] = params["linking"]["lead_in_type"]
+    for key, options in (("pass_direction", PASS_DIRECTIONS), ("pass_mode", PASS_MODES),
+                         ("drill_cycle", DRILL_CYCLES)):
+        if params["passes"].get(key) not in options:
+            params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
     return params
 
 
@@ -461,6 +496,16 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("Use no máximo 20 passes de acabamento.")
     if float(passes.get("finish_stepover", 0.0)) < 0.0:
         errors.append("O passo de acabamento não pode ser negativo.")
+    if passes.get("pass_direction") not in PASS_DIRECTIONS:
+        errors.append("Direção do passe inválida.")
+    if passes.get("pass_mode") not in PASS_MODES:
+        errors.append("Modo do passe inválido.")
+    if passes.get("drill_cycle") not in DRILL_CYCLES:
+        errors.append("Ciclo de furação inválido.")
+    if float(passes.get("peck_depth", 0.0)) <= 0.0:
+        errors.append("A profundidade do pica-pau/quebra-cavaco precisa ser maior que zero.")
+    if float(passes.get("chip_break_retract", 0.0)) < 0.0:
+        errors.append("A retração do quebra-cavaco não pode ser negativa.")
 
     base_heights = heights_from_setup(setup)
     for key in _HEIGHT_KEYS:

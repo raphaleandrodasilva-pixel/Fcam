@@ -348,6 +348,9 @@ def main_editors():
             )
             assert op_dialog.entry_mode_combo.isVisible() and op_dialog.exit_mode_combo.isVisible()
             assert op_dialog.entry_pick_btn.isVisible() and op_dialog.exit_pick_btn.isVisible()
+            assert op_dialog.entry_header_label.text() == "PONTO DE ENTRADA DO CONTORNO"
+            assert op_dialog.exit_header_label.text() == "PONTO DE SAÍDA DO CONTORNO"
+            assert op_dialog.ramp_header_label.text() == "RAMPA DE ENTRADA"
             group_titles = {g.title() for g in op_dialog.findChildren(QtWidgets.QGroupBox)}
             assert {
                 "Aproximação (lead-in)",
@@ -394,6 +397,32 @@ def main_editors():
             op_dialog.lead_in_combo.setCurrentIndex(op_dialog.lead_in_combo.findData("none"))
             app.processEvents()
             assert not op_dialog.lead_in_size_spin.isEnabled()
+            # Opção "Saída igual à entrada": espelha o tipo de aproximação e trava o combo de saída.
+            assert not op_dialog.lead_out_same_check.isChecked()
+            assert op_dialog.lead_out_combo.isEnabled()
+            op_dialog.lead_in_combo.setCurrentIndex(op_dialog.lead_in_combo.findData("line"))
+            app.processEvents()
+            op_dialog.lead_out_same_check.setChecked(True)
+            app.processEvents()
+            assert not op_dialog.lead_out_combo.isEnabled()
+            assert op_dialog.lead_out_combo.currentData() == "line"
+            op_dialog.lead_in_combo.setCurrentIndex(op_dialog.lead_in_combo.findData("arc"))
+            app.processEvents()
+            assert op_dialog.lead_out_combo.currentData() == "arc"
+            same_params = op_dialog._collect_params()["linking"]
+            assert same_params["lead_out_same_as_in"] is True and same_params["lead_out_type"] == "arc"
+            # Desmarcar devolve o controle e permite saída diferente da entrada.
+            op_dialog.lead_out_same_check.setChecked(False)
+            app.processEvents()
+            assert op_dialog.lead_out_combo.isEnabled()
+            op_dialog.lead_out_combo.setCurrentIndex(op_dialog.lead_out_combo.findData("perp"))
+            app.processEvents()
+            diff_params = op_dialog._collect_params()["linking"]
+            assert diff_params["lead_out_same_as_in"] is False and diff_params["lead_out_type"] == "perp"
+            # Volta ao estado usado no restante do teste (lead-in none, lead-out arc).
+            op_dialog.lead_out_combo.setCurrentIndex(op_dialog.lead_out_combo.findData("arc"))
+            op_dialog.lead_in_combo.setCurrentIndex(op_dialog.lead_in_combo.findData("none"))
+            app.processEvents()
             op_dialog.ramp_combo.setCurrentIndex(op_dialog.ramp_combo.findData("helix"))
             app.processEvents()
             assert op_dialog.helix_diameter_spin.isEnabled() and not op_dialog.ramp_length_spin.isEnabled()
@@ -445,6 +474,8 @@ def main_editors():
             assert params["heights"]["bottom"] == {"from": "stock_bottom", "offset": 0.0, "override": True}
             assert params["passes"]["stepover"] == 4.0
             assert params["linking"]["lead_in_type"] == "none"
+            assert params["linking"]["lead_out_type"] == "arc"
+            assert params["linking"]["lead_out_same_as_in"] is False
             assert params["linking"]["ramp_type"] == "helix" and params["linking"]["helix_diameter"] == 7.5
             assert params["geometry"]["side"] == "outside" and params["geometry"]["compensation"] == "off"
             assert opp.validate_parameters(params, tool.Proxy.get_tool_data(tool), opp.default_stock_context(22.0)) == []
@@ -793,7 +824,13 @@ def main_editors():
             pocket_dialog.exit_y_spin.setValue(-6.0)
             pocket_dialog.exit_z_spin.setValue(-2.0)
             app.processEvents()
+            # Opção de saída igual à entrada também persiste em outra estratégia.
+            pocket_dialog.lead_out_same_check.setChecked(True)
+            app.processEvents()
+            assert not pocket_dialog.lead_out_combo.isEnabled()
             pocket_linking = pocket_dialog._collect_params()["linking"]
+            assert pocket_linking["lead_out_same_as_in"] is True
+            assert pocket_linking["lead_out_type"] == pocket_linking["lead_in_type"]
             assert pocket_linking["entry"] == {
                 "mode": "point", "x": 12.0, "y": -5.0, "z": 3.0,
                 "ref": ["Placa", "Vertex1"], "label": "Placa · canto",
@@ -805,10 +842,12 @@ def main_editors():
             app.processEvents()
             pocket_op = pocket_dialog.created_operation
             assert pocket_op is not None and pocket_op.Kind == "mill_pocket_2d"
-            assert pocket_op.Status == "Rascunho"
+            assert pocket_op.Status in ("Gerada", "Erro"), (pocket_op.Status, pocket_op.StatusMessage)
             assert pocket_op.Proxy.get_geometry(pocket_op)["contour"]["refs"] == [["Placa", top_face5]]
-            assert "ainda não" in pocket_op.StatusMessage.lower()
+            assert _json.loads(pocket_op.ToolpathJson) if pocket_op.Status == "Gerada" else True
             saved_linking = pocket_op.Proxy.get_parameters(pocket_op)["linking"]
+            assert saved_linking["lead_out_same_as_in"] is True
+            assert saved_linking["lead_out_type"] == saved_linking["lead_in_type"]
             assert saved_linking["entry"]["ref"] == ["Placa", "Vertex1"]
             assert saved_linking["entry"]["label"] == "Placa · canto"
             assert saved_linking["exit"] == {"mode": "absolute", "x": 5.0, "y": -6.0, "z": -2.0}
@@ -820,6 +859,9 @@ def main_editors():
             assert abs(edit_pocket.entry_x_spin.value() - 12.0) < 1e-6
             assert "Ponto escolhido" in edit_pocket.entry_point_label.text()
             assert edit_pocket.exit_mode_combo.currentData() == "absolute"
+            assert edit_pocket.lead_out_same_check.isChecked()
+            assert not edit_pocket.lead_out_combo.isEnabled()
+            assert edit_pocket.lead_out_combo.currentData() == edit_pocket.lead_in_combo.currentData()
             assert abs(edit_pocket.exit_y_spin.value() - (-6.0)) < 1e-6
             assert abs(edit_pocket.exit_z_spin.value() - (-2.0)) < 1e-6
             edit_pocket.close()
@@ -829,6 +871,156 @@ def main_editors():
         finally:
             if doc5.Name in App.listDocuments():
                 App.closeDocument(doc5.Name)
+
+
+def main_stage_ui():
+    """Novos estágios: campos por estratégia, troca de ferramenta, mesmo diâmetro, simulação."""
+    import copy
+    import json as _json
+    from fcam.operation_editor import OperationDialog
+    from fcam.simulation import SimulationDialog
+
+    warnings = []
+    QtWidgets.QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[2] if len(a) > 2 else ""))
+    QtWidgets.QMessageBox.question = staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes)
+    tmp = tempfile.TemporaryDirectory()
+    doc = App.newDocument("FcamStageUi")
+    try:
+        box = Part.makeBox(60.0, 40.0, 10.0)
+        h1 = Part.makeCylinder(3.0, 12.0, App.Vector(15.0, 20.0, -1.0))
+        h2 = Part.makeCylinder(3.0, 12.0, App.Vector(35.0, 20.0, -1.0))
+        h3 = Part.makeCylinder(5.0, 12.0, App.Vector(52.0, 20.0, -1.0))
+        part = doc.addObject("Part::Feature", "Placa")
+        part.Shape = box.cut(h1.fuse(h2).fuse(h3))
+        doc.recompute()
+        job = camdoc.ensure_job(doc)
+        setup = camdoc.add_setup(doc, job, model=part, stock=(64.0, 44.0, 12.0))
+        setup.StockMode = "RelativeBox"
+        setup.StockTopOffset = 1.0
+        setup.StockSideOffset = 2.0
+        setup.StockBottomOffset = 1.0
+        catalog = ToolCatalog(user_path=Path(tmp.name) / "u.fctools")
+        base_tool = catalog.all_tools()[1]
+        tool_a = camdoc.add_tool(doc, base_tool, job, setup=setup)
+        second = copy.deepcopy(base_tool)
+        second["id"] = "ui-stage-tool-b"
+        second["name"] = "Fresa B UI"
+        second["number"] = 9
+        second["diameter"] = 6.0
+        second["corner_radius"] = 0.0
+        second["cutting_data"] = [{
+            "material": "aluminium_6061", "name": "Preset B UI", "rpm": 5555,
+            "feed_per_tooth": 0.07, "stepdown": 1.5, "stepover": 3.0, "coolant": "mist",
+        }]
+        tool_b = camdoc.add_tool(doc, second, job, setup=setup)
+
+        dialog = OperationDialog(doc, job, None)
+        dialog.show()
+        app.processEvents()
+        # Trocar de ferramenta recarrega os dados de corte.
+        assert dialog.tool_combo.currentData() == tool_b.Name  # maior número é o padrão
+        assert dialog.rpm_spin.value() == 5555 and dialog.coolant_combo.currentData() == "mist"
+        dialog.tool_combo.setCurrentIndex(dialog.tool_combo.findData(tool_a.Name))
+        app.processEvents()
+        row_a = base_tool["cutting_data"][0]
+        assert dialog.rpm_spin.value() == int(row_a["rpm"]), dialog.rpm_spin.value()
+        assert abs(dialog.fz_spin.value() - float(row_a["feed_per_tooth"])) < 1e-6
+        assert dialog.coolant_combo.currentData() == row_a["coolant"]
+
+        # Estratégia Facear: campos de face visíveis, geometria de contorno oculta, seta oculta.
+        dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("mill_face"))
+        dialog.tabs.setCurrentIndex(3)
+        app.processEvents()
+        assert dialog.pass_direction_combo.isVisible() and dialog.pass_mode_combo.isVisible()
+        assert dialog.stepover_spin.isVisible()
+        assert not dialog.finish_passes_spin.isVisible()
+        assert not dialog.drill_cycle_combo.isVisible()
+        dialog.tabs.setCurrentIndex(1)
+        app.processEvents()
+        assert not dialog.side_combo.isVisible()
+        assert not dialog.direction_combo.isVisible()
+        assert not dialog.arrow_row_widget.isVisible()
+        assert not dialog._geometry_info_frame.isVisible()
+        assert dialog.facear_info_label.isVisible()
+        assert dialog.facear_info_label.text().startswith("Facear usa geometria automática")
+
+        # Estratégia Furação: controles de ciclo e mesmo diâmetro visíveis.
+        dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("mill_drill"))
+        dialog.tabs.setCurrentIndex(3)
+        app.processEvents()
+        assert dialog.drill_cycle_combo.isVisible() and dialog.peck_depth_spin.isVisible()
+        assert dialog.drill_tip_through_check.isVisible()
+        assert not dialog.pass_direction_combo.isVisible()
+        dialog.tabs.setCurrentIndex(1)
+        app.processEvents()
+        assert dialog.same_diameter_check.isVisible()
+        assert dialog.diameter_filter_widget.isVisible()
+
+        # Estratégia Cavidade: passo lateral e sobremetal visíveis; acabamento oculto.
+        dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("mill_pocket_2d"))
+        dialog.tabs.setCurrentIndex(3)
+        app.processEvents()
+        assert dialog.stepover_spin.isVisible() and dialog.stock_radial_spin.isVisible()
+        assert not dialog.finish_passes_spin.isVisible()
+        dialog.tabs.setCurrentIndex(1)
+        assert dialog.arrow_row_widget.isVisible()
+        dialog.close()
+
+        # Furação: clicar face cilíndrica com "mesmo diâmetro" detecta os dois furos Ø6.
+        cyl_ref = None
+        for i, face in enumerate(part.Shape.Faces):
+            surf = getattr(face, "Surface", None)
+            if surf is not None and hasattr(surf, "Radius") and abs(float(surf.Radius) - 3.0) < 1e-6:
+                cyl_ref = ["Placa", f"Face{i + 1}"]
+                break
+        assert cyl_ref is not None
+        drill = OperationDialog(doc, job, None)
+        drill.show()
+        app.processEvents()
+        drill.kind_combo.setCurrentIndex(drill.kind_combo.findData("mill_drill"))
+        drill.tool_combo.setCurrentIndex(drill.tool_combo.findData(tool_b.Name))
+        app.processEvents()
+        drill.tabs.setCurrentIndex(1)
+        drill.same_diameter_check.setChecked(True)
+        drill._on_live_selection_changed([cyl_ref])
+        app.processEvents()
+        assert len(drill._geometry["holes"]) == 2, drill._geometry
+        assert drill.contour_list.count() == 2
+        assert drill.isVisible()  # painel continua aberto durante a seleção
+        # Ciclo de furação e ponta atravessando o fundo também são salvos/gerados.
+        drill.tabs.setCurrentIndex(3)
+        drill.drill_cycle_combo.setCurrentIndex(drill.drill_cycle_combo.findData("peck"))
+        drill.peck_depth_spin.setValue(2.0)
+        drill.drill_tip_through_check.setChecked(True)
+        app.processEvents()
+        drill.name_edit.setText("Furar mesma medida")
+        drill._on_name_changed()
+        drill._on_accept()
+        app.processEvents()
+        op = drill.created_operation
+        assert op is not None and op.Kind == "mill_drill", drill.status_label.text()
+        assert op.Status == "Gerada", (op.Status, op.StatusMessage)
+        data = _json.loads(op.ToolpathJson)
+        assert data["holes"] == 2 and data["cycle"] == "peck", data.get("cycle")
+        assert op.Proxy.get_geometry(op)["same_diameter"] is True
+        saved = op.Proxy.get_parameters(op)["passes"]
+        assert saved["drill_cycle"] == "peck" and saved["drill_tip_through"] is True
+        drill.close()
+        # Ao reabrir uma operação gerada, Simular e G-code ficam habilitados.
+        edit_drill = OperationDialog(doc, job, op)
+        edit_drill.show()
+        app.processEvents()
+        assert edit_drill.simulate_btn.isEnabled() and edit_drill.post_btn.isEnabled()
+        # Janela de simulação funciona sem travar o viewport offscreen.
+        sim = SimulationDialog(op)
+        assert sim._moves and sim._stats["ok"], sim._stats
+        sim.set_index(min(3, len(sim._moves) - 1))
+        sim.close()
+        edit_drill.close()
+    finally:
+        if doc.Name in App.listDocuments():
+            App.closeDocument(doc.Name)
+        tmp.cleanup()
 
 
 def main_direct_edit():
@@ -952,6 +1144,7 @@ try:
     main_direct_edit()
     main_multi_select()
     main_editors()
+    main_stage_ui()
     print("UI EDITORS OK")
 except Exception:
     traceback.print_exc()

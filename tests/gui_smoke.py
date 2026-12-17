@@ -29,7 +29,8 @@ try:
     assert "FcamWorkbench" in workbenches, "Workbench FcamWorkbench não registrada"
     Gui.activateWorkbench("FcamWorkbench")
     commands = sorted(c for c in Gui.listCommands() if c.startswith("Fcam_"))
-    for name in ("Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager"):
+    for name in ("Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager",
+                 "Fcam_Simulate", "Fcam_PostFanuc"):
         assert name in commands, f"Comando ausente: {name}"
 
     window = Gui.getMainWindow()
@@ -40,7 +41,7 @@ try:
     toolbars = [tb for tb in window.findChildren(QtWidgets.QToolBar) if tb.windowTitle() == "Fcam CAM"]
     assert toolbars, "Barra de ferramentas Fcam CAM não encontrada"
     action_icons = {a.text(): a.icon() for a in toolbars[0].actions() if a.text()}
-    assert len(action_icons) == 4, sorted(action_icons)
+    assert len(action_icons) == 6, sorted(action_icons)
     for label, icon in action_icons.items():
         assert not icon.isNull(), f"Ícone ausente na barra para: {label}"
 
@@ -128,6 +129,14 @@ try:
         assert opened_tools == [tool.Label, tool.Label], opened_tools
     finally:
         tool_editor.edit_tool = original_edit_tool
+
+    # Menu de contexto da operação: editar, duplicar, regenerar e excluir.
+    menu = QtWidgets.QMenu()
+    ops[0].ViewObject.Proxy.setupContextMenu(ops[0].ViewObject, menu)
+    assert "Rascunho" in ops[0].ViewObject.Proxy.getToolTip()
+    menu_texts = [action.text() for action in menu.actions()]
+    for expected in ("Editar operação", "Duplicar operação", "Regenerar trajetória", "Excluir operação"):
+        assert expected in menu_texts, menu_texts
 
     # Popup de combo no tema real do FreeCAD: fundo escuro e itens legíveis.
     from fcam.setup_editor import SetupDialog

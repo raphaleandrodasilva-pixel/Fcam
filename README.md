@@ -4,10 +4,9 @@ Bancada CAM própria para FreeCAD, com fluxo por operação no estilo dos CAMs m
 setup, operação, ferramenta, geometria, alturas, passes e ligações (lead-in, lead-out,
 rampa) definidos no mesmo lugar, com prévia imediata.
 
-Estado atual: base da workbench, documento CAM, gerenciador de ferramentas e os
-**editores de Setup e de Operação** com as abas e o comportamento do Fusion descritos
-nos manuais de referência em `pdf/`. A geração de trajetória (núcleo 2,5D), a seleção
-de geometria no viewport, a simulação e o pós-processador entram nas próximas etapas.
+Estado atual: as etapas 0 a 5 do `docs/FLUXO_2D.md` estão implementadas —
+correções do Contorno 2D, Facear, Contorno 2D completo, Cavidade 2D, Furação e
+Simulação + pós-processador Fanuc — com testes de núcleo, UI e GUI.
 
 ## O que já funciona
 
@@ -25,12 +24,20 @@ de geometria no viewport, a simulação e o pós-processador entram nas próxima
   - **Pós-processamento:** número e comentário do programa.
 - **Painel de Operação** (abre em “Nova operação” e no duplo clique), com as abas do Fusion:
   - **Ferramenta:** ferramenta do documento, preset de corte, rotação, avanço por dente, avanços de mergulho e rampa, refrigeração, avanço calculado e botão para inserir ferramenta pelo gerenciador;
-  - **Geometria:** seleção no viewport 3D do FreeCAD habilitada para todas as estratégias de fresamento (botão **Selecionar no modelo** → faces, sketches fechados ou arestas → **Concluir seleção**), com lista de referências e detecção de vínculo perdido. Na **Furação**, a face selecionada detecta automaticamente os furos circulares (laços internos) e há filtro por faixa de diâmetro **Ø mín–Ø máx** para escolher todos os furos na faixa; também aceita arestas circulares avulsas;
+  - **Geometria:** seleção no viewport 3D do FreeCAD habilitada para todas as estratégias (o painel permanece aberto durante a seleção e cada clique atualiza a lista); clicar em uma aresta horizontal completa o laço planar da face, permitindo várias cadeias por operação e contornos abertos/fechados. Seta clicável mostra lado e sentido e inverte o sentido ao clicar. Na **Furação**, clicar em uma face cilíndrica detecta o furo com topo e fundo pela geometria; a opção **Selecionar todos os furos do mesmo diâmetro** inclui os demais furos iguais do modelo, além do filtro **Ø mín–Ø máx**;
   - **Alturas:** clearance, retração, entrada, topo e fundo por **referência + deslocamento**, com as mesmas referências em todas as linhas (inclusive **Face selecionada…**), valores padrão herdados do Setup e sobrescrita local por operação com botão de retorno ao padrão;
-  - **Passes:** profundidades múltiplas, profundidade máxima, passo lateral, sobremetal radial/axial, passes de acabamento e número de passes calculado;
-  - **Ligações:** entrada (lead-in), saída (lead-out), sobreposição, rampa (linear, zigue-zague ou helicoidal) e **pontos de entrada e saída** disponíveis em todas as operações, com modo automático, coordenada absoluta X/Y/Z (WCS) ou **Escolher no modelo…** para clicar no ponto do viewport (o ponto clicado é convertido para o WCS);
+  - **Passes:** profundidades múltiplas, profundidade máxima, passo lateral, sobremetal radial/axial, passes de acabamento; para **Facear** direção e modo do passe (X/Y, vai-e-volta ou mão única); para **Furação** ciclos Furar (G81), Quebra-cavaco (G73), Pica-pau (G83) e Roscar (G84), profundidade do pica-pau, retração do quebra-cavaco e **ponta da broca atravessa o fundo**; campos sem efeito na estratégia ficam ocultos;
+  - **Ligações:** aproximação (lead-in), afastamento (lead-out), sobreposição, rampa de entrada e **pontos de entrada e saída**, com modo automático, coordenada absoluta X/Y/Z (WCS) ou **Escolher no modelo…**; opção **Saída igual à entrada (mesmo tipo de aproximação)**; a aba mostra só os grupos usados pela estratégia;
   - resumo lateral e avisos/erros ao vivo; Cancelar não deixa objeto no documento.
-- **Contorno 2D e Furação funcionais:** ao salvar/criar a operação, o núcleo 2,5D resolve o contorno selecionado (ou os furos detectados na furação), aplica offset de ferramenta + sobremetal, calcula passes por profundidade, gera entrada (mergulho ou rampa), lead-in, corte, lead-out, pontos de entrada/saída e retração, grava os movimentos neutros em `ToolpathJson` e desenha a trajetória colorida no viewport 3D (rápido tracejado, corte azul, rampa laranja, lead verde). As demais estratégias já guardam a geometria selecionada e os pontos de entrada/saída, com geração de trajetória prevista para as próximas etapas. A operação passa para o estado **Gerada**; erros de geometria/offset deixam a operação em **Erro** com a mensagem no estado.
+- **Núcleo 2,5D completo (etapas 0–4):**
+  - **Facear:** geometria automática do topo do bruto ao topo do modelo, direção/modo de passe, passo lateral, sobremetal axial, profundidades múltiplas e entrada/saída por fora do bruto;
+  - **Contorno 2D:** correções da etapa 0 (nenhum rápido abaixo da retração, descida em avanço até a rampa, altura `feed`, rampa acompanhando o percurso em todos os passes, sentido concordante/discordante conforme M3), cadeias múltiplas, contornos abertos/fechados, cada cadeia no seu nível Z, passes por profundidade, sobremetal radial/axial, passes de acabamento e compensação G41/G42 no pós;
+  - **Chanfro 2D e Canal:** mesma base do contorno, com offset da ponta no chanfro;
+  - **Cavidade 2D:** face do fundo ou contorno, ilhas respeitadas, laços concêntricos com passo lateral, sobremetal radial/axial, entrada em rampa, erro claro quando a ferramenta não cabe;
+  - **Furação:** furos por face cilíndrica/faces com laços/arestas circulares, profundidade pela geometria, ponta além do fundo, mesmo diâmetro e ciclos de furar/quebra-cavaco/pica-pau/roscar.
+  A operação passa para **Gerada**; erros deixam em **Erro** com a mensagem visível; alterar parâmetros/geometria marca **Desatualizada**. A trajetória neutra fica em `ToolpathJson` e é desenhada no viewport 3D.
+- **Simulação e pós Fanuc:** botão **Simular** (ou comando na barra) abre a simulação com play/pausa, passo, velocidade, barra de progresso, prévia 2D e estatísticas (corte, rápido, tempo, verificação de rápido abaixo da retração). **G-code Fanuc** só é gerado para operação **Gerada** (recusa Erro, Desatualizada ou Rascunho), com cabeçalho `%`/`Oxxxx`, `G21`, `G54–G59`, troca de ferramenta, `M03`, refrigeração, `G81/G73/G83/G84`, compensação `G41/G42` e `M30`.
+- **Ações de operação:** menu de botão direito na árvore com **Editar operação**, **Duplicar operação (Ctrl+D)**, **Regenerar trajetória** e **Excluir operação**; duplicar copia parâmetros/geometria e já regenera, permitindo trocar só a geometria e regenerar.
 - **Gerenciador de ferramentas** completo para fresamento, furação e rosqueamento:
   - biblioteca padrão somente leitura com 15 ferramentas + biblioteca do usuário;
   - categorias, favoritas e busca por nome, número, tipo, código ou diâmetro;
@@ -67,9 +74,12 @@ Para outras instalações, use a pasta `Mod` correspondente (por exemplo
    “Minha biblioteca”. **Inserir no documento** copia a ferramenta selecionada para o
    trabalho CAM do documento ativo.
 5. **Nova operação** abre o painel de operação. Se ainda não houver ferramenta no
-   documento, use **Inserir ferramenta…** dentro do painel. Configure Ferramenta,
-   Geometria, Alturas, Passes e Ligações e clique em **Criar operação**. Duplo clique
-   na operação reabre o mesmo painel. A trajetória ainda não é gerada nesta etapa.
+   documento, use **Inserir ferramenta…** dentro do painel. Escolha a estratégia,
+   configure Ferramenta, Geometria, Alturas, Passes e Ligações e clique em
+   **Criar operação**: a trajetória é gerada e mostrada no viewport. Duplo clique na
+   operação reabre o painel; o botão direito oferece editar, duplicar (Ctrl+D),
+   regenerar e excluir. Com a operação selecionada, use **Simular trajetória** e
+   **Gerar G-code (Fanuc)** na barra de ferramentas (ou os botões no painel).
 
 Arquivos do usuário:
 
@@ -110,13 +120,11 @@ scripts/
 tests/
 ```
 
-## Próxima etapa — Núcleo 2,5D e seleção no viewport
+## Depois das etapas 0–5
 
-1. Seleção de geometria por papel no modelo (contorno, face, cadeia aberta, silhueta, furos),
-   com destaque, lista de seleções e editor de contorno.
-2. Núcleo de trajetória: movimentos neutros, passes, alturas resolvidas, ligações, lead-in/out e rampas.
-3. Prévia da trajetória na vista 3D e verificação por avisos/erros.
-4. Depois: cavidade, faceamento, furação, simulação com remoção de estoque, pós Fanuc, torno e fio.
+Itens previstos no fim do `docs/FLUXO_2D.md` para as próximas fases: 2D Adaptive,
+mandrilamento (bore), modelos de operações (templates), remoção de estoque completa
+na simulação e estratégias de torno/fio.
 
 ## Referências
 

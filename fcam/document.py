@@ -368,6 +368,7 @@ class FcamOperation:
         obj.ParametersJson = _jsonable(params)
         if getattr(obj, "Status", "Rascunho") in ("Gerada", "Erro"):
             obj.Status = "Desatualizada"
+            obj.StatusMessage = "Parâmetros alterados; regenere a operação para atualizar a trajetória."
 
     def get_geometry(self, obj: Any) -> dict[str, Any]:
         data = _loads(getattr(obj, "GeometryJson", "{}"), {})
@@ -377,6 +378,7 @@ class FcamOperation:
         obj.GeometryJson = _jsonable(geometry)
         if getattr(obj, "Status", "Rascunho") in ("Gerada", "Erro"):
             obj.Status = "Desatualizada"
+            obj.StatusMessage = "Geometria alterada; regenere a operação para atualizar a trajetória."
 
     def execute(self, obj: Any) -> None:
         return None
@@ -603,6 +605,17 @@ class FcamOperationViewProvider(_BaseViewProvider):
     def getIcon(self) -> str:
         return icon_path(self._status_icon())
 
+    def getToolTip(self) -> str:
+        obj = self.Object
+        if obj is None:
+            return ""
+        status = str(getattr(obj, "Status", "Rascunho") or "Rascunho")
+        message = str(getattr(obj, "StatusMessage", "") or "")
+        text = f"{getattr(obj, 'Label', 'Operação')} — {operations.op_type_label(getattr(obj, 'Kind', ''))} · {status}"
+        if message:
+            text += f": {message}"
+        return text
+
     def claimChildren(self) -> list[Any]:
         preview = getattr(self.Object, "PreviewGroup", None) if self.Object is not None else None
         return [preview] if preview is not None else []
@@ -632,6 +645,62 @@ class FcamOperationViewProvider(_BaseViewProvider):
 
     def onChanged(self, vobj: Any, prop: str) -> None:
         return None
+
+    # Menu de contexto na árvore: editar, duplicar (Ctrl+D), regenerar, excluir.
+    def setupContextMenu(self, vobj: Any, menu: Any) -> None:  # noqa: N802
+        try:
+            from PySide6 import QtGui, QtWidgets
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtGui, QtWidgets  # type: ignore
+        edit_action = menu.addAction("Editar operação")
+        edit_action.setShortcut(QtGui.QKeySequence("Ctrl+E"))
+        edit_action.triggered.connect(lambda _checked=False: self._open_editor())
+        dup_action = menu.addAction("Duplicar operação")
+        dup_action.setShortcut(QtGui.QKeySequence("Ctrl+D"))
+        dup_action.triggered.connect(lambda _checked=False: self._duplicate_operation())
+        regen_action = menu.addAction("Regenerar trajetória")
+        regen_action.triggered.connect(lambda _checked=False: self._regenerate_operation())
+        delete_action = menu.addAction("Excluir operação")
+        delete_action.setShortcut(QtGui.QKeySequence("Delete"))
+        delete_action.triggered.connect(lambda _checked=False: self._delete_operation())
+
+    def _duplicate_operation(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            duplicate_operation(self.Object.Document, self.Object)
+            return True
+        except Exception as exc:
+            try:
+                import FreeCAD as App
+
+                App.Console.PrintWarning(f"Fcam: não foi possível duplicar a operação: {exc}\n")
+            except Exception:
+                pass
+            return False
+
+    def _regenerate_operation(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            regenerate_operation(self.Object)
+            return True
+        except Exception as exc:
+            try:
+                import FreeCAD as App
+
+                App.Console.PrintWarning(f"Fcam: não foi possível regenerar a operação: {exc}\n")
+            except Exception:
+                pass
+            return False
+
+    def _delete_operation(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            return delete_operation(self.Object)
+        except Exception:
+            return False
 
 
 # ---------------------------------------------------------------------------
@@ -867,3 +936,68 @@ def job_summary(job: Any) -> dict[str, Any]:
             for o in job_operations(job)
         ],
     }
+
+
+# ---------------------------------------------------------------------------
+# Ações de operação: duplicar, regenerar, excluir
+# ---------------------------------------------------------------------------
+
+def duplicate_operation(doc: Any, operation: Any, label: str | None = None) -> Any:
+    """Duplica uma operação com parâmetros e geometria; gera a trajetória se possível."""
+    if not _is_operation(operation):
+        raise TypeError("Objeto não é uma operação CAM.")
+    job = next((o for o in getattr(operation, "InList", []) if _is_job(o)), None) or ensure_job(doc)
+    base_label = label or f"{getattr(operation, 'Label', 'Operação')} (cópia)"
+    new_op = add_operation(
+        doc,
+        str(operation.Kind),
+        job=job,
+        setup=getattr(operation, "Setup", None),
+        tool=getattr(operation, "Tool", None),
+        label=base_label,
+        parameters=operation.Proxy.get_parameters(operation),
+    )
+    new_op.Proxy.set_geometry(new_op, operation.Proxy.get_geometry(operation))
+    # Duplicar já regenera: trocar só a geometria depois é suficiente.
+    regenerate_operation(new_op)
+    return new_op
+
+
+def regenerate_operation(operation: Any) -> dict[str, Any]:
+    """Regenera a trajetória da operação e atualiza a prévia no viewport."""
+    from .toolpath import generate_operation
+
+    result = generate_operation(operation)
+    try:
+        from . import viewport as viewport_preview
+
+        if result.get("ok"):
+            viewport_preview.show_toolpath(
+                operation, result.get("moves", []), origin=result.get("origin")
+            )
+        else:
+            viewport_preview.clear_toolpath(operation)
+    except Exception:
+        pass
+    return result
+
+
+def delete_operation(operation: Any) -> bool:
+    """Remove a operação e sua prévia do documento."""
+    if not _is_operation(operation):
+        return False
+    doc = operation.Document
+    try:
+        from . import viewport as viewport_preview
+
+        viewport_preview.clear_toolpath(operation)
+    except Exception:
+        pass
+    try:
+        if doc.getObject(operation.Name) is not None:
+            doc.removeObject(operation.Name)
+            doc.recompute()
+            return True
+    except Exception:
+        return False
+    return False

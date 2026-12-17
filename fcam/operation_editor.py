@@ -24,7 +24,10 @@ from .library import shared_catalog
 from .models import COOLANTS, MATERIALS, tool_type_label
 from .preview import ToolPreview
 from .tool_manager import ToolManagerDialog, app_style, apply_dark_palette, style_all_combos
-from .toolpath import detect_holes, generate_operation, operation_toolpath, stock_context_for_setup
+from .toolpath import (
+    detect_holes, detect_same_diameter_holes, expand_chain_refs, generate_operation,
+    operation_toolpath, stock_context_for_setup,
+)
 
 MILLING_KINDS = [key for key, spec in operations.OP_TYPES.items() if spec.get("family") == "milling"]
 
@@ -151,30 +154,34 @@ class HeightsDiagram(QtWidgets.QWidget):
 class ContourSelectionBar(QtWidgets.QDialog):
     """Barra não modal para escolher as arestas do contorno no viewport."""
 
+    selectionChanged = QtCore.Signal(list)
+
     def __init__(self, doc: Any, existing_refs: list[Any], parent: QtWidgets.QWidget | None = None,
-                 freecad_gui: Any | None = None):
+                 freecad_gui: Any | None = None, *, title: str = "Selecionar no modelo",
+                 hint: str | None = None):
         super().__init__(None, QtCore.Qt.Tool | QtCore.Qt.WindowTitleHint | QtCore.Qt.WindowCloseButtonHint | QtCore.Qt.WindowStaysOnTopHint)
         self._doc = doc
         self._gui = freecad_gui
-        self.setWindowTitle("Fcam — Selecionar contorno")
+        self.setWindowTitle(f"Fcam — {title}")
         self.setStyleSheet(app_style())
         apply_dark_palette(self)
         self.resize(620, 150)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(8)
-        title = QtWidgets.QLabel("Selecione o contorno no modelo")
-        title.setObjectName("Title")
-        title.setStyleSheet("font-size: 16px; font-weight: 700;")
-        layout.addWidget(title)
-        hint = QtWidgets.QLabel(
+        title_label = QtWidgets.QLabel(title)
+        title_label.setObjectName("Title")
+        title_label.setStyleSheet("font-size: 16px; font-weight: 700;")
+        layout.addWidget(title_label)
+        hint_text = hint or (
             "Clique em uma face (usa o contorno externo dela), em um sketch fechado, ou selecione arestas (Edge) "
             "de um laço fechado. Use Ctrl para várias arestas; gire e dê zoom à vontade no FreeCAD. "
             "Depois clique em “Concluir seleção”."
         )
-        hint.setObjectName("Muted")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        hint_label = QtWidgets.QLabel(hint_text)
+        hint_label.setObjectName("Muted")
+        hint_label.setWordWrap(True)
+        layout.addWidget(hint_label)
         row = QtWidgets.QHBoxLayout()
         self.count_label = QtWidgets.QLabel("Elementos selecionados: 0")
         self.count_label.setStyleSheet("font-weight: 600;")
@@ -189,6 +196,7 @@ class ContourSelectionBar(QtWidgets.QDialog):
         cancel_btn.clicked.connect(self.reject)
         row.addWidget(cancel_btn)
         layout.addLayout(row)
+        self._last_refs: list[list[str]] = []
         self._preload(existing_refs or [])
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(150)
@@ -244,6 +252,12 @@ class ContourSelectionBar(QtWidgets.QDialog):
         refs = self.selected_refs()
         self.count_label.setText(f"Elementos selecionados: {len(refs)}")
         self.done_btn.setEnabled(bool(refs))
+        if refs != self._last_refs:
+            self._last_refs = [list(r) for r in refs]
+            try:
+                self.selectionChanged.emit([list(r) for r in refs])
+            except Exception:
+                pass
 
     def accept(self) -> None:
         self._timer.stop()
@@ -292,6 +306,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.setMinimumSize(960, 690)
 
         self._build_ui()
+        self._ensure_tooltips()
         style_all_combos(self)
         self._load_initial()
         self._loading = False
@@ -303,7 +318,7 @@ class OperationDialog(QtWidgets.QDialog):
 
         “Selecionar no modelo” fecha o painel com código 2; o wrapper abre a
         barra de seleção sem modalidade (o usuário gira/zoom/seleciona no
-        viewport), e só então reabre este painel com a geometria atualizada.
+        viewport), aplica a seleção e reabre este painel.
         """
         while True:
             code = super().exec_()
@@ -332,6 +347,36 @@ class OperationDialog(QtWidgets.QDialog):
                 continue
             return code
 
+    def _selection_bar_texts(self) -> tuple[str, str]:
+        kind = self._kind()
+        if kind == "mill_drill":
+            return (
+                "Selecionar furos",
+                "Clique em faces cilíndricas de furos, faces planas com furos internos ou arestas circulares (Edge). "
+                "Use Ctrl para vários; gire e dê zoom à vontade. Depois clique em “Concluir seleção”.",
+            )
+        if kind == "mill_pocket_2d":
+            return (
+                "Selecionar cavidade",
+                "Clique na face do fundo da cavidade (os furos/contornos internos viram ilhas), em um sketch fechado "
+                "ou nas arestas de um contorno fechado. Gire e dê zoom à vontade; depois clique em “Concluir seleção”.",
+            )
+        return (
+            "Selecionar contorno",
+            "Clique em uma aresta (o laço planar dela é completado automaticamente), em uma face (usa o contorno "
+            "externo), em um sketch fechado ou selecione arestas de um contorno aberto. Use Ctrl para várias "
+            "cadeias; depois clique em “Concluir seleção”.",
+        )
+
+    def _pick_face_keep_open(self, key: str) -> None:
+        res = pick_face_nonmodal(
+            self._doc, self._gui, parent=None, title="Face para a altura",
+            hint="Clique na face do modelo que define a altura (o Z da face é usado como referência) e conclua.",
+        )
+        self.raise_()
+        self.activateWindow()
+        self._apply_height_face_pick(key, res)
+
     def _apply_height_face_pick(self, key: str, res: dict[str, Any] | None) -> None:
         """Aplica (ou cancela) a face escolhida para uma altura da operação."""
         if res is None:
@@ -357,7 +402,11 @@ class OperationDialog(QtWidgets.QDialog):
                 window = self._gui.getMainWindow()
             except Exception:
                 window = None
-        bar = ContourSelectionBar(self._doc, self._selection_refs(), parent=None, freecad_gui=self._gui)
+        title, hint = self._selection_bar_texts()
+        bar = ContourSelectionBar(
+            self._doc, self._selection_refs(), parent=None, freecad_gui=self._gui,
+            title=title, hint=hint,
+        )
         loop = QtCore.QEventLoop()
         bar.finished.connect(loop.exit)
         bar.show()
@@ -383,40 +432,49 @@ class OperationDialog(QtWidgets.QDialog):
                 holes = detect_holes(self._doc, refs)
             except Exception as exc:
                 self._set_status(f"Não foi possível detectar furos: {exc}", "warn")
+            same = bool(self.same_diameter_check.isChecked())
+            if same and holes:
+                try:
+                    diameter = float(holes[0].get("diameter", 0.0))
+                    all_same = detect_same_diameter_holes(self._doc, diameter)
+                    if all_same:
+                        holes = all_same
+                except Exception:
+                    pass
             self._geometry = {
                 "holes_source": {"refs": [list(r) for r in refs]},
                 "holes": holes,
                 "diameter_min": float(self.diameter_min_spin.value()),
                 "diameter_max": float(self.diameter_max_spin.value()),
+                "same_diameter": same,
             }
             self.tabs.setCurrentIndex(1)
             self._refresh_geometry_list()
             self._on_changed()
             if holes:
+                extra = " (mesmo diâmetro)" if same else ""
                 self._set_status(
-                    f"{len(holes)} furo(s) detectado(s) em {len(refs)} referência(s). "
-                    "Ajuste o filtro de diâmetro para escolher a faixa e salve para gerar a furação.",
+                    f"{len(holes)} furo(s) detectado(s) em {len(refs)} referência(s){extra}. "
+                    "Ajuste o filtro de diâmetro se precisar e salve para gerar a furação.",
                     "info",
                 )
             else:
                 self._set_status(
-                    "Nenhum furo detectado. Selecione uma face com furos internos (laços circulares) ou arestas circulares (Edge).",
+                    "Nenhum furo detectado. Selecione uma face cilíndrica, uma face com furos internos ou arestas circulares.",
                     "warn",
                 )
             return
-        self._set_contour_refs(refs)
+        try:
+            expanded = expand_chain_refs(self._doc, refs)
+        except Exception:
+            expanded = [list(r) for r in refs if isinstance(r, (list, tuple)) and len(r) == 2]
+        self._set_contour_refs(expanded)
         self.tabs.setCurrentIndex(1)
-        if kind == "mill_contour_2d":
-            self._set_status(
-                f"Contorno: {len(refs)} elemento(s) selecionado(s). Clique em Criar/Salvar para gerar a trajetória.",
-                "info",
-            )
-        else:
-            self._set_status(
-                f"{len(refs)} elemento(s) selecionado(s) para {operations.op_type_label(kind)}. "
-                "A geração desta estratégia entra em etapa posterior.",
-                "info",
-            )
+        self._set_status(
+            f"{len(expanded)} elemento(s) selecionado(s) para {operations.op_type_label(kind)}. "
+            "Clique em Criar/Salvar para gerar a trajetória.",
+            "info",
+        )
 
     # ================================================================== UI
     def _form(self, margins: tuple[int, int, int, int] = (12, 12, 12, 12)) -> QtWidgets.QFormLayout:
@@ -552,6 +610,16 @@ class OperationDialog(QtWidgets.QDialog):
         self.status_label.setObjectName("StatusInfo")
         self.status_label.setWordWrap(True)
         footer.addWidget(self.status_label, 1)
+        self.simulate_btn = QtWidgets.QPushButton("Simular")
+        self.simulate_btn.setIcon(QtGui.QIcon(icon_path("simulate")))
+        self.simulate_btn.setToolTip("Simular a trajetória com a ferramenta antes de gerar o G-code")
+        self.simulate_btn.clicked.connect(self._on_simulate)
+        footer.addWidget(self.simulate_btn)
+        self.post_btn = QtWidgets.QPushButton("G-code Fanuc")
+        self.post_btn.setIcon(QtGui.QIcon(icon_path("tools_export")))
+        self.post_btn.setToolTip("Gerar G-code Fanuc (somente operação Gerada)")
+        self.post_btn.clicked.connect(self._on_post_gcode)
+        footer.addWidget(self.post_btn)
         self.save_btn = QtWidgets.QPushButton("Criar operação" if self._op is None else "Salvar alterações")
         self.save_btn.setObjectName("Primary")
         self.save_btn.setIcon(QtGui.QIcon(icon_path("status_ok")))
@@ -627,7 +695,35 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Sentido de corte", self.direction_combo)
         self.compensation_combo = self._combo(op.COMPENSATION_TYPES)
         form.addRow("Compensação", self.compensation_combo)
+        self.side_combo.setToolTip("Define se a ferramenta corta por fora, por dentro ou sobre o contorno selecionado.")
+        self.direction_combo.setToolTip("Concordante (M3): externo horário, interno anti-horário; discordante inverte.")
+        self.compensation_combo.setToolTip("Compensação radial: no CAM, no controle (G41/G42) ou desgaste.")
+        self._geometry_form = form
         layout.addLayout(form)
+
+        self.same_diameter_check = QtWidgets.QCheckBox("Selecionar todos os furos do mesmo diâmetro")
+        self.same_diameter_check.setToolTip(
+            "Na furação, ao clicar em uma face cilíndrica, inclui todos os furos do modelo com o mesmo diâmetro."
+        )
+        self.same_diameter_check.toggled.connect(self._on_same_diameter_toggled)
+        layout.addWidget(self.same_diameter_check)
+
+        self.arrow_row_widget = QtWidgets.QWidget()
+        arrow_row = QtWidgets.QHBoxLayout(self.arrow_row_widget)
+        arrow_row.setContentsMargins(12, 2, 12, 2)
+        arrow_row.setSpacing(8)
+        arrow_row.addWidget(QtWidgets.QLabel("Seta do contorno (lado e sentido)"))
+        self.direction_arrow_btn = QtWidgets.QToolButton()
+        self.direction_arrow_btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        self.direction_arrow_btn.setStyleSheet(
+            "QToolButton { font-size: 14px; font-weight: 700; color: #0B6FD6; "
+            "background:#FFFFFF; border:1px solid #C5D0DD; border-radius:6px; padding:5px 10px; }"
+        )
+        self.direction_arrow_btn.setToolTip("Mostra o lado e o sentido de corte; clique para inverter o sentido.")
+        self.direction_arrow_btn.clicked.connect(self._on_toggle_direction_arrow)
+        arrow_row.addWidget(self.direction_arrow_btn)
+        arrow_row.addStretch(1)
+        layout.addWidget(self.arrow_row_widget)
 
         self.diameter_filter_widget = QtWidgets.QWidget()
         filter_layout = QtWidgets.QHBoxLayout(self.diameter_filter_widget)
@@ -684,7 +780,18 @@ class OperationDialog(QtWidgets.QDialog):
         self.geometry_info.setWordWrap(True)
         self.geometry_info.setStyleSheet("color:#33475E;")
         info_layout.addWidget(self.geometry_info)
+        self._geometry_info_frame = info
         layout.addWidget(info)
+        self.facear_info_label = QtWidgets.QLabel(
+            "Facear usa geometria automática: o corte vai do topo do bruto até o topo do modelo, "
+            "sem seleção obrigatória de faces. Ajuste direção do passe, passo lateral, sobremetal "
+            "axial e profundidades múltiplas na aba Passes."
+        )
+        self.facear_info_label.setWordWrap(True)
+        self.facear_info_label.setStyleSheet(
+            "background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; padding:12px; color:#33475E;"
+        )
+        layout.addWidget(self.facear_info_label)
         layout.addStretch(1)
         self.tabs.addTab(page, "Geometria")
 
@@ -767,6 +874,26 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Passes de acabamento", self.finish_passes_spin)
         self.finish_stepover_spin = self._spin(0.0, 100.0, 2, 0.05, " mm")
         form.addRow("Passo de acabamento", self.finish_stepover_spin)
+        self.pass_direction_combo = self._combo(op.PASS_DIRECTIONS)
+        form.addRow("Direção do passe", self.pass_direction_combo)
+        self.pass_mode_combo = self._combo(op.PASS_MODES)
+        form.addRow("Modo do passe", self.pass_mode_combo)
+        self.drill_cycle_combo = self._combo(op.DRILL_CYCLES)
+        form.addRow("Ciclo de furação", self.drill_cycle_combo)
+        self.peck_depth_spin = self._spin(0.1, 1000.0, 2, 0.5, " mm")
+        form.addRow("Profundidade do pica-pau", self.peck_depth_spin)
+        self.chip_break_retract_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
+        form.addRow("Retração do quebra-cavaco", self.chip_break_retract_spin)
+        self.drill_tip_through_check = QtWidgets.QCheckBox("Ponta da broca atravessa o fundo do furo")
+        self.drill_tip_through_check.setToolTip(
+            "Acrescenta a ponta cônica da broca (comprimento dependente do ângulo da ponta) além da profundidade da geometria."
+        )
+        form.addRow("", self.drill_tip_through_check)
+        self._passes_form = form
+        self.stepover_spin.setToolTip("Distância máxima entre passes laterais ao facear/cavidade (mm).")
+        self.max_stepdown_spin.setToolTip("Profundidade máxima removida em cada passe axial (mm).")
+        self.stock_radial_spin.setToolTip("Material deixado nas paredes/contorno (raio da ferramenta + sobremetal).")
+        self.stock_axial_spin.setToolTip("Material deixado no fundo (a profundidade final fica acima do fundo).")
         self.passes_count_label = QtWidgets.QLabel("—")
         self.passes_count_label.setStyleSheet("color:#0B6FD6; font-weight:600;")
         form.addRow("Número de passes", self.passes_count_label)
@@ -781,14 +908,36 @@ class OperationDialog(QtWidgets.QDialog):
         self.tabs.addTab(page, "Passes")
 
     def _build_point_block(self, which: str, title: str) -> QtWidgets.QWidget:
+        is_entry = which == "entry"
+        qualifier = "entrada" if is_entry else "saída"
         box = QtWidgets.QGroupBox(title)
-        form = self._form((6, 8, 6, 6))
+        outer = QtWidgets.QVBoxLayout(box)
+        outer.setContentsMargins(6, 8, 6, 6)
+        outer.setSpacing(6)
+
+        # Cabeçalho interno (além do título da caixa): permanece visível mesmo
+        # ao rolar a aba e diferencia claramente entrada de saída.
+        header = QtWidgets.QLabel(
+            "PONTO DE ENTRADA DO CONTORNO" if is_entry else "PONTO DE SAÍDA DO CONTORNO"
+        )
+        header.setStyleSheet("font-weight: 700; color: #0B6FD6; font-size: 12px;")
+        outer.addWidget(header)
+        desc = QtWidgets.QLabel(
+            "Onde a ferramenta começa o contorno (modo automático, X/Y/Z no WCS ou ponto clicado no modelo)."
+            if is_entry else
+            "Onde a ferramenta termina o contorno (modo automático, X/Y/Z no WCS ou ponto clicado no modelo)."
+        )
+        desc.setObjectName("Muted")
+        desc.setWordWrap(True)
+        outer.addWidget(desc)
+
+        form = self._form((4, 4, 4, 4))
         form.setVerticalSpacing(5)
         mode_combo = self._combo(POINT_MODES)
         mode_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         mode_combo.setMinimumContentsLength(10)
         mode_combo.currentIndexChanged.connect(lambda _i, w=which: self._on_point_mode_changed(w))
-        form.addRow("Modo do ponto", mode_combo)
+        form.addRow(f"Modo do ponto de {qualifier}", mode_combo)
 
         # Uma coordenada por linha: cabe sempre na largura do painel sem
         # espremer os campos (a aba rola verticalmente quando necessário).
@@ -796,16 +945,18 @@ class OperationDialog(QtWidgets.QDialog):
         for axis in ("x", "y", "z"):
             spin = self._spin(-100000.0, 100000.0, 3, 1.0)
             spin.setToolTip(
-                f"Coordenada {axis.upper()} do ponto de {'entrada' if which == 'entry' else 'saída'} no WCS (mm)"
+                f"Coordenada {axis.upper()} do ponto de {qualifier} no WCS (mm)"
             )
             spins[axis] = spin
-            form.addRow(f"{axis.upper()} (WCS)", spin)
+            form.addRow(f"{axis.upper()} do ponto de {qualifier} (WCS)", spin)
 
         pick_row = QtWidgets.QHBoxLayout()
         pick_row.setSpacing(8)
         pick_btn = QtWidgets.QPushButton("Escolher no modelo…")
         pick_btn.setIcon(QtGui.QIcon(icon_path("select")))
-        pick_btn.setToolTip("Clique em um ponto do modelo no viewport para preencher X, Y e Z (modo Ponto clicado).")
+        pick_btn.setToolTip(
+            f"Clique em um ponto do modelo no viewport para preencher X, Y e Z do ponto de {qualifier} (WCS)."
+        )
         pick_btn.clicked.connect(lambda _checked=False, w=which: self._on_pick_point(w))
         pick_row.addWidget(pick_btn)
         point_label = QtWidgets.QLabel("Automático (gerado pela estratégia)")
@@ -813,8 +964,8 @@ class OperationDialog(QtWidgets.QDialog):
         point_label.setWordWrap(True)
         point_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         pick_row.addWidget(point_label, 1)
-        form.addRow("Ponto no modelo", pick_row)
-        box.setLayout(form)
+        form.addRow(f"Ponto de {qualifier} no modelo", pick_row)
+        outer.addLayout(form)
 
         # Aliases diretos para testes e código existente.
         setattr(self, f"{which}_mode_combo", mode_combo)
@@ -823,6 +974,7 @@ class OperationDialog(QtWidgets.QDialog):
         setattr(self, f"{which}_z_spin", spins["z"])
         setattr(self, f"{which}_pick_btn", pick_btn)
         setattr(self, f"{which}_point_label", point_label)
+        setattr(self, f"{which}_header_label", header)
         self._point_widgets[which] = {
             "mode": mode_combo, "x": spins["x"], "y": spins["y"], "z": spins["z"],
             "pick": pick_btn, "label": point_label, "title": title,
@@ -908,6 +1060,8 @@ class OperationDialog(QtWidgets.QDialog):
             title="Ponto de entrada" if which == "entry" else "Ponto de saída",
             hint="Clique no ponto do modelo desejado (o ponto é convertido para coordenadas do WCS) e conclua.",
         )
+        self.raise_()
+        self.activateWindow()
         self._apply_point_pick(which, res)
 
     def _apply_point_pick(self, which: str, res: dict[str, Any] | None) -> None:
@@ -993,6 +1147,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.lead_in_size_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
         lead_form.addRow("Raio / comprimento da aproximação", self.lead_in_size_spin)
         lead_group.setLayout(lead_form)
+        self._lead_in_group = lead_group
         layout.addWidget(lead_group)
 
         lead_out_group = QtWidgets.QGroupBox("Afastamento (lead-out)")
@@ -1004,10 +1159,20 @@ class OperationDialog(QtWidgets.QDialog):
         lead_out_form.addRow("Raio / comprimento do afastamento", self.lead_out_size_spin)
         self.overlap_spin = self._spin(0.0, 1000.0, 2, 0.1, " mm")
         lead_out_form.addRow("Sobreposição", self.overlap_spin)
+        self.lead_out_same_check = QtWidgets.QCheckBox("Saída igual à entrada (mesmo tipo de aproximação)")
+        self.lead_out_same_check.setToolTip(
+            "Quando marcada, usa na saída o mesmo tipo de aproximação escolhido na entrada. "
+            "Desmarque para escolher um tipo de afastamento diferente."
+        )
+        self.lead_out_same_check.toggled.connect(self._on_lead_out_same_toggled)
+        lead_out_form.addRow("", self.lead_out_same_check)
+        self.lead_in_combo.currentIndexChanged.connect(self._on_lead_in_type_for_same)
         lead_out_group.setLayout(lead_out_form)
+        self._lead_out_group = lead_out_group
         layout.addWidget(lead_out_group)
 
         points_group = QtWidgets.QGroupBox("Pontos de entrada e saída do contorno")
+        self._points_group = points_group
         points_layout = QtWidgets.QVBoxLayout(points_group)
         points_layout.setContentsMargins(8, 8, 8, 8)
         points_layout.setSpacing(8)
@@ -1016,7 +1181,20 @@ class OperationDialog(QtWidgets.QDialog):
         layout.addWidget(points_group)
 
         ramp_group = QtWidgets.QGroupBox("Rampa de entrada")
-        ramp_form = self._form((8, 8, 8, 6))
+        self._ramp_group = ramp_group
+        ramp_outer = QtWidgets.QVBoxLayout(ramp_group)
+        ramp_outer.setContentsMargins(8, 8, 8, 6)
+        ramp_outer.setSpacing(6)
+        self.ramp_header_label = QtWidgets.QLabel("RAMPA DE ENTRADA")
+        self.ramp_header_label.setStyleSheet("font-weight: 700; color: #0B6FD6; font-size: 12px;")
+        ramp_outer.addWidget(self.ramp_header_label)
+        ramp_desc = QtWidgets.QLabel(
+            "Como a ferramenta entra no material antes do corte (mergulho, rampa linear, zigue-zague ou helicoidal)."
+        )
+        ramp_desc.setObjectName("Muted")
+        ramp_desc.setWordWrap(True)
+        ramp_outer.addWidget(ramp_desc)
+        ramp_form = self._form((4, 4, 4, 4))
         ramp_form.setVerticalSpacing(5)
         self.ramp_combo = self._combo(op.RAMP_TYPES)
         ramp_form.addRow("Tipo de rampa", self.ramp_combo)
@@ -1029,7 +1207,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.every_pass_check = QtWidgets.QCheckBox("Aplicar a rampa em todos os passes")
         self.every_pass_check.toggled.connect(self._on_changed)
         ramp_form.addRow("", self.every_pass_check)
-        ramp_group.setLayout(ramp_form)
+        ramp_outer.addLayout(ramp_form)
         layout.addWidget(ramp_group)
         layout.addStretch(1)
 
@@ -1137,10 +1315,22 @@ class OperationDialog(QtWidgets.QDialog):
         self.stock_axial_spin.setValue(float(params["passes"]["stock_to_leave_axial"]))
         self.finish_passes_spin.setValue(int(params["passes"]["finish_passes"]))
         self.finish_stepover_spin.setValue(float(params["passes"]["finish_stepover"]))
+        self._set_combo(self.pass_direction_combo, params["passes"].get("pass_direction", "x"))
+        self._set_combo(self.pass_mode_combo, params["passes"].get("pass_mode", "zigzag"))
+        self._set_combo(self.drill_cycle_combo, params["passes"].get("drill_cycle", "drill"))
+        self.peck_depth_spin.setValue(float(params["passes"].get("peck_depth", 2.0)))
+        self.chip_break_retract_spin.setValue(float(params["passes"].get("chip_break_retract", 1.0)))
+        self.drill_tip_through_check.setChecked(bool(params["passes"].get("drill_tip_through", False)))
+        self.same_diameter_check.blockSignals(True)
+        self.same_diameter_check.setChecked(bool(self._geometry.get("same_diameter", False)))
+        self.same_diameter_check.blockSignals(False)
         linking = params["linking"]
         self._set_combo(self.lead_in_combo, linking["lead_in_type"])
         self.lead_in_size_spin.setValue(float(linking["lead_in_size"]))
         self._set_combo(self.lead_out_combo, linking["lead_out_type"])
+        self.lead_out_same_check.blockSignals(True)
+        self.lead_out_same_check.setChecked(bool(linking.get("lead_out_same_as_in", False)))
+        self.lead_out_same_check.blockSignals(False)
         self.lead_out_size_spin.setValue(float(linking["lead_out_size"]))
         self.overlap_spin.setValue(float(linking["overlap"]))
         self._set_combo(self.ramp_combo, linking["ramp_type"])
@@ -1148,6 +1338,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.ramp_length_spin.setValue(float(linking["ramp_length"]))
         self.helix_diameter_spin.setValue(float(linking["helix_diameter"]))
         self.every_pass_check.setChecked(bool(linking["every_pass"]))
+        self._sync_lead_out_same()
         self._apply_linking_points(linking)
         if hasattr(self, "diameter_min_spin"):
             try:
@@ -1281,6 +1472,9 @@ class OperationDialog(QtWidgets.QDialog):
             self._pending_pick = ("op_height", key)
             self.done(2)
             return
+        if self._gui is not None and hasattr(self._gui, "getMainWindow"):
+            self._pick_face_keep_open(key)
+            return
         self._set_status("Escolha uma face no viewport (disponível na interface gráfica do FreeCAD).", "warn")
         self._on_height_reset(key)
 
@@ -1366,11 +1560,21 @@ class OperationDialog(QtWidgets.QDialog):
                 "stock_to_leave_axial": float(self.stock_axial_spin.value()),
                 "finish_passes": int(self.finish_passes_spin.value()),
                 "finish_stepover": float(self.finish_stepover_spin.value()),
+                "pass_direction": str(self.pass_direction_combo.currentData()),
+                "pass_mode": str(self.pass_mode_combo.currentData()),
+                "drill_cycle": str(self.drill_cycle_combo.currentData()),
+                "peck_depth": float(self.peck_depth_spin.value()),
+                "chip_break_retract": float(self.chip_break_retract_spin.value()),
+                "drill_tip_through": bool(self.drill_tip_through_check.isChecked()),
             },
             "linking": {
                 "lead_in_type": str(self.lead_in_combo.currentData()),
                 "lead_in_size": float(self.lead_in_size_spin.value()),
-                "lead_out_type": str(self.lead_out_combo.currentData()),
+                "lead_out_type": (
+                    str(self.lead_in_combo.currentData())
+                    if self.lead_out_same_check.isChecked()
+                    else str(self.lead_out_combo.currentData())
+                ),
                 "lead_out_size": float(self.lead_out_size_spin.value()),
                 "overlap": float(self.overlap_spin.value()),
                 "ramp_type": str(self.ramp_combo.currentData()),
@@ -1378,6 +1582,7 @@ class OperationDialog(QtWidgets.QDialog):
                 "ramp_length": float(self.ramp_length_spin.value()),
                 "helix_diameter": float(self.helix_diameter_spin.value()),
                 "every_pass": bool(self.every_pass_check.isChecked()),
+                "lead_out_same_as_in": bool(self.lead_out_same_check.isChecked()),
                 "entry": self._collect_point_params("entry"),
                 "exit": self._collect_point_params("exit"),
             },
@@ -1403,25 +1608,15 @@ class OperationDialog(QtWidgets.QDialog):
     def _on_tool_changed(self, *_args: Any) -> None:
         if self._loading:
             return
+        # Trocar de ferramenta recarrega os dados de corte dela.
+        self._apply_tool_data_fields()
         self._on_changed()
 
-    def _on_setup_changed(self, *_args: Any) -> None:
-        if self._loading:
-            return
-        # Alturas herdadas passam a mostrar o padrão do novo setup; overrides ficam.
-        self._apply_height_widgets(self._collect_params())
-        self._on_changed()
-
-    def _on_apply_tool_data(self) -> None:
-        tool = self._get_tool()
-        if tool is None:
-            self._set_status("Selecione uma ferramenta primeiro.", "error")
-            return
+    def _apply_tool_data_fields(self) -> bool:
         data = self._get_tool_data() or {}
         rows = data.get("cutting_data") or []
         if not rows:
-            self._set_status("A ferramenta selecionada não tem dados de corte cadastrados.", "warn")
-            return
+            return False
         row = rows[0]
         flutes = max(1, int(data.get("flutes", 1)))
         rpm = int(row.get("rpm", 0))
@@ -1443,6 +1638,25 @@ class OperationDialog(QtWidgets.QDialog):
             self.stepover_spin.setValue(float(row["stepover"]))
         if float(row.get("stepdown", 0.0)) > 0.0:
             self.max_stepdown_spin.setValue(float(row["stepdown"]))
+        return True
+
+    def _on_setup_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        # Alturas herdadas passam a mostrar o padrão do novo setup; overrides ficam.
+        self._apply_height_widgets(self._collect_params())
+        self._on_changed()
+
+    def _on_apply_tool_data(self) -> None:
+        tool = self._get_tool()
+        if tool is None:
+            self._set_status("Selecione uma ferramenta primeiro.", "error")
+            return
+        data = self._get_tool_data() or {}
+        if not (data.get("cutting_data") or []):
+            self._set_status("A ferramenta selecionada não tem dados de corte cadastrados.", "warn")
+            return
+        self._apply_tool_data_fields()
         self._on_changed()
         self._set_status("Dados de corte da ferramenta aplicados à operação.", "info")
 
@@ -1457,6 +1671,34 @@ class OperationDialog(QtWidgets.QDialog):
             self._on_tool_changed()
             self._set_status(f'Ferramenta "{new_tools[0].ToolName}" inserida e selecionada.', "info")
         else:
+            self._on_changed()
+
+    def _sync_lead_out_same(self) -> None:
+        """Espelha o tipo de aproximação na saída quando a opção está marcada."""
+        if not hasattr(self, "lead_out_same_check") or not hasattr(self, "lead_out_combo"):
+            return
+        same = bool(self.lead_out_same_check.isChecked())
+        if same:
+            value = self.lead_in_combo.currentData()
+            if self.lead_out_combo.currentData() != value:
+                self._set_combo(self.lead_out_combo, value)
+        self.lead_out_combo.setEnabled(not same)
+        self.lead_out_combo.setToolTip(
+            "Definido por “Saída igual à entrada”: usa o mesmo tipo de aproximação."
+            if same else "Tipo de movimento de saída (lead-out) do contorno."
+        )
+
+    def _on_lead_out_same_toggled(self, _checked: bool = False) -> None:
+        if self._loading:
+            return
+        self._sync_lead_out_same()
+        self._on_changed()
+
+    def _on_lead_in_type_for_same(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        if self.lead_out_same_check.isChecked():
+            self._sync_lead_out_same()
             self._on_changed()
 
     def _update_enabled_states(self) -> None:
@@ -1480,9 +1722,54 @@ class OperationDialog(QtWidgets.QDialog):
         self.status_label.style().unpolish(self.status_label)
         self.status_label.style().polish(self.status_label)
 
+    def _ensure_tooltips(self) -> None:
+        tips = {
+            "name_edit": "Nome exibido na árvore CAM e no programa G-code.",
+            "kind_combo": "Estratégia de usinagem: Facear, Contorno 2D, Cavidade 2D, Furação, Canal ou Chanfro 2D.",
+            "setup_combo": "Setup que define estoque, modelo, WCS e alturas padrão.",
+            "tool_combo": "Ferramenta do documento; trocar recarrega os dados de corte dela.",
+            "preset_edit": "Nome do preset de corte aplicado à operação.",
+            "rpm_spin": "Rotação do fuso (rpm).",
+            "fz_spin": "Avanço por dente (mm/dente).",
+            "plunge_feed_spin": "Avanço de mergulho vertical (mm/min).",
+            "ramp_feed_spin": "Avanço de rampa/entrada inclinada (mm/min).",
+            "coolant_combo": "Modo de refrigeração (M08/M07/M09 no pós).",
+            "multiple_depths_check": "Divide a profundidade total em vários passes axiais.",
+            "max_stepdown_spin": "Profundidade máxima removida por passe axial (mm).",
+            "pass_direction_combo": "Direção das linhas de passe do Facear: X ou Y.",
+            "pass_mode_combo": "Vai-e-volta alterna o sentido das linhas; mão única mantém o mesmo sentido.",
+            "drill_cycle_combo": "Ciclo de furação: Furar (G81), Quebra-cavaco (G73), Pica-pau (G83) ou Roscar (G84).",
+            "peck_depth_spin": "Incremento de profundidade por pique nos ciclos de quebra-cavaco/pica-pau.",
+            "chip_break_retract_spin": "Pequena retração para quebrar cavaco entre piques (G73).",
+            "drill_tip_through_check": "Acrescenta a ponta cônica da broca além da profundidade da geometria.",
+            "finish_passes_spin": "Número de passadas de acabamento do contorno.",
+            "finish_stepover_spin": "Incremento radial entre passadas de acabamento (mm).",
+            "lead_in_combo": "Tipo de aproximação antes de entrar no contorno.",
+            "lead_in_size_spin": "Raio/comprimento da aproximação (mm).",
+            "lead_out_combo": "Tipo de afastamento ao sair do contorno.",
+            "lead_out_size_spin": "Raio/comprimento do afastamento (mm).",
+            "overlap_spin": "Sobreposição do corte além do ponto inicial (mm).",
+            "ramp_combo": "Tipo de rampa de entrada: linear, zigue-zague, helicoidal ou nenhuma.",
+            "ramp_angle_spin": "Ângulo de descida da rampa (graus).",
+            "ramp_length_spin": "Comprimento/curso da rampa (mm).",
+            "helix_diameter_spin": "Diâmetro da hélice de entrada (mm).",
+            "every_pass_check": "Aplica a rampa em todos os passes; desligado só rampa no primeiro.",
+            "same_diameter_check": "Inclui todos os furos do modelo com o mesmo diâmetro do furo clicado.",
+        }
+        for attr, tip in tips.items():
+            widget = getattr(self, attr, None)
+            if widget is None:
+                continue
+            try:
+                if not widget.toolTip():
+                    widget.setToolTip(tip)
+            except Exception:
+                pass
+
     def _on_changed(self, *_args: Any) -> None:
         if self._loading:
             return
+        self._sync_lead_out_same()
         self._update_enabled_states()
         params = self._collect_params()
         tool_data = self._get_tool_data()
@@ -1569,6 +1856,10 @@ class OperationDialog(QtWidgets.QDialog):
         self.summary_label.setText("<br>".join(lines))
 
         self._update_geometry_info()
+        if hasattr(self, "simulate_btn"):
+            has_tp = bool(self._op is not None and operation_toolpath(self._op).get("moves"))
+            self.simulate_btn.setEnabled(has_tp)
+            self.post_btn.setEnabled(has_tp)
         if errors:
             self.warning_label.setObjectName("StatusError")
             self.warning_label.setText("Erro: " + errors[0] + (f" (+{len(errors) - 1})" if len(errors) > 1 else ""))
@@ -1738,22 +2029,93 @@ class OperationDialog(QtWidgets.QDialog):
                 f"{len(refs)} elemento(s) selecionado(s): {names}{more}. O contorno precisa estar fechado; "
                 "ao salvar, a trajetória é gerada e mostrada no viewport."
             )
+        if kind == "mill_face":
+            return (
+                "Facear usa a geometria automática: topo do bruto até o topo do modelo, sem seleção obrigatória. "
+                "Ajuste direção do passe, passo lateral, sobremetal axial e profundidades na aba Passes."
+            )
         hints = {
-            "mill_chamfer_2d": "Selecione uma face, um sketch fechado ou arestas do contorno a chanfrar (a mesma seleção do Contorno 2D).",
-            "mill_pocket_2d": "Selecione a face de fundo da cavidade, um sketch fechado ou o contorno da cavidade.",
-            "mill_face": "Selecione a(s) face(s) planas a facear ou um sketch que limite a região.",
+            "mill_chamfer_2d": "Selecione a face, o sketch fechado ou as arestas do contorno a chanfrar (mesma base do Contorno 2D, com offset da ponta da ferramenta).",
+            "mill_pocket_2d": "Selecione a face do fundo da cavidade (os furos internos e contornos fechados dentro dela viram ilhas) ou um sketch/contorno fechado.",
             "mill_slot": "Selecione as arestas do canal (abertas ou fechadas) ou um sketch do canal.",
         }
         refs = self._contour_refs()
         intro = hints.get(kind, "Selecione a geometria da operação no modelo.")
         if not refs:
-            return intro + " A seleção no viewport já está habilitada; a geração de trajetória desta estratégia entra em etapa posterior."
+            return intro
         names = ", ".join(f"{obj}:{sub}" for obj, sub in refs[:6])
         more = "…" if len(refs) > 6 else ""
         return (
-            f"{len(refs)} elemento(s) selecionado(s): {names}{more}. A geração de trajetória desta estratégia "
-            "ainda não foi implementada (disponível nesta etapa: Contorno 2D e Furação); a seleção fica guardada na operação."
+            f"{len(refs)} elemento(s) selecionado(s): {names}{more}. "
+            "Clique em Criar/Salvar para gerar a trajetória."
         )
+
+    @staticmethod
+    def _set_row_visible(form: Any, field: Any, visible: bool) -> None:
+        if form is None or field is None:
+            return
+        try:
+            label = form.labelForField(field)
+            if label is not None:
+                label.setVisible(bool(visible))
+        except Exception:
+            pass
+        try:
+            field.setVisible(bool(visible))
+        except Exception:
+            pass
+
+    def _update_kind_visibility(self) -> None:
+        kind = self._kind()
+        is_drill = kind == "mill_drill"
+        is_face = kind == "mill_face"
+        is_pocket = kind == "mill_pocket_2d"
+        is_contour_like = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot")
+        gform = getattr(self, "_geometry_form", None)
+        for attr, visible in (("side_combo", is_contour_like),
+                              ("direction_combo", is_contour_like or is_pocket),
+                              ("compensation_combo", is_contour_like)):
+            field = getattr(self, attr, None)
+            self._set_row_visible(gform, field, visible)
+            if field is not None:
+                field.setEnabled(visible)
+        pform = getattr(self, "_passes_form", None)
+        self._set_row_visible(pform, getattr(self, "pass_direction_combo", None), is_face)
+        self._set_row_visible(pform, getattr(self, "pass_mode_combo", None), is_face)
+        self._set_row_visible(pform, getattr(self, "stepover_spin", None), is_face or is_pocket)
+        self._set_row_visible(pform, getattr(self, "stock_radial_spin", None), is_contour_like or is_pocket)
+        self._set_row_visible(pform, getattr(self, "finish_passes_spin", None), is_contour_like)
+        self._set_row_visible(pform, getattr(self, "finish_stepover_spin", None), is_contour_like)
+        self._set_row_visible(pform, getattr(self, "drill_cycle_combo", None), is_drill)
+        self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
+        self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
+        self._set_row_visible(pform, getattr(self, "drill_tip_through_check", None), is_drill)
+        if hasattr(self, "peck_depth_spin") and is_drill:
+            cycle = str(self.drill_cycle_combo.currentData())
+            self.peck_depth_spin.setEnabled(cycle in ("peck", "chip_break"))
+            self.chip_break_retract_spin.setEnabled(cycle == "chip_break")
+            self.drill_cycle_combo.setEnabled(True)
+        # Só mostra na aba Ligações os campos que afetam a trajetória da estratégia.
+        lead_visible = is_contour_like
+        for group in (getattr(self, "_lead_in_group", None), getattr(self, "_lead_out_group", None)):
+            if group is not None:
+                group.setVisible(lead_visible)
+        if hasattr(self, "_points_group"):
+            self._points_group.setVisible(is_contour_like or is_drill)
+            self._points_group.setTitle(
+                "Pontos de entrada e saída da furação" if is_drill else "Pontos de entrada e saída do contorno"
+            )
+        if hasattr(self, "_ramp_group"):
+            self._ramp_group.setVisible(is_contour_like or is_pocket)
+        try:
+            self.tabs.setTabVisible(4, not is_face)
+        except Exception:
+            pass
+        # Drilling não usa profundidades múltiplas nem sobremetal: oculta esses campos.
+        self._set_row_visible(pform, getattr(self, "multiple_depths_check", None), not is_drill)
+        self._set_row_visible(pform, getattr(self, "max_stepdown_spin", None), not is_drill)
+        self._set_row_visible(pform, getattr(self, "stock_axial_spin", None), not is_drill)
+        self._update_arrow_button()
 
     def _update_geometry_info(self, *_args: Any) -> None:
         kind = self._kind()
@@ -1761,18 +2123,155 @@ class OperationDialog(QtWidgets.QDialog):
         has_geometry = bool(self._selection_refs()) or (is_drill and bool(self._geometry.get("holes")))
         if hasattr(self, "geometry_info"):
             self.geometry_info.setText(self._geometry_info_text())
+        if hasattr(self, "_geometry_info_frame"):
+            self._geometry_info_frame.setVisible(kind != "mill_face")
+        if hasattr(self, "facear_info_label"):
+            self.facear_info_label.setVisible(kind == "mill_face")
         if hasattr(self, "select_contour_btn"):
-            self.select_contour_btn.setEnabled(kind in MILLING_KINDS)
-            self.select_contour_btn.setText("Selecionar faces / furos…" if is_drill else "Selecionar no modelo")
+            self.select_contour_btn.setEnabled(kind in MILLING_KINDS and kind != "mill_face")
+            if is_drill:
+                self.select_contour_btn.setText("Selecionar faces / furos…")
+            elif kind == "mill_pocket_2d":
+                self.select_contour_btn.setText("Selecionar face do fundo / contorno…")
+            else:
+                self.select_contour_btn.setText("Selecionar no modelo")
             self.clear_contour_btn.setEnabled(bool(has_geometry))
             self.contour_list.setEnabled(True)
         if hasattr(self, "diameter_filter_widget"):
             self.diameter_filter_widget.setVisible(is_drill)
-        is_2d_contour_like = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot")
-        for attr in ("side_combo", "direction_combo", "compensation_combo"):
-            combo = getattr(self, attr, None)
-            if combo is not None:
-                combo.setEnabled(is_2d_contour_like)
+        if hasattr(self, "same_diameter_check"):
+            self.same_diameter_check.setVisible(is_drill)
+        self._update_kind_visibility()
+
+    def _on_same_diameter_toggled(self, checked: bool) -> None:
+        if self._loading or self._kind() != "mill_drill":
+            return
+        if not isinstance(self._geometry, dict):
+            self._geometry = {}
+        self._geometry["same_diameter"] = bool(checked)
+        holes = self._geometry.get("holes") or []
+        if checked and holes:
+            try:
+                diameter = float(holes[0].get("diameter", 0.0))
+            except Exception:
+                diameter = 0.0
+            all_same = detect_same_diameter_holes(self._doc, diameter) if diameter > 0.0 else []
+            if all_same:
+                self._geometry["holes"] = all_same
+        self._refresh_geometry_list()
+        self._on_changed()
+
+    def _on_live_selection_changed(self, refs: list[Any]) -> None:
+        if self._loading:
+            return
+        if not refs:
+            return
+        try:
+            expanded = expand_chain_refs(self._doc, refs)
+        except Exception:
+            expanded = [list(r) for r in refs if isinstance(r, (list, tuple)) and len(r) == 2]
+        if self._kind() == "mill_drill":
+            holes = detect_holes(self._doc, expanded)
+            if self.same_diameter_check.isChecked() and holes:
+                try:
+                    diameter = float(holes[0].get("diameter", 0.0))
+                    same = detect_same_diameter_holes(self._doc, diameter)
+                    if same:
+                        holes = same
+                except Exception:
+                    pass
+            self._geometry = {
+                "holes_source": {"refs": expanded},
+                "holes": holes,
+                "diameter_min": float(self.diameter_min_spin.value()),
+                "diameter_max": float(self.diameter_max_spin.value()),
+                "same_diameter": bool(self.same_diameter_check.isChecked()),
+            }
+        else:
+            if not isinstance(self._geometry, dict):
+                self._geometry = {}
+            self._geometry["contour"] = {"refs": expanded}
+        self._refresh_geometry_list()
+        self._on_changed()
+
+    def _contour_rotation_clockwise(self) -> bool:
+        kind = self._kind()
+        side = str(self.side_combo.currentData() if kind != "mill_pocket_2d" else "inside")
+        direction = str(self.direction_combo.currentData())
+        climb = direction != "conventional"
+        if side == "outside":
+            return climb
+        if side == "inside":
+            return not climb
+        return False
+
+    def _update_arrow_button(self) -> None:
+        if not hasattr(self, "direction_arrow_btn"):
+            return
+        kind = self._kind()
+        visible = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_pocket_2d")
+        if hasattr(self, "arrow_row_widget"):
+            self.arrow_row_widget.setVisible(visible)
+        if not visible:
+            return
+        side_label = op.SIDES.get(str(self.side_combo.currentData()), "?")
+        direction_label = op.DIRECTIONS.get(str(self.direction_combo.currentData()), "?")
+        cw = self._contour_rotation_clockwise()
+        self.direction_arrow_btn.setText(
+            f"{side_label} · {'↻ horário' if cw else '↺ anti-horário'}"
+        )
+        self.direction_arrow_btn.setToolTip(
+            f"Lado: {side_label} · Sentido: {direction_label} → {'horário' if cw else 'anti-horário'}. "
+            "Clique para inverter o sentido de corte."
+        )
+
+    def _on_toggle_direction_arrow(self) -> None:
+        if self._loading:
+            return
+        current = str(self.direction_combo.currentData())
+        new_value = "conventional" if current == "climb" else "climb"
+        self._set_combo(self.direction_combo, new_value)
+        self._update_arrow_button()
+        self._on_changed()
+
+    def _on_simulate(self) -> None:
+        if self._op is None or not operation_toolpath(self._op).get("moves"):
+            self._set_status("Salve/regere a operação para poder simular a trajetória.", "warn")
+            return
+        try:
+            from .simulation import SimulationDialog
+
+            dialog = SimulationDialog(self._op, parent=self)
+            self._simulation_dialog = dialog
+            dialog.exec_()
+        except Exception as exc:
+            self._set_status(f"Não foi possível abrir a simulação: {exc}", "warn")
+
+    def _on_post_gcode(self) -> None:
+        if self._op is None:
+            self._set_status("Salve a operação antes de gerar o G-code.", "warn")
+            return
+        try:
+            from .post import PostError, fanuc_gcode, write_gcode
+        except Exception as exc:
+            self._set_status(f"Pós-processador indisponível: {exc}", "warn")
+            return
+        try:
+            fanuc_gcode(self._op)
+        except PostError as exc:
+            self._set_status(str(exc), "warn")
+            return
+        default_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(self._op.Label)) + ".nc"
+        path, _filt = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Salvar G-code Fanuc", default_name, "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)"
+        )
+        if not path:
+            return
+        try:
+            write_gcode(self._op, path)
+            self._set_status(f"G-code Fanuc salvo em {path}.", "info")
+        except Exception as exc:
+            self._set_status(f"Não foi possível salvar o G-code: {exc}", "warn")
 
     def _on_diameter_filter_changed(self, *_args: Any) -> None:
         if self._loading or self._kind() != "mill_drill":
@@ -1817,18 +2316,29 @@ class OperationDialog(QtWidgets.QDialog):
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("A seleção no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
             return
+        kind = self._kind()
+        if kind == "mill_face":
+            self._set_status("Facear usa geometria automática (topo do bruto até o topo do modelo); não precisa selecionar faces.", "info")
+            return
         if self.isModal():
             self._pending_select = True
             self.done(2)
             return
-        try:
-            window = self._gui.getMainWindow()
-        except Exception:
-            window = None
-        self._was_modal = False
-        self.hide()
-        bar = ContourSelectionBar(self._doc, self._selection_refs(), parent=None, freecad_gui=self._gui)
+        if self._selection_bar is not None:
+            try:
+                self._selection_bar.raise_()
+                self._selection_bar.activateWindow()
+            except Exception:
+                pass
+            return
+        title, hint = self._selection_bar_texts()
+        bar = ContourSelectionBar(
+            self._doc, self._selection_refs(), parent=None, freecad_gui=self._gui,
+            title=title, hint=hint,
+        )
         self._selection_bar = bar
+        self.hide()
+        bar.selectionChanged.connect(self._on_live_selection_changed)
         bar.finished.connect(lambda result, b=bar: self._on_contour_selection_finished(result, b))
         bar.show()
         bar.raise_()
@@ -1842,6 +2352,10 @@ class OperationDialog(QtWidgets.QDialog):
         except Exception:
             refs = []
         self._selection_bar = None
+        try:
+            bar.deleteLater()
+        except Exception:
+            pass
         self.show()
         self.raise_()
         self.activateWindow()
@@ -1860,9 +2374,12 @@ class OperationDialog(QtWidgets.QDialog):
         if not name:
             errors.insert(0, "Informe um nome para a operação.")
         kind = str(self.kind_combo.currentData())
-        if kind == "mill_contour_2d" and not self._contour_refs():
+        if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot") and not self._contour_refs():
             errors.insert(0, "Selecione o contorno no modelo (aba Geometria) antes de salvar.")
+        if kind == "mill_pocket_2d" and not self._contour_refs():
+            errors.insert(0, "Selecione a face do fundo ou o contorno da cavidade (aba Geometria) antes de salvar.")
         if kind == "mill_drill":
+            self._geometry["same_diameter"] = bool(self.same_diameter_check.isChecked())
             if not self._selection_refs():
                 errors.insert(0, "Selecione faces com furos ou arestas circulares (aba Geometria) antes de salvar.")
             elif not self._filtered_holes()[0]:
@@ -1901,7 +2418,7 @@ class OperationDialog(QtWidgets.QDialog):
                 if name != operation.Label:
                     operation.Label = camdoc._unique_plain_label(self._doc, name)
             operation.Proxy.set_geometry(operation, self._geometry)
-            if kind in ("mill_contour_2d", "mill_drill"):
+            if kind in MILLING_KINDS:
                 gen_result = generate_operation(operation)
                 if gen_result.get("ok"):
                     viewport_preview.show_toolpath(
@@ -1912,10 +2429,7 @@ class OperationDialog(QtWidgets.QDialog):
             else:
                 operation.ToolpathJson = "[]"
                 operation.Status = "Rascunho"
-                operation.StatusMessage = (
-                    "Seleção guardada. Geração desta estratégia ainda não implementada; "
-                    "disponível nesta etapa: Contorno 2D e Furação."
-                )
+                operation.StatusMessage = "Geração desta família de operação ainda não implementada."
             self._doc.recompute()
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "Não foi possível salvar a operação", str(exc))
