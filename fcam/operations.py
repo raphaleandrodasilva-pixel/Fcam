@@ -28,6 +28,12 @@ OP_TYPES: dict[str, dict[str, str]] = {
     "mill_3d_scallop": {"label": "Scallop 3D", "icon": "mill_3d_scallop", "family": "milling"},
     "mill_3d_pencil": {"label": "Pencil 3D", "icon": "mill_3d_pencil", "family": "milling"},
     "mill_3d_rest": {"label": "Sobra 3D (rest)", "icon": "mill_3d_rest", "family": "milling"},
+    "mill_3d_steep_shallow": {"label": "Aço e raso (Steep and Shallow)", "icon": "mill_3d_scallop", "family": "milling"},
+    "mill_3d_spiral": {"label": "Espiral 3D", "icon": "mill_3d_parallel", "family": "milling"},
+    "mill_3d_radial": {"label": "Radial 3D", "icon": "mill_3d_horizontal", "family": "milling"},
+    "mill_3d_ramp": {"label": "Rampa 3D", "icon": "mill_3d_waterline", "family": "milling"},
+    "mill_3d_project": {"label": "Projeção 3D", "icon": "mill_3d_pencil", "family": "milling"},
+    "mill_3d_pocket": {"label": "Cavidade 3D", "icon": "mill_3d_roughing", "family": "milling"},
     # Torneamento
     "lathe_face": {"label": "Facear (torno)", "icon": "lathe_face", "family": "turning"},
     "lathe_profile": {"label": "Perfil externo", "icon": "lathe_profile", "family": "turning"},

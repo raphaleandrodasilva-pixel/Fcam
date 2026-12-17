@@ -486,3 +486,101 @@ class P1Stage5Test(P1Stage1Test):
         op_vp = camdoc.FcamOperationViewProvider(None)
         op_vp.Object = self.op
         self.assertIn("tempo est.", op_vp.getToolTip())
+
+
+class P1Stage6Test(P1Stage1Test):
+    def _pyramid(self):
+        def wire(size, z):
+            h = size / 2.0
+            return Part.makePolygon([App.Vector(-h, -h, z), App.Vector(h, -h, z),
+                                     App.Vector(h, h, z), App.Vector(-h, h, z), App.Vector(-h, -h, z)])
+        self.box.Shape = Part.makeLoft([wire(40.0, -30.0), wire(20.0, 0.0)], True)
+        self.setup.StockMode = "FixedBox"
+        self.setup.StockLength = 50.0
+        self.setup.StockWidth = 50.0
+        self.setup.StockHeight = 40.0
+        self.doc.recompute()
+        td = flat_tool(6.0, 11)
+        td["type"] = "ball_end_mill"
+        td["corner_radius"] = 3.0
+        return camdoc.add_tool(self.doc, td, self.job, setup=self.setup)
+
+    def _p3d(self):
+        tool = self._pyramid()
+        p = opp.default_parameters(tool.Proxy.get_tool_data(tool), tpv.stock_context_for_setup(self.setup))
+        p["passes"].update({"stepover": 6.0, "pass_angle": 0.0, "pass_mode": "zigzag",
+                            "tolerance": 0.08, "stock_3d": 0.0, "multiple_depths": False,
+                            "rough_stepover": 50.0, "steep_angle": 45.0})
+        p["geometry"].update({"boundary_mode": "stock", "tool_position": "inside"})
+        return tool, p
+
+    def test_new_3d_strategies_generate_and_respond_to_fields(self):
+        tool, p = self._p3d()
+        # Espiral e Radial: passo lateral muda o percurso.
+        for kind in ("mill_3d_spiral", "mill_3d_radial"):
+            op = camdoc.add_operation(self.doc, kind, job=self.job, setup=self.setup,
+                                      tool=tool, parameters=p, label=kind)
+            r1 = tpv.generate_operation(op)
+            self.assertTrue(r1["ok"], (kind, r1.get("error")))
+            self.assertTrue(any(m["type"] == "cut" for m in r1["moves"]), kind)
+            p2 = opp.merge_parameters(p)
+            p2["passes"]["stepover"] = 5.0
+            op.Proxy.set_parameters(op, p2)
+            r2 = tpv.generate_operation(op)
+            self.assertTrue(r2["ok"], (kind, r2.get("error")))
+            self.assertNotAlmostEqual(r1["cut_length"], r2["cut_length"], places=3)
+        # Aço e raso: ângulo separa íngreme/raso e altera o percurso.
+        p["passes"]["steep_angle"] = 30.0
+        op_ss = camdoc.add_operation(self.doc, "mill_3d_steep_shallow", job=self.job, setup=self.setup,
+                                     tool=tool, parameters=p, label="Steep")
+        r30 = tpv.generate_operation(op_ss)
+        self.assertTrue(r30["ok"], r30.get("error"))
+        p2 = opp.merge_parameters(p)
+        p2["passes"]["steep_angle"] = 80.0
+        op_ss.Proxy.set_parameters(op_ss, p2)
+        r60 = tpv.generate_operation(op_ss)
+        self.assertTrue(r60["ok"], r60.get("error"))
+        self.assertNotAlmostEqual(r30["cut_length"], r60["cut_length"], places=2)
+        # Rampa e Cavidade 3D (simplificadas sobre paralelo/desbaste) respondem a passo.
+        p_ramp = opp.merge_parameters(p)
+        p_ramp["passes"]["stepover"] = 6.0
+        op_r = camdoc.add_operation(self.doc, "mill_3d_ramp", job=self.job, setup=self.setup,
+                                    tool=tool, parameters=p_ramp, label="Rampa")
+        rr1 = tpv.generate_operation(op_r)
+        self.assertTrue(rr1["ok"], rr1.get("error"))
+        p_ramp["passes"]["stepover"] = 5.0
+        op_r.Proxy.set_parameters(op_r, p_ramp)
+        rr2 = tpv.generate_operation(op_r)
+        self.assertTrue(rr2["ok"], rr2.get("error"))
+        self.assertNotAlmostEqual(rr1["cut_length"], rr2["cut_length"], places=3)
+        op_p = camdoc.add_operation(self.doc, "mill_3d_pocket", job=self.job, setup=self.setup,
+                                    tool=tool, parameters=p, label="Cavidade 3D")
+        rp1 = tpv.generate_operation(op_p)
+        self.assertTrue(rp1["ok"], rp1.get("error"))
+        p_pk = opp.merge_parameters(p)
+        p_pk["passes"]["rough_stepover"] = 30.0
+        op_p.Proxy.set_parameters(op_p, p_pk)
+        rp2 = tpv.generate_operation(op_p)
+        self.assertTrue(rp2["ok"], rp2.get("error"))
+        self.assertNotAlmostEqual(rp1["cut_length"], rp2["cut_length"], places=3)
+
+    def test_project_strategy_projects_curve_onto_mesh(self):
+        tool, p = self._p3d()
+        curve = self.doc.addObject("Part::Feature", "CurvaProj")
+        curve.Shape = Part.makePolygon([App.Vector(-18, 0, 2), App.Vector(18, 0, 2)])
+        self.doc.recompute()
+        op = camdoc.add_operation(self.doc, "mill_3d_project", job=self.job, setup=self.setup,
+                                  tool=tool, parameters=p, label="Projecao")
+        op.Proxy.set_geometry(op, {"contour": {"refs": [["CurvaProj", "Edge1"]]}})
+        r1 = tpv.generate_operation(op)
+        self.assertTrue(r1["ok"], r1.get("error"))
+        cuts = [m for m in r1["moves"] if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        # Curva projetada sobre o modelo: Z segue a superfície inclinada (varia com X).
+        self.assertGreater(max(m["z"] for m in cuts) - min(m["z"] for m in cuts), 1.0)
+        p2 = opp.merge_parameters(p)
+        p2["passes"]["tolerance"] = 0.3
+        op.Proxy.set_parameters(op, p2)
+        r2 = tpv.generate_operation(op)
+        self.assertTrue(r2["ok"], r2.get("error"))
+        self.assertNotEqual(len(r1["moves"]), len(r2["moves"]))

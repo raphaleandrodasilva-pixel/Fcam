@@ -4303,6 +4303,10 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         elif kind in ("mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest"):
             from .mill3d import toolpath as tp3
             result = tp3.generate_d5_toolpath(operation, doc)
+        elif kind in ("mill_3d_steep_shallow", "mill_3d_spiral", "mill_3d_radial",
+                      "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket"):
+            from .mill3d import strategies as m3s
+            result = m3s.generate_d6_toolpath(operation, doc)
         elif kind.startswith("wire_"):
             from .wire.toolpath import generate_wire_toolpath
             result = generate_wire_toolpath(operation, doc)

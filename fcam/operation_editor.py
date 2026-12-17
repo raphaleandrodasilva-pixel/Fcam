@@ -1879,6 +1879,9 @@ class OperationDialog(QtWidgets.QDialog):
         self.scallop_height_spin = self._spin(0.001, 100.0, 3, 0.01, " mm")
         self.scallop_height_spin.setToolTip("Altura de crista (scallop) para calcular o passo lateral.")
         form.addRow("Altura de crista", self.scallop_height_spin)
+        self.steep_angle_spin = self._spin(0.0, 89.0, 1, 5.0, "°")
+        self.steep_angle_spin.setToolTip("Ângulo que separa paredes íngremes (contorno 3D) das rasas (paralelo).")
+        form.addRow("Ângulo Aço e raso", self.steep_angle_spin)
         self.pencil_min_angle_spin = self._spin(0.0, 180.0, 1, 5.0, "°")
         self.pencil_min_angle_spin.setToolTip("Ângulo mínimo entre faces para o Pencil seguir a aresta.")
         form.addRow("Ângulo mín. (Pencil)", self.pencil_min_angle_spin)
@@ -2685,6 +2688,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.waterline_max_slope_spin.setValue(float(params["passes"].get("waterline_max_slope", 90.0)))
         self.rough_stepover_spin.setValue(float(params["passes"].get("rough_stepover", 50.0)))
         self.scallop_height_spin.setValue(float(params["passes"].get("scallop_height", 0.05)))
+        self.steep_angle_spin.setValue(float(params["passes"].get("steep_angle", 45.0)))
         self.pencil_min_angle_spin.setValue(float(params["passes"].get("pencil_min_angle", 30.0)))
         self.pencil_depth_spin.setValue(float(params["passes"].get("pencil_depth", 0.0)))
         self.rest_previous_diameter_spin.setValue(float(params["passes"].get("rest_previous_diameter", 0.0)))
@@ -3070,6 +3074,7 @@ class OperationDialog(QtWidgets.QDialog):
                 "waterline_max_slope": float(self.waterline_max_slope_spin.value()),
                 "rough_stepover": float(self.rough_stepover_spin.value()),
                 "scallop_height": float(self.scallop_height_spin.value()),
+                "steep_angle": float(self.steep_angle_spin.value()),
                 "pencil_min_angle": float(self.pencil_min_angle_spin.value()),
                 "pencil_depth": float(self.pencil_depth_spin.value()),
                 "rest_previous_diameter": float(self.rest_previous_diameter_spin.value()),
@@ -4054,8 +4059,14 @@ class OperationDialog(QtWidgets.QDialog):
         is_3d_scallop = kind == "mill_3d_scallop"
         is_3d_pencil = kind == "mill_3d_pencil"
         is_3d_rest = kind == "mill_3d_rest"
-        is_3d = any((is_3d_parallel, is_3d_waterline, is_3d_roughing, is_3d_horizontal,
-                     is_3d_scallop, is_3d_pencil, is_3d_rest))
+        is_3d = str(kind).startswith("mill_3d_")
+        is_3d_spiral = kind == "mill_3d_spiral"
+        is_3d_radial = kind == "mill_3d_radial"
+        is_3d_ramp = kind == "mill_3d_ramp"
+        is_3d_project = kind == "mill_3d_project"
+        is_3d_pocket = kind == "mill_3d_pocket"
+        is_3d_steep = kind == "mill_3d_steep_shallow"
+        is_3d_new_step = is_3d_spiral or is_3d_radial or is_3d_ramp or is_3d_project or is_3d_steep
         is_lathe = kind.startswith("lathe_")
         is_wire = kind.startswith("wire_")
         is_lathe_face = kind == "lathe_face"
@@ -4071,9 +4082,9 @@ class OperationDialog(QtWidgets.QDialog):
                               ("direction_combo", is_contour_like or is_pocket or is_circle or is_wire
                                or is_3d_parallel or is_3d_waterline or is_3d_horizontal or is_3d_scallop or is_3d_rest),
                               ("compensation_combo", is_contour_like),
-                              ("boundary_mode_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest),
-                              ("tool_position_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest),
-                              ("boundary_offset_spin", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest)):
+                              ("boundary_mode_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest or is_3d_new_step or is_3d_pocket),
+                              ("tool_position_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest or is_3d_new_step or is_3d_pocket),
+                              ("boundary_offset_spin", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest or is_3d_new_step or is_3d_pocket)):
             field = getattr(self, attr, None)
             self._set_row_visible(gform, field, visible)
             if field is not None:
@@ -4081,7 +4092,7 @@ class OperationDialog(QtWidgets.QDialog):
         pform = getattr(self, "_passes_form", None)
         self._set_row_visible(pform, getattr(self, "pass_direction_combo", None), is_face)
         self._set_row_visible(pform, getattr(self, "pass_mode_combo", None), is_face or is_3d_parallel or is_3d_scallop or is_3d_horizontal or is_3d_rest)
-        self._set_row_visible(pform, getattr(self, "stepover_spin", None), is_face or is_pocket or is_3d_parallel or is_3d_horizontal or is_3d_rest)
+        self._set_row_visible(pform, getattr(self, "stepover_spin", None), is_face or is_pocket or is_3d_parallel or is_3d_horizontal or is_3d_rest or is_3d_new_step)
         self._set_row_visible(pform, getattr(self, "stepover_min_spin", None), is_pocket)
         self._set_row_visible(pform, getattr(self, "stepover_max_spin", None), is_pocket)
         self._set_row_visible(pform, getattr(self, "pocket_pattern_combo", None), is_pocket)
@@ -4092,10 +4103,11 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "wall_stock_spin", None), is_face or is_3d)
         for attr in ("stock_3d_spin", "tolerance_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_3d)
-        self._set_row_visible(pform, getattr(self, "rough_stepover_spin", None), is_3d_roughing)
+        self._set_row_visible(pform, getattr(self, "rough_stepover_spin", None), is_3d_roughing or is_3d_pocket)
         for attr in ("waterline_min_slope_spin", "waterline_max_slope_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_3d_waterline)
         self._set_row_visible(pform, getattr(self, "scallop_height_spin", None), is_3d_scallop)
+        self._set_row_visible(pform, getattr(self, "steep_angle_spin", None), is_3d_steep)
         for attr in ("pencil_min_angle_spin", "pencil_depth_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_3d_pencil)
         for attr in ("rest_previous_diameter_spin", "rest_threshold_spin"):

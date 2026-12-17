@@ -325,6 +325,7 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "pencil_depth": 0.0,
         "rest_previous_diameter": 0.0,
         "rest_threshold": 0.05,
+        "steep_angle": 45.0,
         # Fio (erosão) — Parte 4
         "wire_diameter": 0.25,
         "wire_gap": 0.03,
@@ -472,6 +473,7 @@ _FLOAT_FIELDS = {
     ("passes", "pencil_min_angle"),
     ("passes", "pencil_depth"),
     ("passes", "rest_previous_diameter"),
+    ("passes", "steep_angle"),
     ("passes", "rest_threshold"),
     ("passes", "wire_diameter"),
     ("passes", "wire_gap"),
@@ -893,6 +895,8 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A profundidade máxima por passe precisa ser maior que zero.")
     if float(passes.get("max_stepdown", 0.0)) < 0.0:
         errors.append("A profundidade máxima por passe não pode ser negativa.")
+    if not (0.0 <= float(passes.get("steep_angle", 45.0) or 45.0) <= 89.0):
+        errors.append("O ângulo do Aço e raso precisa estar entre 0° e 89°.")
     if float(passes.get("stepover", 0.0)) < 0.0:
         errors.append("O passo lateral não pode ser negativo.")
     if float(passes.get("stock_to_leave_radial", 0.0)) < 0.0:

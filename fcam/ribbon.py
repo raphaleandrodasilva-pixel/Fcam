@@ -24,6 +24,9 @@ def _op_item(kind: str, label: str | None = None, short: str | None = None) -> d
         "mill_3d_roughing": "Desbaste", "mill_3d_parallel": "Paralelo",
         "mill_3d_waterline": "Contorno\n3D", "mill_3d_horizontal": "Horizontal",
         "mill_3d_scallop": "Scallop", "mill_3d_pencil": "Pencil", "mill_3d_rest": "Sobra",
+        "mill_3d_steep_shallow": "Aço e raso", "mill_3d_spiral": "Espiral",
+        "mill_3d_radial": "Radial", "mill_3d_ramp": "Rampa\n3D",
+        "mill_3d_project": "Projeção\n3D", "mill_3d_pocket": "Cavidade\n3D",
         "mill_drill": "Furação", "mill_bore": "Bore", "mill_circle": "Circular",
         "mill_thread": "Roscar",
         "lathe_face": "Facear", "lathe_profile": "Perfil\nexterno", "lathe_bore": "Mandrilar",
@@ -66,6 +69,8 @@ TABS: list[dict[str, Any]] = [
             _group("3D", [_op_item(k) for k in (
                 "mill_3d_roughing", "mill_3d_parallel", "mill_3d_waterline",
                 "mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest",
+                "mill_3d_steep_shallow", "mill_3d_spiral", "mill_3d_radial",
+                "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket",
             )], show=3),
             _group("Furação", [_op_item(k) for k in ("mill_drill", "mill_bore", "mill_circle", "mill_thread")], show=2),
             _group("Ações", [
@@ -293,7 +298,9 @@ def _build_menu(main_window: Any) -> Any:
     for group_name, kinds in (("2D", ("mill_adaptive", "mill_pocket_2d", "mill_face", "mill_contour_2d",
                                       "mill_slot", "mill_trace", "mill_chamfer_2d", "mill_engrave")),
                               ("3D", ("mill_3d_roughing", "mill_3d_parallel", "mill_3d_waterline",
-                                      "mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest")),
+                                      "mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest",
+                                      "mill_3d_steep_shallow", "mill_3d_spiral", "mill_3d_radial",
+                                      "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket")),
                               ("Furação", ("mill_drill", "mill_bore", "mill_circle", "mill_thread"))):
         sub = fresh.addMenu(group_name)
         for kind in kinds:

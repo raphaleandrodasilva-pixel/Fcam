@@ -41,6 +41,40 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### P1-6 — Novas estratégias 3D (Aço e raso, Espiral, Radial, Rampa, Projeção, Cavidade 3D)
+
+**Feito**
+- Novos tipos de operação em `operations.py`, itens na faixa/menu 3D e roteamento em
+  `generate_operation`, todos com a mesma infraestrutura 3D (fronteira, stock 3D,
+  tolerância, links/rest).
+- `fcam/mill3d/strategies.py`:
+  - **Espiral 3D**: trajetória espiral de Arquimedes em torno do centro da fronteira,
+    passo lateral controla o avanço radial, drop-cutter da malha define Z.
+  - **Radial 3D**: raios a partir do centro com número de setores derivado do passo
+    lateral e amostragem por tolerância.
+  - **Aço e raso (Steep and Shallow)**: paralelo filtrado por inclinação local
+    (< `steep_angle`) para as faces rasas + contorno 3D (waterline) com faixa
+    `[steep_angle, 90]` para as íngremes; campo `steep_angle` na aba Passes.
+  - **Projeção 3D**: projeta arestas/cadeias/sketch selecionados sobre a superfície
+    pelo drop-cutter (amostragem por tolerância).
+  - **Rampa 3D** e **Cavidade 3D**: reaproveitam os geradores 3D existentes
+    (paralelo e desbaste por níveis) sob o novo tipo.
+- Validação de `steep_angle` (0–89°) e visibilidade de campos por estratégia.
+- **Testes**: `test_new_3d_strategies_generate_and_respond_to_fields` gera cada
+  estratégia e compara percursos ao mudar passo lateral, ângulo Aço e raso e passo
+  do desbaste; `test_project_strategy_projects_curve_onto_mesh` projeta uma curva
+  sobre a malha inclinada e confirma variação de Z e de pontos com a tolerância.
+
+**Simplificado / não feito**
+- **Rampa 3D** é o paralelo existente com o novo tipo (não há passes contínuos
+  dedicados de parede inclinada); **Cavidade 3D** é o desbaste 3D por níveis já
+  existente; **Aço e raso** combina paralelo filtrado + waterline (sem transição
+  suave entre as zonas); **Projeção** só projeta cadeias/curvas (sem superfícies
+  projetadas completas).
+- As estratégias novas usam os ícones 3D existentes (sem novo asset SVG).
+- Descrição dos nomes [geral] veio do conhecimento geral do Fusion (não estão nos
+  PDFs como estratégias detalhadas).
+
 ### P1-5 — Tempo estimado por operação/setup e folha de setup HTML
 
 **Feito**
