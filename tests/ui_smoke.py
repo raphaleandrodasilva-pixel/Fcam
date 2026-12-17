@@ -1885,6 +1885,35 @@ def main_tolerance_boundary_open_chain():
             bar_a.close(); app.processEvents()
         finally:
             ad.close(); app.processEvents()
+        # Outras operações: instruções no padrão Fusion e dicas de campos.
+        for kind, fam, needle in (
+            ("mill_bore", "milling", "Bore"),
+            ("mill_circle", "milling", "Circular"),
+            ("mill_thread", "milling", "Thread"),
+            ("mill_trace", "milling", "Trace"),
+            ("mill_engrave", "milling", "Engrave"),
+            ("mill_chamfer_2d", "milling", "fora/dentro"),
+            ("mill_3d_parallel", "milling", "3D"),
+            ("wire_contour", "wire", "fio"),
+        ):
+            od_geo = OperationDialog(doc, job, None, initial_kind=kind, family=fam, freecad_gui=None)
+            od_geo.show(); app.processEvents()
+            try:
+                od_geo._select_target = "contour"
+                t_bar, h_bar = od_geo._selection_bar_texts()
+                assert needle.lower() in (t_bar + " " + h_bar).lower(), (kind, t_bar, h_bar)
+                assert needle.lower() in od_geo.geometry_info.text().lower(), (kind, od_geo.geometry_info.text())
+            finally:
+                od_geo.close(); app.processEvents()
+        od_tips = OperationDialog(doc, job, None, initial_kind="mill_drill", family="milling", freecad_gui=None)
+        od_tips.show(); app.processEvents()
+        try:
+            assert "Select Same Diameter" in od_tips.same_diameter_check.toolTip()
+            assert "Drill Tip Through Bottom" in od_tips.drill_tip_through_check.toolTip()
+            assert "Stock to Leave" in od_tips.stock_radial_spin.toolTip()
+            assert "Stock to Leave" in od_tips.stock_axial_spin.toolTip()
+        finally:
+            od_tips.close(); app.processEvents()
         # Operação existente: título usa o tipo real da operação.
         edit_face = OperationDialog(doc, job, op_e2, freecad_gui=None)
         edit_face.show(); app.processEvents()

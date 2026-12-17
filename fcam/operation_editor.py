@@ -41,10 +41,10 @@ FAMILY_DEFAULT_KIND = {"milling": operations.DEFAULT_OPERATION_KIND, "turning": 
 FAMILY_OPERATION_TYPE = {"milling": "Milling", "turning": "Turning", "wire": "Wire"}
 
 EXTRA_GEOMETRY_GROUPS = {
-    "cut_area": "Cut Area (área de corte)",
+    "cut_area": "Cut Area / Pocket Selection (área de corte)",
     "wall_geometry": "Wall Geometry (paredes)",
-    "check": "Check / Evitar",
-    "trim_boundary": "Trim Boundary (limite)",
+    "check": "Check / Avoid (evitar)",
+    "trim_boundary": "Trim Boundary / Stock Contour (limite)",
 }
 
 
@@ -303,7 +303,7 @@ class ContourSelectionBar(QtWidgets.QDialog):
             grid.addWidget(self.direction_combo, row, 1, 1, 3)
             row += 1
         if "boundary_side" in self._options:
-            grid.addWidget(QtWidgets.QLabel("Lado da boundary"), row, 0)
+            grid.addWidget(QtWidgets.QLabel("Lado da área usinada"), row, 0)
             self.boundary_side_combo = QtWidgets.QComboBox()
             for key, label in op.BOUNDARY_SIDES.items():
                 self.boundary_side_combo.addItem(label, key)
@@ -854,8 +854,55 @@ class OperationDialog(QtWidgets.QDialog):
         if kind == "mill_pocket_2d":
             return (
                 "Selecionar cavidade",
-                "Clique na face do fundo da cavidade (os furos/contornos internos viram ilhas), em um sketch fechado "
-                "ou nas arestas de um contorno fechado. Gire e dê zoom à vontade; depois clique em “Concluir seleção”.",
+                "Pocket/Contour Selection (Fusion): clique na face do fundo da cavidade (os furos/contornos internos "
+                "viram ilhas), em um sketch fechado ou nas arestas de um contorno fechado. Depois clique em “Concluir seleção”.",
+            )
+        if kind in ("mill_bore", "mill_circle", "mill_thread"):
+            if kind == "mill_bore":
+                return (
+                    "Selecionar furo (Bore)",
+                    "Bore (Fusion): selecione a face cilíndrica interna do furo; o diâmetro e as profundidades "
+                    "são derivados automaticamente da geometria. Use Ctrl para vários furos.",
+                )
+            if kind == "mill_circle":
+                return (
+                    "Selecionar circular",
+                    "Circular (Fusion): selecione a face cilíndrica ou aresta circular do furo/pino; "
+                    "diâmetro e profundidade vêm da geometria. Use Ctrl para vários.",
+                )
+            return (
+                "Selecionar rosca",
+                "Thread (Fusion): selecione a face cilíndrica/aresta circular do furo ou eixo; "
+                "diâmetro, passo e profundidade são derivados da geometria/ Passes.",
+            )
+        if kind in ("mill_trace", "mill_engrave"):
+            if kind == "mill_trace":
+                return (
+                    "Selecionar curva (Trace)",
+                    "Trace (Fusion): selecione arestas, cadeias abertas ou sketch da curva a seguir; "
+                    "o Offset Z fica na aba Passes.",
+                )
+            return (
+                "Selecionar curva (Engrave)",
+                "Engrave (Fusion): selecione arestas, cadeias ou sketch do desenho a gravar; "
+                "profundidade, passes e largura ficam na aba Passes.",
+            )
+        if kind in ("mill_chamfer_2d", "mill_slot"):
+            return (
+                "Selecionar contorno",
+                "Selecione a face, o sketch fechado ou as arestas do contorno; a seta abaixo indica/inverte "
+                "o lado do corte (fora/dentro/sobre). Use Ctrl para várias arestas.",
+            )
+        if str(kind).startswith("mill_3d_"):
+            return (
+                "Selecionar geometria 3D",
+                "Selecione faces, arestas ou sketch para a Machining Boundary / Stock Contour; "
+                "use os cartões “Geometrias para usinar” e “Geometrias a evitar (Check/Avoid)” para conter o percurso.",
+            )
+        if kind.startswith("wire_"):
+            return (
+                "Selecionar contorno do fio",
+                "Selecione arestas/faces/sketch do contorno guia do fio; o lado e o sentido definem o percurso.",
             )
         if kind == "mill_adaptive":
             if hasattr(self, "boundary_side_combo"):
@@ -1353,17 +1400,19 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Lado do contorno", self.side_combo)
         self.boundary_side_combo = self._combo(op.BOUNDARY_SIDES)
         self.boundary_side_combo.setToolTip(
-            "Bolsão/Adaptive: Dentro da área usa o interior do contorno/face como cavidade; "
+            "Pocket/Contour Selection (Fusion): Dentro da área usa o interior do contorno/face como cavidade; "
             "Fora da área protege a face/contorno como ilha e usina ao redor dentro do bruto."
         )
-        form.addRow("Lado da boundary", self.boundary_side_combo)
+        form.addRow("Lado da área usinada", self.boundary_side_combo)
         self.direction_combo = self._combo(op.DIRECTIONS)
         form.addRow("Sentido de corte", self.direction_combo)
         self.compensation_combo = self._combo(op.COMPENSATION_TYPES)
         form.addRow("Compensação", self.compensation_combo)
         self.boundary_mode_combo = self._combo(op.BOUNDARY_MODES)
-        self.boundary_mode_combo.setToolTip("Fronteira do Facear: retângulo/cilindro do bruto ou geometria selecionada (faces, arestas, sketch).")
-        form.addRow("Fronteira", self.boundary_mode_combo)
+        self.boundary_mode_combo.setToolTip(
+            "Machining Boundary: usa o retângulo/cilindro do bruto ou uma geometria selecionada (faces, arestas, sketch)."
+        )
+        form.addRow("Fronteira de usinagem", self.boundary_mode_combo)
         self.tool_position_combo = self._combo(op.TOOL_POSITIONS)
         self.tool_position_combo.setToolTip("Posição da ferramenta em relação à fronteira: dentro, centro ou fora.")
         form.addRow("Posição da ferramenta", self.tool_position_combo)
@@ -1379,7 +1428,8 @@ class OperationDialog(QtWidgets.QDialog):
 
         self.same_diameter_check = QtWidgets.QCheckBox("Selecionar todos os furos do mesmo diâmetro")
         self.same_diameter_check.setToolTip(
-            "Na furação, ao clicar em uma face cilíndrica, inclui todos os furos do modelo com o mesmo diâmetro."
+            "Select Same Diameter (Fusion): na furação, ao clicar em uma face cilíndrica, inclui todos os furos "
+            "do modelo com o mesmo diâmetro."
         )
         self.same_diameter_check.toggled.connect(self._on_same_diameter_toggled)
         layout.addWidget(self.same_diameter_check)
@@ -1788,7 +1838,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.bore_diameter_spin.setToolTip("Diâmetro acabado do Bore (0 = diâmetro do furo detectado).")
         form.addRow("Ø do Bore", self.bore_diameter_spin)
         self.bore_pitch_spin = self._spin(0.05, 100.0, 2, 0.1, " mm/volta")
-        self.bore_pitch_spin.setToolTip("Passo helicoidal do Bore (descida por volta).")
+        self.bore_pitch_spin.setToolTip("Helical Pitch (Fusion): passo helicoidal do Bore (descida por volta).")
         form.addRow("Passo helicoidal", self.bore_pitch_spin)
         self.bore_depth_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
         self.bore_depth_spin.setToolTip("Profundidade do Bore a partir do topo (0 = profundidade do furo).")
@@ -1949,14 +1999,19 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Retração do quebra-cavaco", self.chip_break_retract_spin)
         self.drill_tip_through_check = QtWidgets.QCheckBox("Ponta da broca atravessa o fundo do furo")
         self.drill_tip_through_check.setToolTip(
-            "Acrescenta a ponta cônica da broca (comprimento dependente do ângulo da ponta) além da profundidade da geometria."
+            "Drill Tip Through Bottom (Fusion): acrescenta a ponta cônica da broca "
+            "(comprimento dependente do ângulo da ponta) além da profundidade da geometria."
         )
         form.addRow("", self.drill_tip_through_check)
         self._passes_form = form
         self.stepover_spin.setToolTip("Distância máxima entre passes laterais ao facear/cavidade (mm).")
         self.max_stepdown_spin.setToolTip("Profundidade máxima removida em cada passe axial (mm).")
-        self.stock_radial_spin.setToolTip("Material deixado nas paredes/contorno (raio da ferramenta + sobremetal).")
-        self.stock_axial_spin.setToolTip("Material deixado no fundo (a profundidade final fica acima do fundo).")
+        self.stock_radial_spin.setToolTip(
+            "Stock to Leave radial (Fusion): material deixado nas paredes/contorno além do raio da ferramenta."
+        )
+        self.stock_axial_spin.setToolTip(
+            "Stock to Leave axial (Fusion): material deixado no fundo; a profundidade final fica acima do fundo."
+        )
         self.passes_count_label = QtWidgets.QLabel("—")
         self.passes_count_label.setStyleSheet("color:#0B6FD6; font-weight:600;")
         form.addRow("Número de passes", self.passes_count_label)
@@ -3844,11 +3899,36 @@ class OperationDialog(QtWidgets.QDialog):
                 "Ajuste direção do passe, passo lateral, sobremetal axial e profundidades na aba Passes."
             )
         hints = {
-            "mill_chamfer_2d": "Selecione a face, o sketch fechado ou as arestas do contorno a chanfrar (mesma base do Contorno 2D, com offset da ponta da ferramenta).",
-            "mill_pocket_2d": "Selecione a face do fundo da cavidade (os furos internos e contornos fechados dentro dela viram ilhas) ou um sketch/contorno fechado.",
-            "mill_adaptive": "Adaptive 2D: escolha o tipo em “Geometrias para usinar” e selecione face, arestas ou contorno. Dentro da área, furos internos viram ilhas protegidas; fora da área, a face/contorno é a ilha protegida e o bruto ao redor é desbastado. Use o cartão “Geometrias a evitar” para regiões proibidas.",
-            "mill_slot": "Selecione as arestas do canal (abertas ou fechadas) ou um sketch do canal.",
+            "mill_chamfer_2d": "Chamfer (Fusion): selecione a face, o sketch fechado ou as arestas do contorno a chanfrar "
+                               "(mesma base do Contorno 2D, com offset da ponta da ferramenta). A seta define o lado fora/dentro/sobre.",
+            "mill_pocket_2d": "Pocket 2D: selecione a face do fundo da cavidade (os furos internos e contornos fechados "
+                              "dentro dela viram ilhas) ou um sketch/contorno fechado. Use “Cut Area / Pocket Selection” "
+                              "para limitar a área e “Check / Avoid” para proteger regiões.",
+            "mill_adaptive": "Adaptive 2D (Fusion): escolha o tipo em “Geometrias para usinar” e selecione face, arestas "
+                             "ou contorno. Dentro da área, furos internos viram ilhas protegidas; fora da área, a "
+                             "face/contorno é a ilha protegida e o bruto ao redor é desbastado. Use “Geometrias a evitar "
+                             "(Check/Avoid)” para regiões proibidas.",
+            "mill_slot": "Slot (Fusion): selecione as arestas do canal (abertas ou fechadas) ou um sketch do canal.",
+            "mill_bore": "Bore (Fusion): selecione a face cilíndrica interna do furo; o diâmetro e as profundidades "
+                         "são derivados da geometria. O passo helicoidal fica na aba Passes.",
+            "mill_circle": "Circular (Fusion): selecione a face cilíndrica ou aresta circular do furo/pino; "
+                           "diâmetro, modo (furo/pino) e offset radial ficam na aba Passes.",
+            "mill_thread": "Thread (Fusion): selecione a face cilíndrica/aresta circular; modo, diâmetro, passo, "
+                           "entradas e profundidade ficam na aba Passes.",
+            "mill_trace": "Trace (Fusion): selecione arestas, cadeias abertas ou sketch da curva a seguir; "
+                          "o offset fica na aba Passes.",
+            "mill_engrave": "Engrave (Fusion): selecione arestas, cadeias ou sketch do desenho a gravar; "
+                            "profundidade, passes e largura ficam na aba Passes.",
         }
+        if str(kind).startswith("mill_3d_"):
+            hints[kind] = (
+                "3D (Fusion): selecione faces/arestas/sketch para a Machining Boundary / Stock Contour; "
+                "use os cartões “Geometrias para usinar” e “Geometrias a evitar (Check/Avoid)” para conter o percurso 3D."
+            )
+        if str(kind).startswith("wire_"):
+            hints[kind] = (
+                "Fio (Wire): selecione arestas/faces/sketch do contorno guia; o lado e o sentido definem o percurso do fio."
+            )
         refs = self._contour_refs()
         intro = hints.get(kind, "Selecione a geometria da operação no modelo.")
         if not refs:
@@ -4072,8 +4152,9 @@ class OperationDialog(QtWidgets.QDialog):
                 )
             elif kind == "mill_face":
                 self.facear_info_label.setText(
-                    "Facear usa a fronteira do bruto (caixa ou cilindro): o corte vai do topo do bruto até o topo do modelo. "
-                    "Para limitar a uma região, escolha Fronteira = Seleção."
+                    "Facear usa a fronteira do bruto (caixa ou cilindro): como no Fusion, reconhece automaticamente "
+                    "o topo do bruto até o topo do modelo. Para limitar a uma região, use os cartões de geometrias "
+                    "para usinar (Cut Area/Pocket Selection) ou Fronteira = Seleção."
                 )
         if hasattr(self, "select_contour_btn"):
             self.select_contour_btn.setEnabled(bool(kind in MILLING_KINDS or kind.startswith("wire_")))
@@ -4508,7 +4589,7 @@ class OperationDialog(QtWidgets.QDialog):
             self._apply_selected_contour_refs(refs, live=False)
         try:
             self.select_contour_btn.setText(
-                "Selecionar no modelo" if self._kind() != "mill_drill" else "Selecionar faces / furos…"
+                "Selecionar faces / furos…" if self._kind() == "mill_drill" else "Selecionar…"
             )
         except Exception:
             pass

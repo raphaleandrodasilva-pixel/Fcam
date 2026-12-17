@@ -41,6 +41,46 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### Alinhamento Fusion para as demais operações (instruções, terminologia e dicas)
+
+**Feito**
+- Revisão dos PDFs de Fusion (`Autodesk Fusion 360 CAM.pdf` p. 14–24 e 31–36,
+  `MFG226547...Kevin_Lee.pdf` p. 4–13, `Class_Handout_MFG321728_Paul_Clauss.pdf`
+  p. 3–13) e aplicação das instruções/fluxos às demais estratégias no painel:
+  - **Bore / Circular / Rosca**: seleção da face cilíndrica/aresta circular com
+    texto próprio (“diâmetro e profundidades derivados da geometria”);
+    tooltip de `bore_pitch` com **Helical Pitch (Fusion)**.
+  - **Trace / Engrave**: texto de seleção da curva/desenho e onde ficam offset,
+    profundidade, passes e largura.
+  - **Chamfer 2D / Canal**: instrução de contorno e seta fora/dentro/sobre.
+  - **3D (Paralelo, Waterline, Desbaste, Horizontal, Scallop, Pencil, Sobra)**:
+    instrução de **Machining Boundary / Stock Contour** e uso dos cartões
+    “Geometrias para usinar” e “Geometrias a evitar (Check/Avoid)”.
+  - **Fio**: instrução de contorno guia, lado e sentido.
+  - **Furação**: tooltips com **Select Same Diameter** e
+    **Drill Tip Through Bottom** (Fusion); textos de seleção de furos mantidos.
+- Terminologia Fusion nos cartões de geometria: `Cut Area / Pocket Selection`,
+  `Trim Boundary / Stock Contour`, `Check / Avoid`, `Wall Geometry`; rótulos
+  “Lado da área usinada” e “Fronteira de usinagem”; `Stock to Leave` radial/axial
+  nos tooltips; Facear informa reconhecimento automático do topo do bruto até o
+  topo do modelo (como no Fusion) e uso de Cut Area/Fronteira = Seleção.
+- Ajuste de texto pós-seleção ao vivo (`Selecionar…`/`Selecionar faces / furos…`).
+- **Testes**: `tests/ui_smoke.py` ampliado para conferir instruções de Bore,
+  Circular, Rosca, Trace, Engrave, Chanfro 2D, 3D e Fio, além dos tooltips
+  Fusion em Furação/Sobremetal. `scripts/test_ui.sh` OK; `scripts/test.sh` e
+  `scripts/test_gui.sh` rodados após a mudança.
+
+**Parcial / não feito**
+- Nesta rodada foram alinhadas UI, instruções, rótulos e dicas conforme os PDFs;
+  não foram alterados os algoritmos de geração destas operações.
+- Fusion *Chamfer Tip Offset* como parâmetro editável, *Drill Tip Through Bottom*
+  na aba Alturas (hoje em Passes) e *Smoothing* por ajuste de arcos (hoje
+  Chaikin nos contornos) continuam como diferenças conhecidas em relação ao
+  Fusion.
+- As referências de 3D dos PDFs foram usadas para terminologia e contenção;
+  estratégias 3D seguem com o cálculo próprio documentado (OpenCamLib opcional
+  com fallback/aviso).
+
 ### Ajustes pós-E9 — Cabeçalho por tipo, Geometrias para usinar × evitar e Adaptive 2D (Fusion)
 
 **Feito**
