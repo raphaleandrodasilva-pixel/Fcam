@@ -37,10 +37,10 @@ OP_TYPES: dict[str, dict[str, str]] = {
     "lathe_bore": {"label": "Mandrilar (torno)", "icon": "lathe_bore", "family": "turning"},
     "lathe_partoff": {"label": "Corte (torno)", "icon": "lathe_partoff", "family": "turning"},
     # Fio
-    "wire_contour": {"label": "Contorno (fio)", "icon": "wire_contour", "family": "wire", "implemented": False},
-    "wire_nocore": {"label": "Sem retalho (cavidade)", "icon": "wire_nocore", "family": "wire", "implemented": False},
-    "wire_taper": {"label": "Contorno cônico", "icon": "wire_taper", "family": "wire", "implemented": False},
-    "wire_4axis": {"label": "4 eixos (perfis superior e inferior)", "icon": "wire_4axis", "family": "wire", "implemented": False},
+    "wire_contour": {"label": "Contorno (fio)", "icon": "wire_contour", "family": "wire", "implemented": True},
+    "wire_nocore": {"label": "Sem retalho (cavidade)", "icon": "wire_nocore", "family": "wire", "implemented": True},
+    "wire_taper": {"label": "Contorno cônico", "icon": "wire_taper", "family": "wire", "implemented": True},
+    "wire_4axis": {"label": "4 eixos (perfis superior e inferior)", "icon": "wire_4axis", "family": "wire", "implemented": True},
 }
 
 DEFAULT_OPERATION_KIND = "mill_contour_2d"

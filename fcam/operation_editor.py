@@ -1236,6 +1236,75 @@ class OperationDialog(QtWidgets.QDialog):
         hint.setWordWrap(True)
         form.addRow(hint)
         layout.addLayout(form)
+        # ---- Grupo do fio (erosão) — Parte 4 ----
+        self.wire_group = QtWidgets.QGroupBox("Fio (erosão) — tecnologia e passadas")
+        wire_form = QtWidgets.QFormLayout(self.wire_group)
+        wire_form.setContentsMargins(8, 12, 8, 8)
+        self.wire_diameter_spin = self._spin(0.01, 10.0, 3, 0.01, " mm")
+        self.wire_gap_spin = self._spin(0.0, 10.0, 3, 0.005, " mm")
+        self.wire_stock_spin = self._spin(0.0, 100.0, 3, 0.01, " mm")
+        self.wire_compensation_combo = self._combo(op.WIRE_COMPENSATIONS)
+        self.wire_offset_number_spin = self._int_spin(0, 999, 1)
+        self.wire_condition_edit = QtWidgets.QLineEdit("C1")
+        self.wire_condition_edit.setPlaceholderText("Ex.: C1 (condição de corte da máquina)")
+        self.wire_feed_spin = self._spin(0.01, 10000.0, 3, 0.5, " mm/min")
+        self.wire_skim_passes_spin = self._int_spin(0, 20, 1)
+        self.wire_skim_offset_spin = self._spin(0.0, 100.0, 3, 0.005, " mm")
+        self.wire_alternate_check = QtWidgets.QCheckBox("Alternar sentido nas passadas de acabamento")
+        self.wire_alternate_check.setChecked(True)
+        self.wire_taper_angle_spin = self._spin(0.0, 89.0, 2, 0.5, "°")
+        self.wire_taper_mode_combo = self._combo(op.WIRE_TAPER_MODES)
+        self.wire_taper_ref_combo = self._combo(op.WIRE_TAPER_REFS)
+        self.wire_corner_treatment_combo = self._combo(op.WIRE_CORNER_TREATMENTS)
+        self.wire_max_angle_spin = self._spin(0.01, 90.0, 2, 1.0, "°")
+        self.wire_entry_type_combo = self._combo(op.WIRE_ENTRY_TYPES)
+        self.wire_entry_radius_spin = self._spin(0.01, 1000.0, 2, 0.5, " mm")
+        self.wire_bridge_check = QtWidgets.QCheckBox("Ponte de retenção (corte final separado)")
+        self.wire_bridge_length_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
+        self.wire_bridge_stop_combo = self._combo(op.WIRE_BRIDGE_STOPS)
+        self.wire_nocore_stepover_spin = self._spin(0.01, 1000.0, 2, 0.5, " mm")
+        self.wire_nocore_max_passes_spin = self._int_spin(1, 500, 1)
+        wire_form.addRow("Diâmetro do fio", self.wire_diameter_spin)
+        wire_form.addRow("Folga de faísca (gap)", self.wire_gap_spin)
+        wire_form.addRow("Sobremetal (stock)", self.wire_stock_spin)
+        wire_form.addRow("Compensação do fio", self.wire_compensation_combo)
+        wire_form.addRow("Número D inicial", self.wire_offset_number_spin)
+        wire_form.addRow("Condição de corte", self.wire_condition_edit)
+        wire_form.addRow("Avanço do fio", self.wire_feed_spin)
+        wire_form.addRow("Passadas de acabamento (skim)", self.wire_skim_passes_spin)
+        wire_form.addRow("Offset entre skims", self.wire_skim_offset_spin)
+        wire_form.addRow("", self.wire_alternate_check)
+        wire_form.addRow("Ângulo do cônico", self.wire_taper_angle_spin)
+        wire_form.addRow("Modo do cônico", self.wire_taper_mode_combo)
+        wire_form.addRow("Referência do cônico", self.wire_taper_ref_combo)
+        wire_form.addRow("Canto", self.wire_corner_treatment_combo)
+        wire_form.addRow("Ângulo máximo da máquina", self.wire_max_angle_spin)
+        wire_form.addRow("Entrada/saída", self.wire_entry_type_combo)
+        wire_form.addRow("Raio da entrada em arco", self.wire_entry_radius_spin)
+        wire_form.addRow("", self.wire_bridge_check)
+        wire_form.addRow("Comprimento da ponte", self.wire_bridge_length_spin)
+        wire_form.addRow("Parada programada da ponte", self.wire_bridge_stop_combo)
+        wire_form.addRow("Passo sem retalho (no-core)", self.wire_nocore_stepover_spin)
+        wire_form.addRow("Máx. passadas sem retalho", self.wire_nocore_max_passes_spin)
+        wire_tbl_row = QtWidgets.QWidget()
+        wire_tbl_layout = QtWidgets.QVBoxLayout(wire_tbl_row)
+        wire_tbl_layout.setContentsMargins(0, 0, 0, 0)
+        wire_tbl_layout.setSpacing(3)
+        self.wire_pass_table = QtWidgets.QTableWidget(0, 5)
+        self.wire_pass_table.setHorizontalHeaderLabels(["Offset (mm)", "D", "Condição", "Avanço", "Skim"])
+        self.wire_pass_table.setMinimumHeight(82)
+        self.wire_pass_table.setMaximumHeight(130)
+        self.wire_pass_table.horizontalHeader().setStretchLastSection(True)
+        wire_tbl_layout.addWidget(self.wire_pass_table)
+        self.wire_add_pass_btn = QtWidgets.QPushButton("Adicionar passada na tabela")
+        self.wire_add_pass_btn.clicked.connect(self._on_wire_add_pass)
+        wire_tbl_layout.addWidget(self.wire_add_pass_btn)
+        wire_hint = QtWidgets.QLabel("Tabela vazia = automática (desbaste + skims). Offset da tabela é o sobremetal da passada; o offset total = raio + gap + sobremetal.")
+        wire_hint.setObjectName("Muted")
+        wire_hint.setWordWrap(True)
+        wire_tbl_layout.addWidget(wire_hint)
+        wire_form.addRow("Tabela por passada", wire_tbl_row)
+        layout.addWidget(self.wire_group)
         layout.addStretch(1)
         self.tabs.addTab(page, "Passes")
 
@@ -1732,6 +1801,39 @@ class OperationDialog(QtWidgets.QDialog):
         self.rest_tool_diameter_spin.setValue(float(params["passes"].get("rest_tool_diameter", 0.0)))
         self.pre_drill_entry_check.setChecked(bool(params["passes"].get("pre_drill_entry", False)))
         self.pre_drill_depth_spin.setValue(float(params["passes"].get("pre_drill_depth", 0.0)))
+        wp = params["passes"]
+        self.wire_diameter_spin.setValue(float(wp.get("wire_diameter", 0.25)))
+        self.wire_gap_spin.setValue(float(wp.get("wire_gap", 0.03)))
+        self.wire_stock_spin.setValue(float(wp.get("wire_stock", 0.1)))
+        self._set_combo(self.wire_compensation_combo, wp.get("wire_compensation", "control"))
+        self.wire_offset_number_spin.setValue(int(wp.get("wire_offset_number", 1)))
+        self.wire_condition_edit.setText(str(wp.get("wire_condition", "C1")))
+        self.wire_feed_spin.setValue(float(wp.get("wire_feed", 6.0)))
+        self.wire_skim_passes_spin.setValue(int(wp.get("wire_skim_passes", 2)))
+        self.wire_skim_offset_spin.setValue(float(wp.get("wire_skim_offset", 0.02)))
+        self.wire_alternate_check.setChecked(bool(wp.get("wire_alternate_skim", True)))
+        self.wire_taper_angle_spin.setValue(float(wp.get("wire_taper_angle", 0.0)))
+        self._set_combo(self.wire_taper_mode_combo, wp.get("wire_taper_mode", "inward"))
+        self._set_combo(self.wire_taper_ref_combo, wp.get("wire_taper_reference", "upper"))
+        self._set_combo(self.wire_corner_treatment_combo, wp.get("wire_corner_treatment", "sharp"))
+        self.wire_max_angle_spin.setValue(float(wp.get("wire_max_angle", 30.0)))
+        self._set_combo(self.wire_entry_type_combo, wp.get("wire_entry_type", "line"))
+        self.wire_entry_radius_spin.setValue(float(wp.get("wire_entry_radius", 2.0)))
+        self.wire_bridge_check.setChecked(bool(wp.get("wire_bridge", False)))
+        self.wire_bridge_length_spin.setValue(float(wp.get("wire_bridge_length", 3.0)))
+        self._set_combo(self.wire_bridge_stop_combo, wp.get("wire_bridge_stop", "M00"))
+        self.wire_nocore_stepover_spin.setValue(float(wp.get("wire_nocore_stepover", 2.0)))
+        self.wire_nocore_max_passes_spin.setValue(int(wp.get("wire_nocore_max_passes", 60)))
+        self.wire_pass_table.setRowCount(0)
+        for row in (wp.get("wire_passes") or []):
+            if isinstance(row, dict):
+                r = self.wire_pass_table.rowCount()
+                self.wire_pass_table.insertRow(r)
+                self.wire_pass_table.setItem(r, 0, QtWidgets.QTableWidgetItem(str(row.get("offset", 0.0))))
+                self.wire_pass_table.setItem(r, 1, QtWidgets.QTableWidgetItem(str(row.get("d_number", 1))))
+                self.wire_pass_table.setItem(r, 2, QtWidgets.QTableWidgetItem(str(row.get("condition", "C1"))))
+                self.wire_pass_table.setItem(r, 3, QtWidgets.QTableWidgetItem(str(row.get("feed", 6.0))))
+                self.wire_pass_table.setItem(r, 4, QtWidgets.QTableWidgetItem("1" if row.get("skim") else "0"))
         self.bore_diameter_spin.setValue(float(params["passes"].get("bore_diameter", 0.0)))
         self.bore_pitch_spin.setValue(float(params["passes"].get("bore_pitch", 1.0)))
         self.bore_depth_spin.setValue(float(params["passes"].get("bore_depth", 0.0)))
@@ -1996,6 +2098,34 @@ class OperationDialog(QtWidgets.QDialog):
         self._apply_height_reset_state(key)
         self._on_changed()
 
+    def _on_wire_add_pass(self) -> None:
+        r = self.wire_pass_table.rowCount()
+        self.wire_pass_table.insertRow(r)
+        self.wire_pass_table.setItem(r, 0, QtWidgets.QTableWidgetItem("0.0"))
+        self.wire_pass_table.setItem(r, 1, QtWidgets.QTableWidgetItem(str(int(self.wire_offset_number_spin.value()) + r)))
+        self.wire_pass_table.setItem(r, 2, QtWidgets.QTableWidgetItem(self.wire_condition_edit.text() or "C1"))
+        self.wire_pass_table.setItem(r, 3, QtWidgets.QTableWidgetItem(str(self.wire_feed_spin.value())))
+        self.wire_pass_table.setItem(r, 4, QtWidgets.QTableWidgetItem("0"))
+        self._on_changed()
+
+    def _wire_pass_table_rows(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for r in range(self.wire_pass_table.rowCount()):
+            def cell(c: int) -> str:
+                it = self.wire_pass_table.item(r, c)
+                return it.text().strip() if it is not None else ""
+            try:
+                rows.append({
+                    "offset": float(cell(0) or 0.0),
+                    "d_number": int(float(cell(1) or 0)),
+                    "condition": cell(2) or "C1",
+                    "feed": max(0.01, float(cell(3) or 6.0)),
+                    "skim": cell(4).lower() in ("1", "true", "sim", "yes"),
+                })
+            except (TypeError, ValueError):
+                continue
+        return rows
+
     def _collect_params(self) -> dict[str, Any]:
         heights = {}
         for key, widgets in self._height_widgets.items():
@@ -2115,6 +2245,29 @@ class OperationDialog(QtWidgets.QDialog):
                 "peck_depth": float(self.peck_depth_spin.value()),
                 "chip_break_retract": float(self.chip_break_retract_spin.value()),
                 "drill_tip_through": bool(self.drill_tip_through_check.isChecked()),
+                "wire_diameter": float(self.wire_diameter_spin.value()),
+                "wire_gap": float(self.wire_gap_spin.value()),
+                "wire_stock": float(self.wire_stock_spin.value()),
+                "wire_compensation": str(self.wire_compensation_combo.currentData()),
+                "wire_offset_number": int(self.wire_offset_number_spin.value()),
+                "wire_condition": self.wire_condition_edit.text().strip() or "C1",
+                "wire_feed": float(self.wire_feed_spin.value()),
+                "wire_skim_passes": int(self.wire_skim_passes_spin.value()),
+                "wire_skim_offset": float(self.wire_skim_offset_spin.value()),
+                "wire_alternate_skim": bool(self.wire_alternate_check.isChecked()),
+                "wire_passes": self._wire_pass_table_rows(),
+                "wire_taper_angle": float(self.wire_taper_angle_spin.value()),
+                "wire_taper_mode": str(self.wire_taper_mode_combo.currentData()),
+                "wire_taper_reference": str(self.wire_taper_ref_combo.currentData()),
+                "wire_corner_treatment": str(self.wire_corner_treatment_combo.currentData()),
+                "wire_max_angle": float(self.wire_max_angle_spin.value()),
+                "wire_entry_type": str(self.wire_entry_type_combo.currentData()),
+                "wire_entry_radius": float(self.wire_entry_radius_spin.value()),
+                "wire_bridge": bool(self.wire_bridge_check.isChecked()),
+                "wire_bridge_length": float(self.wire_bridge_length_spin.value()),
+                "wire_bridge_stop": str(self.wire_bridge_stop_combo.currentData()),
+                "wire_nocore_stepover": float(self.wire_nocore_stepover_spin.value()),
+                "wire_nocore_max_passes": int(self.wire_nocore_max_passes_spin.value()),
             },
             "linking": {
                 "lead_in_type": str(self.lead_in_combo.currentData()),
@@ -2776,6 +2929,7 @@ class OperationDialog(QtWidgets.QDialog):
         is_3d = any((is_3d_parallel, is_3d_waterline, is_3d_roughing, is_3d_horizontal,
                      is_3d_scallop, is_3d_pencil, is_3d_rest))
         is_lathe = kind.startswith("lathe_")
+        is_wire = kind.startswith("wire_")
         is_lathe_face = kind == "lathe_face"
         is_lathe_profile = kind == "lathe_profile"
         is_lathe_bore = kind == "lathe_bore"
@@ -2784,8 +2938,8 @@ class OperationDialog(QtWidgets.QDialog):
         is_lathe_partoff = kind == "lathe_partoff"
         is_lathe_thread = kind == "lathe_thread"
         gform = getattr(self, "_geometry_form", None)
-        for attr, visible in (("side_combo", is_contour_like),
-                              ("direction_combo", is_contour_like or is_pocket or is_circle or is_adaptive
+        for attr, visible in (("side_combo", is_contour_like or is_wire),
+                              ("direction_combo", is_contour_like or is_pocket or is_circle or is_adaptive or is_wire
                                or is_3d_parallel or is_3d_waterline or is_3d_horizontal or is_3d_scallop or is_3d_rest),
                               ("compensation_combo", is_contour_like),
                               ("boundary_mode_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest),
@@ -2915,6 +3069,8 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "stock_axial_spin", None),
                               is_face or is_pocket or is_contour_like or is_circle or is_adaptive
                               or is_lathe_face or is_lathe_profile or is_lathe_bore)
+        if hasattr(self, "wire_group"):
+            self.wire_group.setVisible(is_wire)
         self._update_arrow_button()
 
     def _update_geometry_info(self, *_args: Any) -> None:
@@ -2940,7 +3096,7 @@ class OperationDialog(QtWidgets.QDialog):
                     "Para limitar a uma região, escolha Fronteira = Seleção."
                 )
         if hasattr(self, "select_contour_btn"):
-            self.select_contour_btn.setEnabled(kind in MILLING_KINDS and (kind != "mill_face" or facear_selection))
+            self.select_contour_btn.setEnabled((kind in MILLING_KINDS or kind.startswith("wire_")) and (kind != "mill_face" or facear_selection))
             if is_drill:
                 self.select_contour_btn.setText("Selecionar faces / furos…")
             elif kind == "mill_pocket_2d":

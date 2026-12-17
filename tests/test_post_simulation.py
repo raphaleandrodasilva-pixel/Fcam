@@ -217,7 +217,7 @@ class PostSimulationTest(unittest.TestCase):
         name = dup.Name
         self.assertTrue(camdoc.delete_operation(dup))
         self.assertIsNone(self.doc.getObject(name))
-        self.assertIn("ainda não foi implementada", tpv.generate_operation(camdoc.add_operation(
+        self.assertIn("Setup do tipo Fio", tpv.generate_operation(camdoc.add_operation(
             self.doc, "wire_contour", job=self.job, setup=self.setup, tool=self.tool))["error"])
 
 

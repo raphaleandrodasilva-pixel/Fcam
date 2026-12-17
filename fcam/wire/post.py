@@ -1,0 +1,196 @@
+"""Pós-processador Fanuc para erosão a fio (arquivo próprio, primeiro alvo Fanuc).
+
+Usa G92 (posição inicial), G01/G02/G03, G41/G42/G40 com D no controle,
+G51/G52/G50 para cônico, U/V em 4 eixos, M60 (enfiamento), M50 (corte do fio)
+e M00/M01 para a parada programada da ponte. Códigos de condição de corte e
+enfiamento variam por fabricante/modelo; a condição da tabela sai como
+comentário e pode ser ajustada no pós da máquina.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .. import operation_params as op
+from .. import operations
+from ..toolpath import operation_toolpath
+
+
+class WirePostError(RuntimeError):
+    """Falha ao gerar o G-code de fio."""
+
+
+def _num(value: float, decimals: int = 3) -> str:
+    text = f"{float(value):.{decimals}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    if text in ("-0", ""):
+        text = "0"
+    return text
+
+
+def _safe(text: str) -> str:
+    return str(text or "").replace("(", "[").replace(")", "]").replace("\n", " ").strip()
+
+
+def _validate_wire(operation: Any) -> dict[str, Any]:
+    kind = str(getattr(operation, "Kind", "") or "")
+    if not kind.startswith("wire_"):
+        raise WirePostError("Objeto selecionado não é uma operação de fio.")
+    status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
+    msg = str(getattr(operation, "StatusMessage", "") or "")
+    if status == "Erro":
+        raise WirePostError(
+            "A operação de fio está com erro e não pode gerar G-code."
+            + (f" Motivo: {msg}" if msg else "")
+        )
+    if status == "Desatualizada":
+        raise WirePostError("A operação de fio está desatualizada; regenere a trajetória antes de pós-processar.")
+    if status != "Gerada":
+        raise WirePostError("A operação de fio ainda não foi gerada; gere a trajetória antes de pós-processar.")
+    data = operation_toolpath(operation)
+    passes = data.get("wire_passes") if isinstance(data, dict) else None
+    if not isinstance(passes, list) or not passes:
+        raise WirePostError("A operação de fio não tem passadas para pós-processar.")
+    return data
+
+
+def _wire_pass_lines(pass_info: dict[str, Any], wire_meta: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    comp = str(pass_info.get("compensation", wire_meta.get("compensation", "control")))
+    code = str(pass_info.get("compensation_code", "") or "")
+    d_num = int(pass_info.get("compensation_d", pass_info.get("d_number", 0)) or 0)
+    cond = _safe(str(pass_info.get("condition", "C1") or "C1"))
+    feed = max(0.01, float(pass_info.get("feed", 6.0) or 6.0))
+    kind = str(pass_info.get("kind", "rough"))
+    d_txt = f" D{d_num:02d}" if comp == "control" else " CAM"
+    lines.append(
+        f"(PASSADA {kind.upper()} OFF {_num(pass_info.get('offset', 0.0))}{d_txt} "
+        f"COND {cond} DIR {str(pass_info.get('direction', 'ccw')).upper()})"
+    )
+    stop_before = str(pass_info.get("stop_before", "") or "")
+    if stop_before:
+        lines.append(f"{stop_before} (PARADA PROGRAMADA - PONTE)")
+    comp_active = False
+    # Nunca compensar duas vezes: no modo CAM não emite G41/G42/D.
+    if comp == "control" and code in ("G41", "G42"):
+        lines.append(f"{code} D{d_num:02d}")
+        comp_active = True
+    for mv in pass_info.get("moves", []):
+        mtype = str(mv.get("type", "cut"))
+        if mtype in ("rapid", "retract"):
+            lines.append(f"G00 X{_num(mv.get('x', 0.0))} Y{_num(mv.get('y', 0.0))}")
+            continue
+        if mtype in ("program_stop", "dwell"):
+            if mtype == "program_stop":
+                lines.append(str(mv.get("code", "M00")))
+            continue
+        x = float(mv.get("x", 0.0))
+        y = float(mv.get("y", 0.0))
+        uv = ""
+        if "u" in mv or "v" in mv:
+            uv = f" U{_num(mv.get('u', 0.0))} V{_num(mv.get('v', 0.0))}"
+        arc = str(mv.get("arc", "") or "")
+        if arc or mtype in ("arc_cw", "arc_ccw"):
+            g = "G02" if arc in ("cw", "arc_cw", "G02") or mtype == "arc_cw" else "G03"
+            i = float(mv.get("i", 0.0) or 0.0)
+            j = float(mv.get("j", 0.0) or 0.0)
+            lines.append(
+                f"{g} X{_num(x)} Y{_num(y)}{uv} I{_num(i)} J{_num(j)} F{_num(feed, 2)}"
+            )
+        else:
+            lines.append(f"G01 X{_num(x)} Y{_num(y)}{uv} F{_num(feed, 2)}")
+    if comp_active:
+        lines.append("G40")
+    return lines
+
+
+def wire_section_lines(operation: Any, index: int | None = None) -> list[str]:
+    data = _validate_wire(operation)
+    meta = data.get("wire") or {}
+    label = _safe(getattr(operation, "Label", "Operação"))
+    kind = str(getattr(operation, "Kind", "") or "")
+    prefix = f"{index}. " if index is not None else ""
+    lines = [f"({prefix}{label} - {_safe(operations.op_type_label(kind))})"]
+    setup_m = meta.get("setup") or {}
+    diam = float(meta.get("wire_diameter", 0.25) or 0.25)
+    lines.append(
+        f"(FIO D{_num(diam)} GAP {_num(meta.get('gap', 0.0))} "
+        f"ESP {_num(setup_m.get('thickness', 0.0))} GUIAS Z{_num(setup_m.get('guide_upper', 0.0))}/"
+        f"Z{_num(setup_m.get('guide_lower', 0.0))})"
+    )
+    g92 = meta.get("g92") or [0.0, 0.0]
+    lines.append(f"G92 X{_num(g92[0])} Y{_num(g92[1])}")
+    lines.append("M60 (ENFIAR FIO)")
+    taper = float(meta.get("taper_angle", 0.0) or 0.0)
+    taper_on = False
+    if taper > 1e-9 or kind == "wire_taper":
+        mode = str(meta.get("taper_mode", "inward") or "inward")
+        # G51 = cônico para dentro / referência superior; G52 = para fora / alternativa
+        gcode = "G51" if mode != "outward" else "G52"
+        lines.append(f"{gcode} A{_num(taper)}")
+        taper_on = True
+    for pass_info in data.get("wire_passes", []):
+        lines.extend(_wire_pass_lines(pass_info, meta))
+    if taper_on:
+        lines.append("G50")
+    lines.append("M50 (CORTAR FIO)")
+    return lines
+
+
+def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None) -> str:
+    data = _validate_wire(operation)
+    meta = data.get("wire") or {}
+    label = _safe(getattr(operation, "Label", "Fcam Fio"))
+    kind = str(getattr(operation, "Kind", "") or "")
+    if program_number is None:
+        digits = "".join(ch for ch in str(getattr(operation, "Label", "")) if ch.isdigit())
+        program_number = int(digits[:4]) if digits else 1
+    program_number = max(1, min(9999, int(program_number)))
+    lines = ["%"]
+    lines.append(f"O{program_number:04d} ({label})")
+    lines.append(f"({_safe(operations.op_type_label(kind))} - Fcam CAM FIO)")
+    lines.append("G21 G17 G49 G80 G90 G94")
+    lines.extend(wire_section_lines(operation))
+    lines.append("G00 X0 Y0")
+    lines.append("M30")
+    lines.append("%")
+    return "\n".join(lines) + "\n"
+
+
+def write_wire_gcode(operation: Any, path: str, *, program_number: int | None = None) -> str:
+    text = fanuc_wire_gcode(operation, program_number=program_number)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return text
+
+
+def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
+                       program_number: int | None = None) -> str:
+    ops = list(operations_list or [])
+    if not ops:
+        raise WirePostError("Nenhuma operação de fio selecionada para pós-processar.")
+    if program_number is None:
+        digits = "".join(ch for ch in str(getattr(job, "Label", "") or "") if ch.isdigit())
+        if not digits:
+            for o in ops:
+                digits = "".join(ch for ch in str(getattr(o, "Label", "")) if ch.isdigit())
+                if digits:
+                    break
+        program_number = int(digits[:4]) if digits else 1
+    program_number = max(1, min(9999, int(program_number)))
+    label = _safe(getattr(job, "Label", "Programa Fio") or "Programa Fio")
+    lines = ["%", f"O{program_number:04d} ({label})", f"({len(ops)} OPERACAO(OES) - Fcam CAM FIO)",
+             "G21 G17 G49 G80 G90 G94"]
+    for idx, operation in enumerate(ops, start=1):
+        lines.extend(wire_section_lines(operation, index=idx))
+    lines.extend(["G00 X0 Y0", "M30", "%"])
+    return "\n".join(lines) + "\n"
+
+
+def write_wire_program(operations_list: Any, path: str, *, job: Any | None = None,
+                       program_number: int | None = None) -> str:
+    text = fanuc_wire_program(operations_list, job=job, program_number=program_number)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return text

@@ -1322,11 +1322,12 @@ class DrillToolpathTest(unittest.TestCase):
                          ("rapid", 18.0, 4.0, clearance))
 
     def test_unsupported_family_generation_message(self):
+        # Estratégia de fio exige setup de fio (Wire); em setup de fresamento falha claro.
         params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool))
         op = camdoc.add_operation(self.doc, "wire_contour", job=self.job, setup=self.setup, tool=self.tool, parameters=params)
         res = tpv.generate_operation(op)
         self.assertFalse(res["ok"])
-        self.assertIn("ainda não foi implementada", res["error"])
+        self.assertIn("Setup do tipo Fio", res["error"])
 
     def test_cylindrical_face_detection_same_diameter_and_depth(self):
         # Face cilíndrica do furo Ø6 detecta o furo com topo e fundo pela geometria.

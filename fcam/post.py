@@ -39,6 +39,12 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
             return fanuc_lathe_gcode(operation, program_number=program_number)
         except LathePostError as exc:
             raise PostError(str(exc)) from exc
+    if kind.startswith("wire_"):
+        from .wire.post import WirePostError, fanuc_wire_gcode
+        try:
+            return fanuc_wire_gcode(operation, program_number=program_number)
+        except WirePostError as exc:
+            raise PostError(str(exc)) from exc
     if not kind:
         raise PostError("Objeto selecionado não é uma operação CAM.")
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
@@ -208,9 +214,16 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
 
 
 def write_gcode(operation: Any, path: str, *, program_number: int | None = None) -> str:
-    if str(getattr(operation, "Kind", "") or "").startswith("lathe_"):
+    kind = str(getattr(operation, "Kind", "") or "")
+    if kind.startswith("lathe_"):
         from .lathe.post import write_lathe_gcode
         return write_lathe_gcode(operation, path, program_number=program_number)
+    if kind.startswith("wire_"):
+        from .wire.post import WirePostError, write_wire_gcode
+        try:
+            return write_wire_gcode(operation, path, program_number=program_number)
+        except WirePostError as exc:
+            raise PostError(str(exc)) from exc
     text = fanuc_gcode(operation, program_number=program_number)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -223,6 +236,12 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
     label = str(getattr(operation, "Label", "Operação"))
     if not kind:
         raise PostError(f"{label}: objeto selecionado não é uma operação CAM.")
+    if kind.startswith("wire_"):
+        from .wire.post import WirePostError, wire_section_lines
+        try:
+            return wire_section_lines(operation, index=index)
+        except WirePostError as exc:
+            raise PostError(str(exc)) from exc
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
     message = str(getattr(operation, "StatusMessage", "") or "")
     if status == "Erro":
@@ -380,6 +399,12 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     if not ops:
         raise PostError("Nenhuma operação selecionada para pós-processar.")
     kinds = [str(getattr(o, "Kind", "") or "") for o in ops]
+    if all(k.startswith("wire_") for k in kinds):
+        from .wire.post import WirePostError, fanuc_wire_program
+        try:
+            return fanuc_wire_program(ops, job=job, program_number=program_number)
+        except WirePostError as exc:
+            raise PostError(str(exc)) from exc
     if all(k.startswith("lathe_") for k in kinds):
         from .lathe.post import LathePostError, fanuc_lathe_program
         try:
@@ -388,6 +413,8 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
             raise PostError(str(exc)) from exc
     if any(k.startswith("lathe_") for k in kinds):
         raise PostError("Não misture operações de fresamento e torneamento no mesmo programa; gere arquivos separados.")
+    if any(k.startswith("wire_") for k in kinds) and not all(k.startswith("wire_") for k in kinds):
+        raise PostError("Não misture operações de fio e fresamento no mesmo programa; gere arquivos separados.")
     # Valida todas antes de gerar qualquer saída (não sai programa parcial).
     sections: list[tuple[Any, list[str]]] = []
     for idx, operation in enumerate(ops, start=1):
@@ -423,6 +450,9 @@ def write_program(operations_list: Any, path: str, *, job: Any | None = None,
     if ops and all(str(getattr(o, "Kind", "") or "").startswith("lathe_") for o in ops):
         from .lathe.post import write_lathe_program
         return write_lathe_program(ops, path, job=job, program_number=program_number)
+    if ops and all(str(getattr(o, "Kind", "") or "").startswith("wire_") for o in ops):
+        from .wire.post import write_wire_program
+        return write_wire_program(ops, path, job=job, program_number=program_number)
     text = fanuc_program(operations_list, job=job, program_number=program_number)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)

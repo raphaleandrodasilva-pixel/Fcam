@@ -157,11 +157,15 @@ def build_path(operation: Any, moves: list[dict[str, Any]] | None = None,
             g = point_on_move(mv, prev, t, origin_t)
             p_global_prev = point_on_move(mv, prev, 0.0, origin_t)
             wcs = (g[0] - origin_t[0], g[1] - origin_t[1], g[2] - origin_t[2])
-            points.append({
+            pt_item = {
                 "index": len(points), "x": round(wcs[0], 6), "y": round(wcs[1], 6), "z": round(wcs[2], 6),
                 "global": g, "move": mi, "t": t,
                 "type": str(mv.get("type", "cut")), "feed": mv.get("feed"),
-            })
+            }
+            for extra_key in ("guide_upper", "guide_lower", "top_xy", "bottom_xy", "u", "v", "pass_index", "code"):
+                if extra_key in mv:
+                    pt_item[extra_key] = mv.get(extra_key)
+            points.append(pt_item)
             if len(points) >= 2:
                 p0 = points[-2]
                 segments.append({
@@ -242,6 +246,12 @@ def move_info(operation: Any, move_index: int, point_index: int, total_points: i
         row = rows[0] if rows else {}
         feed = float(row.get("feed_per_rev", data.get("feed_per_rev", 0.2)) or 0.2)
         rpm = int(row.get("rpm", 0) or 0) or int(data.get("rpm", 0) or 0) or rpm
+    if kind.startswith("wire_"):
+        feed = float(params.get("passes", {}).get("wire_feed", 6.0) or 6.0)
+        rpm = 0
+        if not tool:
+            wd = float(params.get("passes", {}).get("wire_diameter", 0.25) or 0.25)
+            tool = {"name": f"Fio Ø{wd:g}", "diameter": wd, "number": 0}
     if move_index < 0:
         move_index = 0
     mv = moves[min(move_index, len(moves) - 1)] if moves else {}
@@ -254,7 +264,7 @@ def move_info(operation: Any, move_index: int, point_index: int, total_points: i
     tool_label = str(tool.get("name", getattr(tool_obj, "ToolName", "") if tool_obj is not None else "") or "—")
     return {
         "operation": str(getattr(operation, "Label", "Operação")),
-        "family": "turning" if kind.startswith("lathe_") else "milling",
+        "family": "turning" if kind.startswith("lathe_") else ("wire" if kind.startswith("wire_") else "milling"),
         "tool": tool_label,
         "tool_number": int(getattr(tool_obj, "Number", tool.get("number", 0)) or 0),
         "tool_diameter": float(tool.get("diameter", 0.0) or 0.0),

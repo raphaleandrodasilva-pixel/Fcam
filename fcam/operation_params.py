@@ -81,6 +81,37 @@ THREAD_MODES: dict[str, str] = {
     "external": "Externa",
 }
 
+WIRE_COMPENSATIONS: dict[str, str] = {
+    "control": "No controle (G41/G42 + D)",
+    "cam": "Calculado no CAM",
+}
+
+WIRE_TAPER_MODES: dict[str, str] = {
+    "inward": "Para dentro",
+    "outward": "Para fora",
+}
+
+WIRE_TAPER_REFS: dict[str, str] = {
+    "upper": "Plano superior",
+    "lower": "Plano inferior",
+}
+
+WIRE_CORNER_TREATMENTS: dict[str, str] = {
+    "sharp": "Aresta viva",
+    "conical": "Cônica",
+}
+
+WIRE_ENTRY_TYPES: dict[str, str] = {
+    "none": "Sem entrada",
+    "line": "Reta a partir do furo",
+    "arc": "Arco a partir do furo",
+}
+
+WIRE_BRIDGE_STOPS: dict[str, str] = {
+    "M00": "M00 (parada obrigatória)",
+    "M01": "M01 (parada opcional)",
+}
+
 DRILL_TEMPLATES: dict[str, str] = {
     "custom": "Personalizado",
     "spot_drill": "Centro + furo (spot)",
@@ -259,6 +290,30 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "pencil_depth": 0.0,
         "rest_previous_diameter": 0.0,
         "rest_threshold": 0.05,
+        # Fio (erosão) — Parte 4
+        "wire_diameter": 0.25,
+        "wire_gap": 0.03,
+        "wire_stock": 0.1,
+        "wire_skim_passes": 2,
+        "wire_skim_offset": 0.02,
+        "wire_alternate_skim": True,
+        "wire_compensation": "control",
+        "wire_offset_number": 1,
+        "wire_condition": "C1",
+        "wire_feed": 6.0,
+        "wire_passes": [],
+        "wire_taper_angle": 0.0,
+        "wire_taper_mode": "inward",
+        "wire_taper_reference": "upper",
+        "wire_corner_treatment": "sharp",
+        "wire_max_angle": 30.0,
+        "wire_nocore_stepover": 2.0,
+        "wire_nocore_max_passes": 60,
+        "wire_entry_type": "line",
+        "wire_entry_radius": 2.0,
+        "wire_bridge": False,
+        "wire_bridge_length": 3.0,
+        "wire_bridge_stop": "M00",
     },
     "linking": {
         "lead_in_type": "arc",
@@ -304,6 +359,9 @@ _INT_FIELDS = {
     ("passes", "lathe_thread_chamfer"),
     ("passes", "lathe_thread_spring_passes"),
     ("passes", "engrave_passes"),
+    ("passes", "wire_skim_passes"),
+    ("passes", "wire_offset_number"),
+    ("passes", "wire_nocore_max_passes"),
 }
 _FLOAT_FIELDS = {
     ("cutting", "feed_per_tooth"),
@@ -367,6 +425,16 @@ _FLOAT_FIELDS = {
     ("passes", "pencil_depth"),
     ("passes", "rest_previous_diameter"),
     ("passes", "rest_threshold"),
+    ("passes", "wire_diameter"),
+    ("passes", "wire_gap"),
+    ("passes", "wire_stock"),
+    ("passes", "wire_skim_offset"),
+    ("passes", "wire_feed"),
+    ("passes", "wire_taper_angle"),
+    ("passes", "wire_max_angle"),
+    ("passes", "wire_nocore_stepover"),
+    ("passes", "wire_entry_radius"),
+    ("passes", "wire_bridge_length"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -536,6 +604,39 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     params["passes"]["lathe_groove_finish"] = bool(params["passes"].get("lathe_groove_finish", True))
     params["passes"]["rest_machining"] = bool(params["passes"].get("rest_machining", False))
     params["passes"]["pre_drill_entry"] = bool(params["passes"].get("pre_drill_entry", False))
+    params["passes"]["wire_alternate_skim"] = bool(params["passes"].get("wire_alternate_skim", True))
+    params["passes"]["wire_bridge"] = bool(params["passes"].get("wire_bridge", False))
+    # Tabela por passada do fio (lista JSON): valida forma básica aqui.
+    wp = params["passes"].get("wire_passes")
+    if isinstance(wp, list):
+        clean_wp = []
+        for row in wp:
+            if not isinstance(row, dict):
+                continue
+            try:
+                clean_wp.append({
+                    "offset": max(0.0, float(row.get("offset", 0.0) or 0.0)),
+                    "d_number": max(0, int(row.get("d_number", 0) or 0)),
+                    "condition": str(row.get("condition", "C1") or "C1"),
+                    "feed": max(0.01, float(row.get("feed", 6.0) or 6.0)),
+                    "skim": bool(row.get("skim", False)),
+                    "direction": str(row.get("direction", "climb") or "climb"),
+                })
+            except (TypeError, ValueError):
+                continue
+        params["passes"]["wire_passes"] = clean_wp
+    else:
+        params["passes"]["wire_passes"] = []
+    for key, options in (("wire_compensation", WIRE_COMPENSATIONS),
+                         ("wire_taper_mode", WIRE_TAPER_MODES),
+                         ("wire_taper_reference", WIRE_TAPER_REFS),
+                         ("wire_corner_treatment", WIRE_CORNER_TREATMENTS),
+                         ("wire_entry_type", WIRE_ENTRY_TYPES),
+                         ("wire_bridge_stop", WIRE_BRIDGE_STOPS)):
+        if params["passes"].get(key) not in options:
+            params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
+    if not str(params["passes"].get("wire_condition", "") or "").strip():
+        params["passes"]["wire_condition"] = "C1"
     params["passes"]["tab_positions"] = str(params["passes"].get("tab_positions", "") or "")
     for group, key in (("geometry", "side"), ("geometry", "direction"), ("geometry", "compensation"),
                        ("geometry", "boundary_mode"), ("geometry", "tool_position"),
@@ -937,6 +1038,59 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
                         f"Ponto de {label}: escolha um ponto no modelo com “Escolher no modelo…” "
                         "ou use coordenada absoluta."
                     )
+    # Fio (erosão)
+    if float(passes.get("wire_diameter", 0.25)) <= 0.0:
+        errors.append("O diâmetro do fio precisa ser maior que zero.")
+    if float(passes.get("wire_gap", 0.03)) < 0.0:
+        errors.append("A folga de faísca (gap) do fio não pode ser negativa.")
+    if float(passes.get("wire_stock", 0.1)) < 0.0:
+        errors.append("O sobremetal do fio não pode ser negativo.")
+    if int(passes.get("wire_skim_passes", 2)) < 0 or int(passes.get("wire_skim_passes", 2)) > 20:
+        errors.append("As passadas de acabamento do fio precisam estar entre 0 e 20.")
+    if float(passes.get("wire_skim_offset", 0.02)) < 0.0:
+        errors.append("O offset das passadas de acabamento do fio não pode ser negativo.")
+    if int(passes.get("wire_offset_number", 1)) < 0 or int(passes.get("wire_offset_number", 1)) > 999:
+        errors.append("O número D do fio precisa estar entre 0 e 999.")
+    if float(passes.get("wire_feed", 6.0)) <= 0.0:
+        errors.append("O avanço do fio precisa ser maior que zero.")
+    if not str(passes.get("wire_condition", "C1") or "").strip():
+        errors.append("Informe a condição de corte do fio.")
+    if passes.get("wire_compensation", "control") not in WIRE_COMPENSATIONS:
+        errors.append("Modo de compensação do fio inválido.")
+    if passes.get("wire_taper_mode", "inward") not in WIRE_TAPER_MODES:
+        errors.append("Modo do cônico do fio inválido.")
+    if passes.get("wire_taper_reference", "upper") not in WIRE_TAPER_REFS:
+        errors.append("Plano de referência do cônico do fio inválido.")
+    if passes.get("wire_corner_treatment", "sharp") not in WIRE_CORNER_TREATMENTS:
+        errors.append("Tratamento de canto do fio inválido.")
+    if passes.get("wire_entry_type", "line") not in WIRE_ENTRY_TYPES:
+        errors.append("Tipo de entrada do fio inválido.")
+    if passes.get("wire_bridge_stop", "M00") not in WIRE_BRIDGE_STOPS:
+        errors.append("Parada programada da ponte do fio inválida.")
+    if not (0.0 <= float(passes.get("wire_taper_angle", 0.0)) < 89.0):
+        errors.append("O ângulo do cônico do fio precisa estar entre 0° e 89°.")
+    if not (0.0 < float(passes.get("wire_max_angle", 30.0)) <= 90.0):
+        errors.append("O ângulo máximo da máquina de fio precisa estar entre 0° e 90°.")
+    if float(passes.get("wire_nocore_stepover", 2.0)) <= 0.0:
+        errors.append("O passo dos offsets sem retalho precisa ser maior que zero.")
+    if int(passes.get("wire_nocore_max_passes", 60)) < 1:
+        errors.append("O número máximo de offsets sem retalho precisa ser pelo menos 1.")
+    if float(passes.get("wire_entry_radius", 2.0)) < 0.0:
+        errors.append("O raio da entrada em arco do fio não pode ser negativo.")
+    if float(passes.get("wire_bridge_length", 3.0)) < 0.0:
+        errors.append("O comprimento da ponte do fio não pode ser negativo.")
+    for ri, row in enumerate(passes.get("wire_passes", []) or []):
+        if not isinstance(row, dict):
+            errors.append(f"Passada {ri + 1} da tabela do fio inválida.")
+            continue
+        if float(row.get("offset", 0.0)) < 0.0:
+            errors.append(f"Passada {ri + 1} do fio: offset não pode ser negativo.")
+        if float(row.get("feed", 0.0)) <= 0.0:
+            errors.append(f"Passada {ri + 1} do fio: avanço precisa ser maior que zero.")
+        if int(row.get("d_number", 0)) < 0 or int(row.get("d_number", 0)) > 999:
+            errors.append(f"Passada {ri + 1} do fio: número D inválido.")
+        if not str(row.get("condition", "") or "").strip():
+            errors.append(f"Passada {ri + 1} do fio: condição de corte vazia.")
     return errors
 
 

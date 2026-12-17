@@ -65,6 +65,8 @@ class SimInfoBar(QtWidgets.QWidget):
         if family == "turning":
             # No torno: X em diâmetro (2 x raio) e Z ao longo do eixo.
             coords = f"X {2.0 * float(wcs[0]):.3f}  Z {float(wcs[2]):.3f}"
+        elif family == "wire":
+            coords = f"X {float(wcs[0]):.3f}  Y {float(wcs[1]):.3f}"
         else:
             coords = f"X {float(wcs[0]):.3f}  Y {float(wcs[1]):.3f}  Z {float(wcs[2]):.3f}"
         self.labels["coords"].setText(coords)

@@ -287,6 +287,19 @@ class FcamSetup:
         ensure("App::PropertyFloat", "SafeX", "Plano seguro em X do torno (raio, mm)")
         ensure("App::PropertyFloat", "StockFaceOffset", "Sobremetal na face do bruto para torneamento (mm)")
         ensure("App::PropertyFloat", "ChuckPlane", "Plano do chuck (mm)")
+        # Setup de fio (erosão): espessura, zero e planos dos guias.
+        if not hasattr(obj, "WireThickness"):
+            obj.addProperty("App::PropertyFloat", "WireThickness", "Wire", "Espessura da peça no fio (mm)")
+            obj.WireThickness = 20.0
+        if not hasattr(obj, "WireZeroZ"):
+            obj.addProperty("App::PropertyFloat", "WireZeroZ", "Wire", "Zero de Z da peça no fio (mm)")
+            obj.WireZeroZ = 0.0
+        if not hasattr(obj, "WireGuideUpperZ"):
+            obj.addProperty("App::PropertyFloat", "WireGuideUpperZ", "Wire", "Plano Z do guia superior do fio (mm)")
+            obj.WireGuideUpperZ = 30.0
+        if not hasattr(obj, "WireGuideLowerZ"):
+            obj.addProperty("App::PropertyFloat", "WireGuideLowerZ", "Wire", "Plano Z do guia inferior do fio (mm)")
+            obj.WireGuideLowerZ = -25.0
         ensure("App::PropertyInteger", "ProgramNumber", "Número do programa NC")
         ensure("App::PropertyString", "ProgramComment", "Comentário do programa NC")
         ensure("App::PropertyLink", "ToolsGroup", "Pasta de ferramentas do setup")

@@ -182,6 +182,14 @@ TOOL_TYPES: dict[str, dict[str, Any]] = {
                      "flute_length": 20.0, "overall_length": 80.0, "shank_diameter": 8.0,
                      "flutes": 2, "tip_orientation": 3},
     },
+    "wire": {
+        "label": "Fio (erosão)",
+        "category": "wire",
+        "icon": "wire_contour",
+        "fields": ["diameter", "flute_length", "overall_length", "shank_diameter"],
+        "defaults": {"diameter": 0.25, "flute_length": 20.0, "overall_length": 60.0,
+                     "shank_diameter": 0.25},
+    },
 }
 
 MATERIALS: dict[str, str] = {

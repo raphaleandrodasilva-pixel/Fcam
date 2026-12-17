@@ -1175,6 +1175,11 @@ def main_ribbon_family_filter():
             for op_type in ("Turning", "Wire", "Milling"):
                 sd = setup_editor.SetupDialog(doc, job, None, default_operation_type=op_type)
                 assert sd.op_type_combo.currentData() == op_type, (op_type, sd.op_type_combo.currentData())
+                assert sd.wire_group.isHidden() == (op_type != "Wire"), (op_type, sd.wire_group.isHidden())
+                if op_type == "Wire":
+                    assert sd.wire_thickness_spin.value() > 0
+                    assert sd.wire_guide_upper_spin.value() > sd.wire_zero_z_spin.value()
+                    assert sd.wire_guide_lower_spin.value() < sd.wire_zero_z_spin.value()
                 sd._dirty = False
                 sd.reject()
                 app.processEvents()
@@ -1206,6 +1211,37 @@ def main_ribbon_family_filter():
             kinds2 = [dialog2.kind_combo.itemData(i) for i in range(dialog2.kind_combo.count())]
             assert all(operations.op_family(k) == "milling" for k in kinds2)
             dialog2.close()
+            # Painel de fio: campos de tecnologia, tabela por passada e setup de fio.
+            wt = models.empty_tool("wire")
+            wt.update({"name": "Fio 0,25 UI", "number": 77, "diameter": 0.25})
+            wire_tool = camdoc.add_tool(doc, wt, job, setup=wire_setup)
+            wd = operation_editor.OperationDialog(
+                doc, job, None, initial_kind="wire_contour", family="wire", freecad_gui=None,
+            )
+            wd.show()
+            wd.tabs.setCurrentIndex(3)
+            app.processEvents()
+            wkinds = [wd.kind_combo.itemData(i) for i in range(wd.kind_combo.count())]
+            assert set(wkinds) == {"wire_contour", "wire_nocore", "wire_taper", "wire_4axis"}, wkinds
+            wsetups = [wd.setup_combo.itemData(i) for i in range(wd.setup_combo.count())
+                       if wd.setup_combo.itemData(i)]
+            assert wsetups == [wire_setup.Name], wsetups
+            assert wd.wire_group.isVisible(), "grupo de fio deve aparecer no painel"
+            assert wd.select_contour_btn.isEnabled()
+            wd.wire_diameter_spin.setValue(0.30)
+            wd.wire_gap_spin.setValue(0.04)
+            wd.wire_compensation_combo.setCurrentIndex(wd.wire_compensation_combo.findData("cam"))
+            wd.wire_bridge_check.setChecked(True)
+            wd.wire_pass_table.setRowCount(0)
+            wd.wire_skim_passes_spin.setValue(1)
+            wd._on_wire_add_pass()
+            wp = wd._collect_params()["passes"]
+            assert abs(wp["wire_diameter"] - 0.30) < 1e-9
+            assert wp["wire_compensation"] == "cam"
+            assert wp["wire_bridge"] is True and len(wp["wire_passes"]) == 1
+            wd.close()
+            app.processEvents()
+            assert wire_tool is not None
             # Comando de estratégia troca o setup ativo incompatível pelo compatível existente.
             job.ActiveSetup = mill_setup
             captured = []

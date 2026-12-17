@@ -34,8 +34,10 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 3 — P4 | FEITO (com fallback seguro; OCL real do snap segfaulta neste ambiente) | Drop-cutter/waterline chamam OpenCamLib quando disponível; aviso na tela quando falta/instável; comparação rampa 0,354 / 1,5 testada. |
 | Parte 3 — P5 | FEITO (parcial em desempenho: area C++ usado com cache por seção; geometrias simples ainda gastam ~4 s por região no snap) | `area.Adaptive2d` real no Adaptive 2D e nas cavidades do desbaste 3D; várias regiões e ilhas; fallback com aviso. |
 | Parte 3 — P6 | FEITO PARCIAL (pré-furação, tolerância/suavização, rest 2D por cantos + passe radial, arcos G2/G3, compensação Trace/Engrave, Scallop variável; itens 3D sem normal de superfície/booleano completo) | Detalhes e limites em “Parte 3 — P6”. |
-| Parte 4 — W1 | NÃO FEITO | — |
-| Parte 4 — W2/W3/W4 | NÃO FEITO | — |
+| Parte 4 — W1 | FEITO (parcial em tratamento visual/código de condição da máquina) | Setup Wire (espessura, zero, guias), contorno 2 eixos fechado/aberto, interno/externo, furo de entrada, reta/arco, offset = raio+gap+sobremetal, controle G41/G42+D ou CAM (nunca os dois), skims alternados, ponte com parada e corte final, aviso de canto, pós Fanuc de fio. |
+| Parte 4 — W2 | FEITO PARCIAL (canto cônico só registrado, sem geometria dedicada) | Cônico de ângulo constante para dentro/fora, referência superior/inferior; diferença entre planos = espessura × tan(ângulo); G51/G52/G50 no pós. |
+| Parte 4 — W3 | FEITO (sincronismo escolhido por coordenada/automático; sem seletor visual dedicado) | Perfis inferior/superior em XY, sincronismo, U/V no pós, verificação do ângulo máximo da máquina. |
+| Parte 4 — W4 | FEITO | Offsets concêntricos até consumir o miolo, passo limitado para sobrepor o corte, laço central final, sem peça solta. |
 
 ## Diário de execução
 
@@ -573,6 +575,114 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   testado no commit `c755778` (Parte 2); nenhuma pendência de V3 foi encontrada
   ao revisar os testes `tests/test_sim.py`. A sequência segue para a Parte 4
   (fio: W1–W4 e pós).
+
+### Parte 4 — Fio (W1–W4) e pós Fanuc de fio (FEITO, com parciais declarados)
+
+**Feito**
+- **Setup Wire**: `FcamSetup` ganhou `WireThickness`, `WireZeroZ`,
+  `WireGuideUpperZ`, `WireGuideLowerZ` (PropertyFloat, aceitam negativos); o
+  `SetupDialog` mostra o grupo “Fio (erosão)” só para `OperationType == Wire`
+  e salva/reabre os campos; padrão 20 mm de espessura, zero Z=0, guias +30/
+  -25 mm. `wire` foi adicionado aos tipos de ferramenta (biblioteca/ícone).
+- **Núcleo `fcam/wire/`**:
+  - `geo.py`: contexto do setup, resolução de contornos (face/aresta/sketch),
+    offsets 2D (o mesmo OCCT do restante), amostragem/arcos por comprimento,
+    sincronização de perfis (preservando cantos correspondentes e ponto de
+    sincronismo), entrada/saída reta ou em arco a partir do furo, detecção de
+    raio de arco menor que o offset para aviso de canto.
+  - `toolpath.py`: gera `wire_contour`, `wire_taper`, `wire_4axis` e
+    `wire_nocore` no formato neutro (moves com `x,y,z`, `top_xy`, `bottom_xy`,
+    `guide_upper`, `guide_lower` e U/V), com `wire_passes` por passada
+    (offset total, sobremetal, D, condição, avanço, direção, compensação) e
+    `wire` com metadados do setup/tecnologia.
+  - **W1**: contorno fechado/aberto; `side` inside/outside; furo de passagem
+    por `geometry.start_hole` ou `linking.entry` absoluto; entrada/saída reta
+    ou arco; offset total = diâmetro/2 + gap + sobremetal da passada; no
+    controle o percurso é nominal e o pós emite G41/G42 + D (cada passada com
+    D diferente); no CAM o percurso é deslocado e o pós não emite G41/G42/D
+    (nunca os dois); `wire_skim_passes` com `wire_alternate_skim` alterna o
+    sentido; `wire_passes` opcional sobrescreve a tabela; ponte de retenção
+    (`wire_bridge`, comprimento, `M00`/`M01`, corte final em passada separada
+    “bridge”); aviso de canto “Raio interno ... menor que o offset ...”.
+  - **W2**: `wire_taper` com ângulo constante, `wire_taper_mode` inward/outward
+    e `wire_taper_reference` upper/lower; diferença horizontal entre os planos
+    superior/inferior = espessura × tan(ângulo); guias extrapolados pela mesma
+    reta; `wire_max_angle` valida o ângulo; `wire_corner_treatment` registrado
+    (sharp/conical) e propagado ao resultado/pós.
+  - **W3**: `wire_4axis` com perfis superior/inferior (`upper_refs`/`lower_refs`
+    ou dois contornos selecionados), sincronização por `sync_point` ou escolha
+    automática que minimiza distâncias preservando cantos, cálculo do ângulo
+    máximo entre perfis na espessura e erro se exceder `wire_max_angle`;
+    movimentos levam U/V (diferença para o perfil superior) e o pós emite
+    `G01 ... U.. V..`.
+  - **W4**: `wire_nocore` gera offsets concêntricos internos; o passo é
+    limitado a 1,9 × (raio do fio + gap) para sobrepor o corte, continuando
+    até o offset falhar, e acrescenta um laço central final; resultado traz
+    `core_consumed`, `offsets`, `nocore_stepover` e passada “core”.
+- **Pós Fanuc de fio** (`fcam/wire/post.py`, arquivo próprio):
+  - `fanuc_wire_gcode`, `write_wire_gcode`, `fanuc_wire_program`,
+    `write_wire_program`; integrado a `fcam/post.py` (`fanuc_gcode`,
+    `write_gcode`, `fanuc_program`, `write_program`).
+  - Emite `G92 X Y` inicial, `M60` (enfiamento), `G01/G02/G03` (arcos de
+    entrada com I/J), `G41/G42 D` e `G40` só no modo controle, `G51`/`G52`
+    (`A` ângulo) e `G50` para cônico, `U/V` em 4 eixos, `M00`/`M01` antes da
+    passada da ponte, `M50` (cortar fio), `M30`; condição da máquina sai em
+    comentário por passada (códigos variam por fabricante/modelo).
+- **Operações de fio habilitadas**: `implemented: True` em `operations.py`;
+  botões da aba Fio deixam de ficar “em desenvolvimento”. `OperationDialog`
+  ganhou grupo “Fio (erosão)” na aba Passes (diâmetro, gap, sobremetal,
+  compensação controle/CAM, D inicial, condição, avanço, skims/alternância,
+  cônico, canto, ângulo máximo, entrada, ponte/parada, no-core, tabela por
+  passada editável com adicionar passada) e visibilidade por estratégia.
+- **Simulação de fio**: `Simulation3DSession` detecta `wire_*`, não cria
+  heightmap, desenha guias superior/inferior (cilindros) e o fio como linha
+  entre os guias a cada ponto (usando `guide_upper`/`guide_lower` dos moves);
+  o clique/navegação continua sendo o mesmo `sim.path` da Parte 2; barra de
+  informação mostra X/Y e o fio em vez de rpm.
+- **Testes**: `tests/test_wire.py` (quadrado 20x20 interno com offset,
+  cantos/aviso, 3 passadas com D diferentes e skims alternados, compensação
+  controle x CAM sem dupla compensação, entrada/saída em arco pelo furo,
+  ponte de 4 mm com M00 e passada separada, cônico 2° com diferença = 20 ×
+  tan 2°, recusa de ângulo acima da máquina, 4 eixos com sincronismo e U/V,
+  recusa de ângulo 4 eixos acima do limite, no-core com miolo consumido,
+  caminho/clique da simulação, cena de fio entre guias, persistência em
+  `.FCStd` do setup e operação). Suíte completa: 113 testes OK (~148 s +
+  persistência); `scripts/test_ui.sh` OK (inclui grupo de fio no painel e no
+  setup); `scripts/test_gui.sh` OK.
+
+**Parcial / não feito**
+- **W1**: “tratamento de canto” do contorno 2 eixos é aviso quando há arco
+  menor que o offset; cantos vivos são resolvidos pelo próprio offset de
+  arame, sem construir raio de canto dedicado. A condição de corte sai como
+  comentário (não como código M/S específico da máquina, que varia por
+  fabricante/modelo — o próprio documento pede conferir no manual).
+- **W2**: o canto cônico (`sharp`/`conical`) é registrado e propagado, mas não
+  altera a geometria do percurso cônico (não há arcos de compensação de canto
+  modelados).
+- **W3**: o ponto de sincronismo pode ser dado em `geometry.sync_point`
+  (coordenada XY no WCS) ou automático; não há ainda um botão no painel para
+  clicar o ponto de sincronismo no modelo (o diálogo permite selecionar os
+  perfis pelo contorno).
+- **W4**: o passo é reduzido automaticamente para não deixar miolo solto;
+  se `wire_nocore_max_passes` for atingido antes, o resultado avisa e
+  `core_consumed` fica falso.
+- **Simulação**: desenho do fio/guias validado com cena simulada e caminho
+  clicável; não foi gerada captura de tela da simulação de fio (as capturas
+  novas desta rodada são das três abas da faixa).
+
+**Decisões**
+- Arame calculado no CAM vs controle: no modo CAM o percurso recebe o offset e
+  o pós omite G41/G42/D; no modo controle o percurso é nominal e cada passada
+  leva G41/G42 com D próprio. Os dois nunca aparecem juntos.
+- Passo do no-core limitado a 1,9 × (raio do fio + gap) porque dois cortes
+  paralelos só se sobrepõem se a distância entre centros for menor que
+  2 × (raio + gap); o laço central final garante o consumo do último miolo.
+- G51 para cônico para dentro/referência superior e G52 para para fora; G50
+  cancela. A convenção está registrada no pós de fio.
+
+**Como testar**
+- `scripts/test.sh` (114 testes com a persistência), `scripts/test_ui.sh`,
+  `scripts/test_gui.sh`; arquivo dedicado `tests/test_wire.py`.
 
 ## Limitações conhecidas (herdadas de `fb845a8`)
 

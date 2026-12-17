@@ -392,6 +392,18 @@ class Simulation3DSession(simverify.VerifyPositionSession):
     def _refresh_scene_visibility(self) -> None:
         if self.scene is None or not self.scene.available():
             return
+        if self._is_wire():
+            self.scene.set_visible("tool_cut", False)
+            self.scene.set_visible("tool_shank", False)
+            self.scene.set_visible("tool_holder", False)
+            self.scene.set_visible("part", bool(self._show_part))
+            self.scene.set_visible("wire_guide_upper", True)
+            self.scene.set_visible("wire_guide_lower", True)
+            self.scene.set_visible("wire_line", True)
+            if not self._show_stock or self._stock_mode == "hidden" or self.material is None:
+                self.scene.set_visible("stock", bool(self._show_stock and self._stock_mode != "hidden"
+                                                     and self.stock_shape is not None and self.material is None))
+            return
         self.scene.set_visible("tool_cut", bool(self._show_tool))
         self.scene.set_visible("tool_shank", bool(self._show_shank))
         self.scene.set_visible("tool_holder", bool(self._show_holder))
@@ -400,8 +412,20 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             self.scene.set_visible("stock", False)
 
     # --------------------------------------------------------- V3 material
+    def _is_wire(self) -> bool:
+        return str(getattr(self, "kind", "") or "").startswith("wire_")
+
     def _init_material(self) -> None:
         self.material = None
+        if self._is_wire():
+            if self.panel is not None:
+                try:
+                    self.panel.material_warning_label.setText(
+                        "Simulação de fio: o fio é desenhado entre os guias superior e inferior."
+                    )
+                except Exception:
+                    pass
+            return
         if self.stock_shape is None and self.family != "turning":
             return
         res = float(self.material_resolution)
@@ -530,8 +554,58 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         if self.playback_bar is not None:
             self.playback_bar.sync(self.current_index, max(1, len(self.points)))
 
+    def _wire_move(self, move_index: int) -> dict[str, Any]:
+        moves = self.path.get("moves", []) if isinstance(self.path, dict) else []
+        if not moves:
+            return {}
+        return moves[max(0, min(len(moves) - 1, int(move_index)))]
+
+    def _refresh_wire_scene(self) -> None:
+        if self.scene is None or not self.scene.available():
+            return
+        mv = self._wire_move(self.current_move_index)
+        ox, oy, oz = self.origin
+        gu = mv.get("guide_upper")
+        gl = mv.get("guide_lower")
+        if not (isinstance(gu, (list, tuple)) and len(gu) == 2 and isinstance(gl, (list, tuple)) and len(gl) == 2):
+            gu = gl = [float(self.current_wcs[0]), float(self.current_wcs[1])]
+        data = self.path.get("data", {}) if isinstance(self.path, dict) else {}
+        wm = data.get("wire", {}) if isinstance(data, dict) else {}
+        su = wm.get("setup", {}) if isinstance(wm, dict) else {}
+        z_up = float(su.get("guide_upper", self.current_world[2] + 25.0))
+        z_lo = float(su.get("guide_lower", self.current_world[2] - 25.0))
+        up_world = (float(gu[0]) + ox, float(gu[1]) + oy, z_up + oz)
+        lo_world = (float(gl[0]) + ox, float(gl[1]) + oy, z_lo + oz)
+        try:
+            import Part
+            up_shape = Part.makeCylinder(3.2, 7.0, App.Vector(up_world[0], up_world[1], up_world[2] - 3.5), App.Vector(0, 0, 1))
+            lo_shape = Part.makeCylinder(3.2, 7.0, App.Vector(lo_world[0], lo_world[1], lo_world[2] - 3.5), App.Vector(0, 0, 1))
+            self.scene.set_shape("wire_guide_upper", up_shape, (0.36, 0.42, 0.48), transparency=0.05, tolerance=0.4)
+            self.scene.set_shape("wire_guide_lower", lo_shape, (0.36, 0.42, 0.48), transparency=0.05, tolerance=0.4)
+        except Exception:
+            pass
+        self.scene.set_polyline("wire_line", [(lo_world, up_world)], (0.86, 0.16, 0.12), width=2.4, visible=True)
+
     def _update_position(self, world: tuple[float, float, float], wcs: tuple[float, float, float],
                          point_index: int, move_index: int) -> None:
+        if self._is_wire():
+            self.current_world = world
+            self.current_wcs = wcs
+            self.current_index = int(point_index)
+            self.current_move_index = int(move_index)
+            self.last_collision = {"collision": False, "colliding": [], "distances": {}}
+            self._refresh_wire_scene()
+            info = simpath.move_info(self.operation, self.current_move_index,
+                                     self.current_index, max(1, len(self.points)))
+            if self.info_bar is not None:
+                self.info_bar.set_info(info, wcs, self.last_collision)
+            if self.hint_label is not None:
+                self.hint_label.setText("Simulação de fio: percurso entre os guias superior e inferior.")
+            self._refresh_scene_visibility()
+            if self._path_mode == "current":
+                self._refresh_path_scene()
+            self._update_playback()
+            return
         super()._update_position(world, wcs, point_index, move_index)
         self._refresh_scene_visibility()
         if self._path_mode == "current":
@@ -747,6 +821,8 @@ class Simulation3DSession(simverify.VerifyPositionSession):
     def _build_scene(self) -> None:
         # O V2 pode ser instanciado antes do painel; a cena base é a mesma do V1.
         super()._build_scene()
+        if self._is_wire() and self.scene is not None and self.scene.available():
+            self._refresh_wire_scene()
 
     def close(self) -> None:
         self.pause()

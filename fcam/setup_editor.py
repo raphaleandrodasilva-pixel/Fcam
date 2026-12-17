@@ -768,6 +768,30 @@ class SetupDialog(QtWidgets.QDialog):
         self.turning_group.setLayout(turning_form)
         form.addRow(self.turning_group)
 
+        self.wire_group = QtWidgets.QGroupBox("Fio (erosão) — espessura, zero e guias")
+        wire_form = self._new_form()
+        wire_form.setContentsMargins(8, 12, 8, 8)
+        self.wire_thickness_spin = self._spin(0.01, 10000.0, 2, 1.0, " mm")
+        self.wire_zero_z_spin = self._spin(-10000.0, 10000.0, 2, 1.0, " mm")
+        self.wire_guide_upper_spin = self._spin(-10000.0, 10000.0, 2, 1.0, " mm")
+        self.wire_guide_lower_spin = self._spin(-10000.0, 10000.0, 2, 1.0, " mm")
+        self.wire_thickness_spin.setToolTip("Espessura da peça ao longo do eixo do fio (Z).")
+        self.wire_zero_z_spin.setToolTip("Z zero da peça no setup de fio.")
+        self.wire_guide_upper_spin.setToolTip("Plano Z do guia superior do fio.")
+        self.wire_guide_lower_spin.setToolTip("Plano Z do guia inferior do fio.")
+        wire_form.addRow("Espessura da peça", self.wire_thickness_spin)
+        wire_form.addRow("Zero da peça (Z)", self.wire_zero_z_spin)
+        wire_form.addRow("Plano do guia superior", self.wire_guide_upper_spin)
+        wire_form.addRow("Plano do guia inferior", self.wire_guide_lower_spin)
+        wire_hint = QtWidgets.QLabel(
+            "O fio é desenhado entre os planos dos guias; o zero e a espessura definem os planos superior e inferior da peça."
+        )
+        wire_hint.setObjectName("Muted")
+        wire_hint.setWordWrap(True)
+        wire_form.addRow(wire_hint)
+        self.wire_group.setLayout(wire_form)
+        form.addRow(self.wire_group)
+
         self.notes_edit = QtWidgets.QPlainTextEdit()
         self.notes_edit.setFixedHeight(48)
         self.notes_edit.setPlaceholderText("Observações do setup")
@@ -945,6 +969,7 @@ class SetupDialog(QtWidgets.QDialog):
                 "length": stock[0], "width": stock[1], "height": stock[2],
                 "diameter": max(stock[0], stock[1]), "round_up": 0.0,
                 "side": 2.0, "top": 1.0, "bottom": 1.0, "safe_z": 10.0, "safe_x": 0.0, "face_offset": 0.0, "chuck": 0.0,
+                "wire_thickness": 20.0, "wire_zero_z": 0.0, "wire_guide_upper": 30.0, "wire_guide_lower": -25.0,
                 "program": 1001,
                 "comment": self.name_edit.text(),
             }
@@ -971,6 +996,10 @@ class SetupDialog(QtWidgets.QDialog):
                 "safe_x": float(getattr(setup, "SafeX", 0.0) or 0.0),
                 "face_offset": float(getattr(setup, "StockFaceOffset", 0.0) or 0.0),
                 "chuck": float(getattr(setup, "ChuckPlane", 0.0) or 0.0),
+                "wire_thickness": float(getattr(setup, "WireThickness", 20.0) or 20.0),
+                "wire_zero_z": float(getattr(setup, "WireZeroZ", 0.0) or 0.0),
+                "wire_guide_upper": float(getattr(setup, "WireGuideUpperZ", 30.0)),
+                "wire_guide_lower": float(getattr(setup, "WireGuideLowerZ", -25.0)),
                 "program": int(getattr(setup, "ProgramNumber", 1001) or 1001),
                 "comment": str(getattr(setup, "ProgramComment", "") or ""),
             }
@@ -991,6 +1020,10 @@ class SetupDialog(QtWidgets.QDialog):
         self.safe_x_spin.setValue(values.get("safe_x", 0.0))
         self.face_offset_spin.setValue(values.get("face_offset", 0.0))
         self.chuck_plane_spin.setValue(values["chuck"])
+        self.wire_thickness_spin.setValue(values.get("wire_thickness", 20.0))
+        self.wire_zero_z_spin.setValue(values.get("wire_zero_z", 0.0))
+        self.wire_guide_upper_spin.setValue(values.get("wire_guide_upper", 30.0))
+        self.wire_guide_lower_spin.setValue(values.get("wire_guide_lower", -25.0))
         self.stock_mode_combo.setCurrentIndex(max(0, self.stock_mode_combo.findData(values["stock_mode"])))
         self.length_spin.setValue(values["length"])
         self.width_spin.setValue(values["width"])
@@ -1024,6 +1057,7 @@ class SetupDialog(QtWidgets.QDialog):
         op_type = str(self.op_type_combo.currentData() or "Milling")
         is_turning = op_type in ("Turning", "MillTurn")
         self.turning_group.setVisible(is_turning)
+        self.wire_group.setVisible(op_type == "Wire")
         if not self._loading:
             mode = str(self.stock_mode_combo.currentData())
             if is_turning and mode != "Cylinder":
@@ -1458,6 +1492,10 @@ class SetupDialog(QtWidgets.QDialog):
             setup.SafeX = float(self.safe_x_spin.value())
             setup.StockFaceOffset = float(self.face_offset_spin.value())
             setup.ChuckPlane = float(self.chuck_plane_spin.value())
+            setup.WireThickness = float(self.wire_thickness_spin.value())
+            setup.WireZeroZ = float(self.wire_zero_z_spin.value())
+            setup.WireGuideUpperZ = float(self.wire_guide_upper_spin.value())
+            setup.WireGuideLowerZ = float(self.wire_guide_lower_spin.value())
             setup.ProgramNumber = int(self.program_number_spin.value())
             setup.ProgramComment = self.program_comment_edit.text().strip()
             setup.Notes = self.notes_edit.toPlainText().strip()
