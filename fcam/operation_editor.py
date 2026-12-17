@@ -640,6 +640,40 @@ class ContourSelectionBar(QtWidgets.QDialog):
         super().closeEvent(event)
 
 
+class _PreviewProxy:
+    def __init__(self, params: dict[str, Any], geometry: dict[str, Any]):
+        self._params = copy.deepcopy(params)
+        self._geometry = copy.deepcopy(geometry)
+
+    def get_parameters(self, _operation: Any = None) -> dict[str, Any]:
+        return copy.deepcopy(self._params)
+
+    def get_geometry(self, _operation: Any = None) -> dict[str, Any]:
+        return copy.deepcopy(self._geometry)
+
+    def set_geometry(self, _operation: Any, geometry: dict[str, Any]) -> None:
+        self._geometry = copy.deepcopy(geometry)
+
+
+class _PreviewOperation:
+    """Operação temporária em memória (não entra no documento) para a prévia."""
+
+    def __init__(self, doc: Any, kind: str, setup: Any, tool: Any, params: dict[str, Any],
+                 geometry: dict[str, Any], label: str, family: str):
+        self.Document = doc
+        self.Kind = kind
+        self.Setup = setup
+        self.Tool = tool
+        self.Label = label or "Prévia"
+        self.Name = "__FcamLivePreview__"
+        self.Family = family
+        self.Proxy = _PreviewProxy(params, geometry)
+        self.PreviewGroup = None
+        self.ToolpathJson = "[]"
+        self.Status = "Rascunho"
+        self.StatusMessage = ""
+
+
 class OperationDialog(QtWidgets.QDialog):
     """Cria ou edita uma operação de fresamento com prévia e validação ao vivo."""
 
@@ -692,6 +726,18 @@ class OperationDialog(QtWidgets.QDialog):
         self._height_overrides: dict[str, bool] = {key: False for key in ("clearance", "retract", "feed", "top", "bottom")}
         self._syncing_heights = False
         self.created_operation: Any | None = None
+
+        # E3: prévia ao vivo para operação nova (debounce; operação temporária
+        # não entra no documento e é limpa ao cancelar/fechar).
+        self._live_preview_timer = QtCore.QTimer(self)
+        self._live_preview_timer.setSingleShot(True)
+        self._live_preview_timer.setInterval(280)
+        self._live_preview_timer.timeout.connect(self._update_live_preview)
+        self._live_preview_token = 0
+        self._live_preview_op: Any | None = None
+        self._live_preview_result: dict[str, Any] | None = None
+        self._live_preview_error = ""
+        self.finished.connect(self._on_dialog_finished)
 
         self.setWindowTitle("Fcam — Operação")
         self.setWindowIcon(QtGui.QIcon(icon_path("mill_contour")))
@@ -3180,6 +3226,97 @@ class OperationDialog(QtWidgets.QDialog):
             except Exception:
                 pass
 
+    # ================================================ E3 prévia ao vivo
+    def showEvent(self, event: Any) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._op is None:
+            self._schedule_live_preview()
+
+    def _schedule_live_preview(self) -> None:
+        if self._loading or self._op is not None:
+            return
+        self._live_preview_token += 1
+        self._live_preview_timer.start()
+
+    def _stop_live_preview(self) -> None:
+        try:
+            self._live_preview_timer.stop()
+        except Exception:
+            pass
+        self._live_preview_token += 1
+
+    def _clear_live_preview_objects(self) -> None:
+        op = self._live_preview_op
+        self._live_preview_op = None
+        self._live_preview_result = None
+        if op is not None:
+            try:
+                viewport_preview.clear_toolpath(op)
+            except Exception:
+                pass
+            try:
+                op.PreviewGroup = None
+            except Exception:
+                pass
+
+    def _on_dialog_finished(self, _result: int = 0) -> None:
+        # Cancelar/fechar ou aceitar: a prévia temporária nunca fica no documento.
+        self._stop_live_preview()
+        self._clear_live_preview_objects()
+
+    def _update_live_preview(self) -> None:
+        if self._loading or self._op is not None or not self.isVisible():
+            return
+        token = self._live_preview_token
+        kind = self._kind()
+        tool_obj = self._get_tool()
+        setup_obj = self._get_setup()
+        if tool_obj is None or setup_obj is None or kind not in SUPPORTED_KINDS:
+            self._clear_live_preview_objects()
+            return
+        try:
+            params = self._collect_params()
+            tool_data = self._get_tool_data() or {}
+            ctx = self._stock_context()
+            errors = op.validate_parameters(params, tool_data, ctx, setup=setup_obj)
+        except Exception as exc:
+            self._clear_live_preview_objects()
+            self._live_preview_error = str(exc)
+            return
+        if errors:
+            self._clear_live_preview_objects()
+            self._live_preview_error = errors[0]
+            return
+        temp = _PreviewOperation(self._doc, kind, setup_obj, tool_obj, params,
+                                 copy.deepcopy(self._geometry) if isinstance(self._geometry, dict) else {},
+                                 self.name_edit.text().strip() or "Prévia", self._family)
+        try:
+            result = generate_operation(temp)
+        except Exception as exc:
+            result = {"ok": False, "error": str(exc)}
+        if token != self._live_preview_token or self._op is not None or not self.isVisible():
+            return
+        if not result.get("ok") or not result.get("moves"):
+            self._clear_live_preview_objects()
+            self._live_preview_error = str(result.get("error", ""))
+            return
+        self._live_preview_error = ""
+        self._live_preview_result = dict(result)
+        old = self._live_preview_op
+        if old is not None:
+            try:
+                viewport_preview.clear_toolpath(old)
+            except Exception:
+                pass
+        self._live_preview_op = temp
+        try:
+            viewport_preview.show_toolpath(
+                temp, result.get("moves", []), origin=result.get("origin"),
+                boundaries=result.get("boundaries"), boundary_z=result.get("boundary_z"),
+            )
+        except Exception:
+            pass
+
     def _on_changed(self, *_args: Any) -> None:
         if self._loading:
             return
@@ -3294,6 +3431,8 @@ class OperationDialog(QtWidgets.QDialog):
                 self._set_status("Corrija os campos indicados antes de salvar.", "error")
         elif self.status_label.objectName() == "StatusError" or not self.status_label.text():
             self._set_status("Pronto para salvar.", "info")
+        if self._op is None and self.isVisible():
+            self._schedule_live_preview()
 
     # ------------------------------------------------- seleção de geometria
     def _kind(self) -> str:
@@ -4397,6 +4536,8 @@ class OperationDialog(QtWidgets.QDialog):
             return
         tool_obj = self._get_tool()
         setup_obj = self._get_setup()
+        self._stop_live_preview()
+        self._clear_live_preview_objects()
         gen_result: dict[str, Any] | None = None
         try:
             if setup_obj is None:

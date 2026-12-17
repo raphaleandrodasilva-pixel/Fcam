@@ -41,6 +41,31 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E3 — Prévia ao vivo (FEITO)
+
+**Feito**
+- `OperationDialog` (operação nova) agenda uma prévia automática com
+  **debounce de 280 ms** (`showEvent` + `_on_changed`); cada mudança reinicia o
+  timer e incrementa um token, cancelando o agendamento anterior. A geração usa
+  `_PreviewOperation`/`_PreviewProxy` em memória (mesmos parâmetros/geometria do
+  painel, sem adicionar operação ao documento) e desenha no viewport via
+  `viewport.show_toolpath` com a operação temporária `__FcamLivePreview__`.
+- Ao **Cancelar/fechar** (ou aceitar), o timer para, a prévia temporária é
+  removida (`viewport.clear_toolpath`) e o grupo “Trajetória” + objetos
+  temporários saem do documento. A operação real só é criada ao salvar.
+- Testes: `tests/ui_smoke.py::main_e3_live_preview` (muda passo lateral 2→8,
+  confirma menos movimentos na prévia, documento inalterado e prévia limpa no
+  reject); `tests/gui_smoke.py` cria a prévia na vista real (grupo/objetos
+  temporários aparecem) e confirma que Cancelar restaura exatamente a lista de
+  objetos do documento. `scripts/test_ui.sh` OK, `scripts/test_gui.sh` OK.
+
+**Parcial / não feito**
+- A geração da prévia roda na thread da interface e não pode ser interrompida
+  no meio de uma chamada C++ longa; o debounce cancela cálculos agendados e
+  ignora resultado de token antigo, mas não há worker assíncrono.
+- A prévia ao vivo é para operação nova; operação existente continua exibindo a
+  última trajetória gerada até salvar/regenerar.
+
 ### E2 — Editar geometrias item a item (FEITO)
 
 **Feito**

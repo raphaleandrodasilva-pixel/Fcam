@@ -502,6 +502,48 @@ try:
     assert sim.panel is None and sim.playback_bar is None
     assert sim.closed
 
+    # E3: prévia ao vivo na vista real (grupo temporário) e limpeza ao cancelar.
+    import time as _time
+    import Part as _PartE3
+    from fcam import models as _models_e3
+    from fcam.operation_editor import OperationDialog as _OpDialogE3
+    doc_e3 = FreeCAD.newDocument("FcamE3Gui")
+    try:
+        placa_e3 = doc_e3.addObject("Part::Feature", "PlacaE3")
+        placa_e3.Shape = _PartE3.makeBox(60.0, 30.0, 10.0)
+        doc_e3.recompute()
+        job_e3 = camdoc.create_job(doc_e3)
+        setup_e3 = camdoc.add_setup(doc_e3, job_e3, model=placa_e3, stock=(64.0, 34.0, 12.0))
+        setup_e3.StockMode = "RelativeBox"
+        setup_e3.StockTopOffset = 1.0
+        setup_e3.StockSideOffset = 2.0
+        setup_e3.StockBottomOffset = 1.0
+        td_e3 = _models_e3.empty_tool("flat_end_mill")
+        td_e3.update({"name": "EM D10 E3", "number": 1, "diameter": 10.0, "flute_length": 30.0,
+                      "overall_length": 80.0, "shank_diameter": 10.0})
+        camdoc.add_tool(doc_e3, td_e3, job_e3, setup=setup_e3)
+        before_e3 = [o.Name for o in doc_e3.Objects]
+        dlg_e3 = _OpDialogE3(doc_e3, job_e3, None, initial_kind="mill_face", family="milling", freecad_gui=Gui)
+        dlg_e3.show()
+        dlg_e3.stepover_spin.setValue(4.0)
+        deadline = _time.monotonic() + 1.2
+        while _time.monotonic() < deadline:
+            QtWidgets.QApplication.processEvents()
+            _time.sleep(0.01)
+        assert dlg_e3._live_preview_result and dlg_e3._live_preview_result.get("ok")
+        created_e3 = [o.Name for o in doc_e3.Objects if o.Name not in before_e3]
+        assert created_e3, "prévia ao vivo deveria criar o grupo Trajetória temporário"
+        dlg_e3.reject()
+        deadline = _time.monotonic() + 0.3
+        while _time.monotonic() < deadline:
+            QtWidgets.QApplication.processEvents()
+            _time.sleep(0.01)
+        assert [o.Name for o in doc_e3.Objects] == before_e3, [o.Name for o in doc_e3.Objects]
+    finally:
+        if doc_e3.Name in FreeCAD.listDocuments():
+            FreeCAD.closeDocument(doc_e3.Name)
+    process_events()
+
     # Trocar de bancada esconde a faixa; voltar para Fcam mostra de novo.
     if "PartWorkbench" in workbenches:
         Gui.activateWorkbench("PartWorkbench")

@@ -1510,6 +1510,68 @@ def main_sim_panel_layout():
 
 
 
+
+def main_e3_live_preview():
+    """E3: prévia ao vivo para operação nova, debounce e cancelar sem sujar o documento."""
+    from fcam.operation_editor import OperationDialog
+    from fcam import models as _models
+    from fcam import viewport as _viewport
+
+    def wait_ms(ms):
+        t0 = time.monotonic()
+        while (time.monotonic() - t0) * 1000.0 < ms:
+            app.processEvents()
+            time.sleep(0.01)
+
+    tmp = tempfile.TemporaryDirectory()
+    doc = App.newDocument("FcamE3Preview")
+    try:
+        box = doc.addObject("Part::Feature", "Placa")
+        box.Shape = Part.makeBox(60.0, 30.0, 10.0)
+        doc.recompute()
+        job = camdoc.create_job(doc)
+        setup = camdoc.add_setup(doc, job, model=box, stock=(64.0, 34.0, 12.0))
+        setup.StockMode = "RelativeBox"
+        setup.StockTopOffset = 1.0
+        setup.StockSideOffset = 2.0
+        setup.StockBottomOffset = 1.0
+        td = _models.empty_tool("flat_end_mill")
+        td.update({"name": "EM D10 E3", "number": 1, "diameter": 10.0, "flute_length": 30.0,
+                   "overall_length": 80.0, "shank_diameter": 10.0})
+        tool = camdoc.add_tool(doc, td, job, setup=setup)
+        before = [o.Name for o in doc.Objects]
+        d = OperationDialog(doc, job, None, initial_kind="mill_face", family="milling", freecad_gui=None)
+        d.show()
+        app.processEvents()
+        assert d._live_preview_timer.isActive(), "prévia ao vivo deveria agendar após mostrar"
+        d.stepover_spin.setValue(2.0)
+        wait_ms(500)
+        res_small = d._live_preview_result
+        assert res_small and res_small.get("ok"), d._live_preview_error
+        moves_small = len(res_small.get("moves", []))
+        assert moves_small > 0
+        # Nova mudança cancela o agendamento anterior e atualiza a prévia.
+        d.stepover_spin.setValue(8.0)
+        wait_ms(500)
+        res_large = d._live_preview_result
+        assert res_large and res_large.get("ok"), d._live_preview_error
+        moves_large = len(res_large.get("moves", []))
+        assert moves_large < moves_small, (moves_large, moves_small)
+        # Nada do preview temporário pode estar no documento.
+        assert [o.Name for o in doc.Objects] == before, [o.Name for o in doc.Objects]
+        d.reject()
+        wait_ms(80)
+        assert d._live_preview_op is None and d._live_preview_result is None
+        assert not d._live_preview_timer.isActive()
+        assert [o.Name for o in doc.Objects] == before
+        assert not any(str(getattr(o, "Label", "")).startswith("Trajetória") for o in doc.Objects)
+        assert not any(doc.Name == key[0] and key[1] == "__FcamLivePreview__" for key in _viewport._OVERLAYS)
+    finally:
+        if doc.Name in App.listDocuments():
+            App.closeDocument(doc.Name)
+        tmp.cleanup()
+
+
 def main_tolerance_boundary_open_chain():
     """Tolerâncias no setup/operação, lado da boundary e cadeia aberta no seletor."""
     import types
@@ -1723,6 +1785,7 @@ try:
         ("main_ribbon_family_filter", main_ribbon_family_filter),
         ("main_p1_live_selection_and_linking_visibility", main_p1_live_selection_and_linking_visibility),
         ("main_sim_panel_layout", main_sim_panel_layout),
+        ("main_e3_live_preview", main_e3_live_preview),
         ("main_tolerance_boundary_open_chain", main_tolerance_boundary_open_chain),
     ]
     for _name, _fn in _stages:
