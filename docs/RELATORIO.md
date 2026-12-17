@@ -41,6 +41,28 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### P1-5 — Tempo estimado por operação/setup e folha de setup HTML
+
+**Feito**
+- `fcam/times.py`: estimativa por movimentos (avanço de corte/mergulho/rampa/leads/
+  transição/retração, rápido a 6000 mm/min, dwell), `format_duration`,
+  `estimate_operation_time` e `estimate_setup_time` (ignora suprimidas e usa as
+  operações do setup).
+- Tempo estimado exibido no resumo lateral do painel de operação, no tooltip da
+  operação e no tooltip do setup na árvore.
+- `fcam/setup_sheet.py`: `generate_setup_sheet_html` / `write_setup_sheet` gera folha
+  HTML com dados do setup (máquina, fixação, WCS), tabela de ferramentas, tabela de
+  operações com estado e tempo estimado, total e seção Vistas (imagem opcional quando
+  fornecida). Item “Gerar folha de setup (HTML)…” no menu de contexto do trabalho CAM.
+- **Testes**: `test_estimated_time_and_setup_sheet_html` prova tempo > 0, soma do setup,
+  operação suprimida fora do total, feed maior reduz tempo, HTML com ferramentas/
+  operações/tempos/vista e tooltips com tempo estimado.
+
+**Simplificado / não feito**
+- Somente HTML (não foi gerado PDF); a vista do viewport só é embutida se uma imagem
+  for fornecida (não há captura GL neste ambiente); rápido usa velocidade fixa de
+  6000 mm/min e acelerações/trocas de ferramenta não são cronometradas.
+
 ### P1-4 — Passes: Rest, acabamento em Z, áreas planas, raio mínimo no Adaptive e cantos arredondados
 
 **Feito**

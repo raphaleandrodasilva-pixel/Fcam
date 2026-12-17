@@ -437,3 +437,52 @@ class P1Stage4Test(P1Stage1Test):
         self.assertTrue(rest["ok"], rest.get("error"))
         self.assertGreater(rest.get("rest_passes", 0), 0, rest.get("warnings"))
         self.assertGreater(len(rest["moves"]), len(base["moves"]))
+
+
+class P1Stage5Test(P1Stage1Test):
+    def test_estimated_time_and_setup_sheet_html(self):
+        from fcam import times, setup_sheet
+        est1 = times.estimate_operation_time(self.op)
+        self.assertGreater(est1["seconds"], 0.0)
+        self.assertTrue(est1["text"])
+        p = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool),
+                                   tpv.stock_context_for_setup(self.setup))
+        face = camdoc.add_operation(self.doc, "mill_face", job=self.job, setup=self.setup,
+                                    tool=self.tool, parameters=p, label="Face tempo")
+        self.assertTrue(tpv.generate_operation(face)["ok"])
+        est_face = times.estimate_operation_time(face)
+        self.assertGreater(est_face["seconds"], 0.0)
+        setup_est = times.estimate_setup_time(self.setup, [self.op, face])
+        self.assertAlmostEqual(setup_est["seconds"], est1["seconds"] + est_face["seconds"], places=2)
+        self.assertEqual({o["label"] for o in setup_est["operations"]}, {"Contorno P1", "Face tempo"})
+        # Mudar avanço muda o tempo estimado.
+        p2 = face.Proxy.get_parameters(face)
+        p2["cutting"]["feed_per_tooth"] = float(p2["cutting"]["feed_per_tooth"]) * 2.0
+        face.Proxy.set_parameters(face, p2)
+        self.assertTrue(tpv.generate_operation(face)["ok"])
+        est_fast = times.estimate_operation_time(face)
+        self.assertLess(est_fast["seconds"], est_face["seconds"])
+        # Suprimida não entra no tempo do setup.
+        camdoc.set_operation_suppressed(face, True)
+        suppressed_est = times.estimate_setup_time(self.setup, [self.op, face])
+        self.assertAlmostEqual(suppressed_est["seconds"], est1["seconds"], places=2)
+        camdoc.set_operation_suppressed(face, False)
+        # Folha de setup HTML com ferramentas, tempos e vista.
+        html = setup_sheet.generate_setup_sheet_html(self.job, view_image="vista_setup.png")
+        self.assertIn("Folha de setup", html)
+        self.assertIn("EM Teste", html)
+        self.assertIn("Contorno P1", html)
+        self.assertIn("Face tempo", html)
+        self.assertIn("Tempo total estimado", html)
+        self.assertIn("Vistas", html)
+        self.assertIn("vista_setup.png", html)
+        out = Path(self.tmp.name) / "folha.html"
+        setup_sheet.write_setup_sheet(self.job, out)
+        self.assertTrue(out.is_file() and "Contorno P1" in out.read_text(encoding="utf-8"))
+        # Tooltips/tempos da árvore e resumo do job.
+        vp = camdoc.FcamSetupViewProvider(None)
+        vp.Object = self.setup
+        self.assertIn("tempo est.", vp.getToolTip())
+        op_vp = camdoc.FcamOperationViewProvider(None)
+        op_vp.Object = self.op
+        self.assertIn("tempo est.", op_vp.getToolTip())

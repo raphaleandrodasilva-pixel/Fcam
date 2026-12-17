@@ -575,7 +575,39 @@ class FcamJobViewProvider(_BaseViewProvider):
         post_all.triggered.connect(lambda _checked=False: self._post_operations(False))
         post_sel = menu.addAction("Pós-processar operações selecionadas (Fanuc)…")
         post_sel.triggered.connect(lambda _checked=False: self._post_operations(True))
+        sheet_action = menu.addAction("Gerar folha de setup (HTML)…")
+        sheet_action.triggered.connect(lambda _checked=False: self._generate_setup_sheet())
         # True impede que o menu padrão do FreeCAD seja acrescentado por cima.
+        return True
+
+    def _generate_setup_sheet(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            from PySide6 import QtWidgets
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtWidgets  # type: ignore
+        from .setup_sheet import write_setup_sheet
+        job = self.Object
+        base = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(getattr(job, "Label", "setup")))
+        path, _filt = QtWidgets.QFileDialog.getSaveFileName(
+            None, "Salvar folha de setup", f"{base}_setup.html", "HTML (*.html *.htm)"
+        )
+        if not path:
+            return False
+        try:
+            write_setup_sheet(job, path)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(None, "Não foi possível gerar a folha de setup", str(exc))
+            return False
+        try:
+            import FreeCADGui as Gui
+
+            window = Gui.getMainWindow()
+            if window is not None and window.statusBar() is not None:
+                window.statusBar().showMessage(f"Folha de setup salva em {path}.", 8000)
+        except Exception:
+            pass
         return True
 
     def _post_operations(self, selected_only: bool) -> bool:
@@ -722,6 +754,19 @@ class FcamSetupViewProvider(_BaseViewProvider):
         tools_group = getattr(self.Object, "ToolsGroup", None)
         return [tools_group] if tools_group is not None else []
 
+    def getToolTip(self) -> str:
+        obj = getattr(self, "Object", None)
+        if obj is None:
+            return ""
+        text = f"{getattr(obj, 'Label', 'Setup')} — Setup {getattr(obj, 'OperationType', '')}"
+        try:
+            from .times import estimate_setup_time, format_duration
+            est = estimate_setup_time(obj)
+            text += f" · tempo est. {format_duration(est['seconds'])}"
+        except Exception:
+            pass
+        return text
+
     def _open_editor(self) -> bool:
         if self.Object is None:
             return False
@@ -779,6 +824,13 @@ class FcamOperationViewProvider(_BaseViewProvider):
         status = str(getattr(obj, "Status", "Rascunho") or "Rascunho")
         message = str(getattr(obj, "StatusMessage", "") or "")
         text = f"{getattr(obj, 'Label', 'Operação')} — {operations.op_type_label(getattr(obj, 'Kind', ''))} · {status}"
+        try:
+            from .times import estimate_operation_time, format_duration
+            est = estimate_operation_time(obj)
+            if float(est.get("seconds", 0.0) or 0.0) > 0.0:
+                text += f" · tempo est. {format_duration(est['seconds'])}"
+        except Exception:
+            pass
         if getattr(obj, "Suppressed", False):
             text += " · SUPRIMIDA"
         if message:

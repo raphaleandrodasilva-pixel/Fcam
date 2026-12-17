@@ -3665,6 +3665,18 @@ class OperationDialog(QtWidgets.QDialog):
                 else (f" Ø{float(linking['helix_diameter']):.2f} mm" if linking["ramp_type"] == "helix" else "")
             ),
         ]
+        try:
+            from .times import estimate_operation_time, estimate_moves_time, format_duration
+            if self._op is not None:
+                _est = estimate_operation_time(self._op)
+            else:
+                _est = estimate_moves_time(
+                    (self._live_preview_result or {}).get("moves", []), params, tool_data or {}
+                )
+            if float(_est.get("seconds", 0.0) or 0.0) > 0.0:
+                lines.append(f"<b>Tempo estimado:</b> {format_duration(_est['seconds'])}")
+        except Exception:
+            pass
         for which, label in (("entry", "Ponto de entrada do contorno"), ("exit", "Ponto de saída do contorno")):
             point = linking.get(which) if isinstance(linking.get(which), dict) else {}
             mode = str(point.get("mode") or "auto")
