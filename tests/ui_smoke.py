@@ -1782,6 +1782,35 @@ def main_tolerance_boundary_open_chain():
         )
         re.close()
         app.processEvents()
+        # E7: editor de modelos de furação com vários passos e botão no painel.
+        from fcam.drill_template_editor import DrillTemplateEditorDialog
+        from fcam import drill_templates as _dtpl
+        tpl_path = Path(tmp.name) / "tpl_e7.json"
+        ed = DrillTemplateEditorDialog(None, templates_path=tpl_path)
+        ed.show()
+        app.processEvents()
+        ed.name_edit.setText("Modelo E7 3 passos")
+        ed.add_step(role="spot", cycle="drill", diameter=3.0, peck_depth=1.0, dwell_time=0.5)
+        ed.add_step(role="drill", cycle="peck", diameter=6.0, peck_depth=2.0, dwell_time=0.0)
+        ed.add_step(role="thread", cycle="tap", diameter=6.0, peck_depth=1.5, dwell_time=0.0)
+        assert ed.table.rowCount() == 3
+        assert ed.save_current()
+        loaded = _dtpl.list_drill_templates(tpl_path)
+        assert "Modelo E7 3 passos" in loaded
+        assert len(loaded["Modelo E7 3 passos"]["operations"]) == 3
+        ed.reload_templates(select="Modelo E7 3 passos")
+        app.processEvents()
+        assert ed.table.rowCount() == 3
+        ed.close()
+        app.processEvents()
+        de7 = OperationDialog(doc, job, None, initial_kind="mill_drill", family="milling",
+                              freecad_gui=None)
+        de7.show()
+        de7.tabs.setCurrentIndex(3)
+        app.processEvents()
+        assert de7.drill_template_edit_btn.isVisible()
+        de7.close()
+        app.processEvents()
     finally:
         QtWidgets.QMessageBox.warning = orig_warning
         if doc.Name in App.listDocuments():

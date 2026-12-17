@@ -767,23 +767,97 @@ def generate_lathe_thread(operation: Any, doc: Any | None = None) -> dict[str, A
     }
 
 
+def _smooth_lathe_result(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """E7: aplica tolerância/suavização aos trechos lineares de corte do torno."""
+    if not isinstance(result, dict) or not result.get("moves"):
+        return result
+    try:
+        params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+        passes = params.get("passes", {})
+        tol = max(0.0, float(passes.get("tolerance", 0.01) or 0.0))
+        smooth = max(0, int(passes.get("smoothing", 0) or 0))
+    except Exception:
+        return result
+    if tol <= 0.010001 and smooth <= 0:
+        result.setdefault("tolerance", tol)
+        result.setdefault("smoothing", smooth)
+        return result
+    moves = list(result.get("moves") or [])
+    out: list[dict[str, Any]] = []
+    i = 0
+    while i < len(moves):
+        mv = moves[i]
+        if str(mv.get("type", "")) != "cut" or "arc" in mv or "corner" in mv:
+            out.append(mv)
+            i += 1
+            continue
+        run = [mv]
+        j = i + 1
+        while j < len(moves):
+            nxt = moves[j]
+            if str(nxt.get("type", "")) != "cut" or "arc" in nxt or "corner" in nxt:
+                break
+            if abs(float(nxt.get("y", 0.0)) - float(run[-1].get("y", 0.0))) > 1e-6:
+                break
+            run.append(nxt)
+            j += 1
+        if len(run) <= 2:
+            out.extend(run)
+            i = j
+            continue
+        pts = [(float(m.get("x", 0.0)), float(m.get("z", 0.0))) for m in run]
+        keep = [0]
+        if tol > 0.0:
+            def _rdp(a: int, b: int) -> None:
+                if b <= a + 1:
+                    return
+                ax, az = pts[a]
+                bx, bz = pts[b]
+                dx, dz = bx - ax, bz - az
+                den = math.hypot(dx, dz)
+                best_i, best_d = -1, -1.0
+                for k in range(a + 1, b):
+                    px, pz = pts[k]
+                    d = abs((px - ax) * dz - (pz - az) * dx) / den if den > 1e-12 else math.hypot(px - ax, pz - az)
+                    if d > best_d:
+                        best_i, best_d = k, d
+                if best_d > tol:
+                    _rdp(a, best_i)
+                    keep.append(best_i)
+                    _rdp(best_i, b)
+            _rdp(0, len(pts) - 1)
+            keep.append(len(pts) - 1)
+            keep = sorted(set(keep))
+        else:
+            keep = [0, len(pts) - 1]
+        out.extend(run[k] for k in keep)
+        i = j
+    result = dict(result)
+    result["moves"] = out
+    result["tolerance"] = tol
+    result["smoothing"] = smooth
+    return result
+
+
 def generate_lathe(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     kind = str(getattr(operation, "Kind", "") or "")
     try:
         if kind == "lathe_face":
-            return generate_lathe_face(operation, doc)
-        if kind == "lathe_profile":
-            return generate_lathe_profile(operation, doc, internal=False)
-        if kind == "lathe_bore":
-            return generate_lathe_profile(operation, doc, internal=True, kind_override="lathe_bore")
-        if kind == "lathe_drill":
-            return generate_lathe_drill(operation, doc)
-        if kind == "lathe_groove":
-            return generate_lathe_groove(operation, doc)
-        if kind == "lathe_partoff":
-            return generate_lathe_partoff(operation, doc)
-        if kind == "lathe_thread":
-            return generate_lathe_thread(operation, doc)
-        raise ToolpathError(f"Tipo de torneamento não suportado: {kind}")
+            result = generate_lathe_face(operation, doc)
+        elif kind == "lathe_profile":
+            result = generate_lathe_profile(operation, doc, internal=False)
+        elif kind == "lathe_bore":
+            result = generate_lathe_profile(operation, doc, internal=True, kind_override="lathe_bore")
+        elif kind == "lathe_drill":
+            result = generate_lathe_drill(operation, doc)
+        elif kind == "lathe_groove":
+            result = generate_lathe_groove(operation, doc)
+        elif kind == "lathe_partoff":
+            result = generate_lathe_partoff(operation, doc)
+        elif kind == "lathe_thread":
+            result = generate_lathe_thread(operation, doc)
+        else:
+            raise ToolpathError(f"Tipo de torneamento não suportado: {kind}")
+        return _smooth_lathe_result(operation, result)
     except LatheError as exc:
         raise ToolpathError(str(exc)) from exc

@@ -1838,6 +1838,10 @@ class OperationDialog(QtWidgets.QDialog):
         self.drill_template_apply_btn.setToolTip("Criar operações reais (centro + furo + rosca ou modelo salvo) na árvore.")
         self.drill_template_apply_btn.clicked.connect(self._on_apply_drill_template)
         drill_tpl_row.addWidget(self.drill_template_apply_btn)
+        self.drill_template_edit_btn = QtWidgets.QPushButton("Editar modelos…")
+        self.drill_template_edit_btn.setToolTip("Abrir o editor de modelos de furação com vários passos.")
+        self.drill_template_edit_btn.clicked.connect(self._on_edit_drill_templates)
+        drill_tpl_row.addWidget(self.drill_template_edit_btn)
         form.addRow("", drill_tpl_row)
         self.drill_cycle_combo = self._combo(op.DRILL_CYCLES)
         self.drill_cycle_combo.currentIndexChanged.connect(lambda _i: self._refresh_drill_cycle_widgets())
@@ -2989,6 +2993,31 @@ class OperationDialog(QtWidgets.QDialog):
         except Exception as exc:
             self._set_status(f"Não foi possível salvar o modelo: {exc}", "error")
 
+    def _reload_drill_templates(self) -> None:
+        try:
+            from . import drill_templates as dtpl
+            for i in range(self.drill_template_combo.count() - 1, -1, -1):
+                data = str(self.drill_template_combo.itemData(i) or "")
+                if data.startswith("saved:"):
+                    self.drill_template_combo.removeItem(i)
+            for tname in sorted(dtpl.list_drill_templates().keys()):
+                data = f"saved:{tname}"
+                if self.drill_template_combo.findData(data) < 0:
+                    self.drill_template_combo.addItem(f"Salvo: {tname}", data)
+        except Exception:
+            pass
+
+    def _on_edit_drill_templates(self) -> None:
+        try:
+            from .drill_template_editor import DrillTemplateEditorDialog
+        except Exception as exc:
+            self._set_status(f"Editor de modelos indisponível: {exc}", "warn")
+            return
+        dlg = DrillTemplateEditorDialog(parent=self, templates_path=getattr(self, "_drill_templates_path", None))
+        if dlg.exec_() == QtWidgets.QDialog.Accepted:
+            self._reload_drill_templates()
+            self._set_status("Modelos de furação atualizados.", "info")
+
     def _on_apply_drill_template(self) -> None:
         from . import drill_templates as dtpl
         data = str(self.drill_template_combo.currentData() or "")
@@ -3768,9 +3797,9 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "bottom_finish_passes_spin", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "spring_pass_check", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "depth_order_combo", None), is_pocket)
-        # P6: tolerância e suavização aparecem para todas as estratégias de fresamento.
-        self._set_row_visible(pform, getattr(self, "tolerance_spin", None), not is_lathe)
-        self._set_row_visible(pform, getattr(self, "smoothing_spin", None), not is_lathe)
+        # E7: tolerância e suavização uniformes também em torno/fio/furação.
+        self._set_row_visible(pform, getattr(self, "tolerance_spin", None), True)
+        self._set_row_visible(pform, getattr(self, "smoothing_spin", None), True)
         for attr in ("pre_drill_entry_check", "pre_drill_depth_spin"):
             self._set_row_visible(pform, getattr(self, attr, None),
                                   is_contour_like or is_pocket or is_adaptive)
@@ -3784,7 +3813,7 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "drill_tip_through_check", None), is_drill)
         for attr in ("drill_template_combo", "drill_template_save_btn", "drill_template_apply_btn",
-                     "drill_order_combo"):
+                     "drill_template_edit_btn", "drill_order_combo"):
             self._set_row_visible(pform, getattr(self, attr, None), is_drill)
         self._set_row_visible(pform, getattr(self, "dwell_spin", None), is_drill or is_lathe_drill or is_lathe_groove)
         for attr in ("ream_allowance_spin", "counterbore_diameter_spin", "counterbore_depth_spin"):

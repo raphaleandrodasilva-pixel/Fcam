@@ -1061,6 +1061,46 @@ def _feature_edge_chains(mesh: base.Mesh, min_angle_deg: float):
     return feature_segments
 
 
+def _feature_edge_chains_info(mesh: base.Mesh, min_angle_deg: float):
+    """Arestas de canto com classificação convexa/côncava pela diedro assinado."""
+    edge_map: dict[tuple, list[tuple[Any, tuple[float, float, float]]]] = {}
+    for tri in mesh.triangles:
+        a, b, c = tri
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nl <= 1e-14:
+            continue
+        normal = (nx / nl, ny / nl, nz / nl)
+        for p, q in ((a, b), (b, c), (c, a)):
+            ka = (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+            kb = (round(q[0], 4), round(q[1], 4), round(q[2], 4))
+            if ka == kb:
+                continue
+            key = (ka, kb) if ka < kb else (kb, ka)
+            edge_map.setdefault(key, []).append((normal, p if ka < kb else q, q if ka < kb else p))
+    out = []
+    for key, items in edge_map.items():
+        if len(items) != 2:
+            continue
+        (n1, p0, p1), (n2, _p, _q) = items
+        dot = max(-1.0, min(1.0, n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]))
+        ang = math.degrees(math.acos(dot))
+        if ang < min_angle_deg:
+            continue
+        # diedro assinado em torno da aresta p0->p1
+        cx = n1[1] * n2[2] - n1[2] * n2[1]
+        cy = n1[2] * n2[0] - n1[0] * n2[2]
+        cz = n1[0] * n2[1] - n1[1] * n2[0]
+        ex, ey, ez = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        sign = cx * ex + cy * ey + cz * ez
+        kind = "convex" if sign >= 0.0 else "concave"
+        out.append(((float(p0[0]), float(p0[1]), float(p0[2])),
+                    (float(p1[0]), float(p1[1]), float(p1[2])), kind))
+    return out
+
+
 def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     doc, setup, tool, params, ctx, heights, mesh, origin = ws.prepare(operation, doc)
     passes_cfg = params.get("passes", {})
@@ -1069,7 +1109,10 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     depth = max(0.0, float(passes_cfg.get("pencil_depth", 0.0) or 0.0))
     clearance = float(heights["clearance"])
     retract = float(heights["retract"])
-    segments = _feature_edge_chains(mesh, min_angle)
+    segments_info = _feature_edge_chains_info(mesh, min_angle)
+    segments = [(a, b) for a, b, _kind in segments_info]
+    convex_edges = sum(1 for _a, _b, k in segments_info if k == "convex")
+    concave_edges = sum(1 for _a, _b, k in segments_info if k == "concave")
     if not segments:
         raise ToolpathError(
             f"Nenhuma aresta de canto com ângulo >= {min_angle:.1f}° foi encontrada para o Pencil."
@@ -1098,6 +1141,7 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                     if math.dist(p, start) <= tol:
                         chain.insert(0, q); remaining.pop(i); grown = True; break
         chains.append(chain)
+    closed_chains = sum(1 for ch in chains if len(ch) > 2 and math.dist(ch[0], ch[-1]) <= tol)
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
@@ -1139,6 +1183,8 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         "warnings": list(summary.get("warnings", [])),
         "levels": [round(min(p[2] for ch in chains for p in ch) + stock_s - depth, 4)],
         "passes": 1, "chains": len(chains), "feature_edges": len(segments),
+        "convex_edges": convex_edges, "concave_edges": concave_edges,
+        "closed_chains": closed_chains, "tolerance": tolerance_p, "smoothing": smoothing_p,
         "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
         "pencil_min_angle": min_angle, "pencil_depth": depth,
     }
@@ -1212,6 +1258,9 @@ def generate_rest_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         "levels": [], "passes": pc, "cut_length": round(cl, 3),
         "origin": [round(v, 4) for v in origin],
         "rest_previous_diameter": prev_d, "rest_threshold": threshold,
+        "tolerance": max(0.0, float(passes_cfg.get("tolerance", 0.01) or 0.0)),
+        "smoothing": max(0, int(passes_cfg.get("smoothing", 0) or 0)),
+        "rest_algorithm": "drop_cutter_difference", "rest_samples": pc,
     }
 
 

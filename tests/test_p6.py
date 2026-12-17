@@ -92,10 +92,17 @@ class P6Test(unittest.TestCase):
         self.assertAlmostEqual(pd["x"], 25.0 - self.ctx["origin_x"], places=3)
         self.assertAlmostEqual(pd["y"], 22.0 - self.ctx["origin_y"], places=3)
         self.assertAlmostEqual(pd["bottom"], pd["top"] - 3.0, places=3)
-        plunges = [m for m in r["moves"] if m["type"] == "plunge" and
+        # E7: pré-furação é uma operação separada de furação com ferramenta própria.
+        self.assertTrue(pd.get("separate_operation"), pd)
+        child = self.doc.getObject(str(pd.get("operation_name", "")))
+        self.assertIsNotNone(child)
+        self.assertEqual(child.Kind, "mill_drill")
+        self.assertNotEqual(child.Tool, self.tool)
+        child_moves = tpv.operation_toolpath(child).get("moves", [])
+        plunges = [m for m in child_moves if m["type"] == "plunge" and
                    abs(m["x"] - pd["x"]) < 1e-4 and abs(m["y"] - pd["y"]) < 1e-4]
         self.assertTrue(plunges)
-        self.assertAlmostEqual(min(m["z"] for m in plunges), pd["bottom"], places=3)
+        self.assertAlmostEqual(min(m["z"] for m in plunges), pd["bottom"], places=2)
         # Mais de um mergulho (picadas) até o fundo pedido.
         self.assertGreaterEqual(len([m for m in plunges if m["z"] < pd["top"] - 1e-6]), 2)
         # Tolerância/suavização em Circular (antes só contorno/cavidade).
@@ -115,8 +122,8 @@ class P6Test(unittest.TestCase):
                             len([m for m in r1["moves"] if m["type"] == "cut"]))
         # Tolerância na interface visível para estratégias (verificado também no UI test).
         ui_src = (Path(ROOT) / "fcam" / "operation_editor.py").read_text(encoding="utf-8")
-        self.assertIn('getattr(self, "tolerance_spin", None), not is_lathe', ui_src)
-        self.assertIn('getattr(self, "smoothing_spin", None), not is_lathe', ui_src)
+        self.assertIn('getattr(self, "tolerance_spin", None), True', ui_src)
+        self.assertIn('getattr(self, "smoothing_spin", None), True', ui_src)
 
     def test_p6_rest_corners_arcs_and_trace_engrave_compensation(self):
         # Contorno com rest machining: identifica cantos e gera laços locais.

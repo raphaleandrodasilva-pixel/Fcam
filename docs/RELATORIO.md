@@ -41,6 +41,76 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E7 — Estratégias simplificadas (FEITO com parciais)
+
+**Feito**
+- **Rest 2D por diferença de áreas**: em contorno fechado com
+  `rest_machining`/`rest_tool_diameter`, `generate_contour_toolpath` monta as
+  faces OCC dos offsets atual e da ferramenta anterior, faz `cut` booleano
+  (área residual `rest_boolean_area`), extrai os laços (`rest_boolean_loops`)
+  e emite passes marcados `rest_boolean=True`; mantém os laços locais de canto
+  (`rest_corners`) por compatibilidade. Teste `tests/test_e7.py`.
+- **Pré-furação como operação separada**: em operação real do documento,
+  `apply_pre_drill_entry` cria/reaproveita uma operação `mill_drill` irmã
+  (“Pré-furação — <op>”) com **ferramenta própria** (`FcamTool` de broca
+  menor, número livre, nome “Pré-furo Ø…”) e ciclo pica-pau no ponto de
+  entrada; `result['pre_drill']` traz `separate_operation`, `operation`,
+  `tool`, `ok`. Regenerar a mãe reutiliza operação/ferramenta (sem duplicar).
+  Para operação temporária de prévia (fora do documento) mantém o prefixo no
+  resultado. Teste `test_p6` atualizado e `test_e7` confirma operação/ferramenta
+  filhas e reutilização.
+- **Trace/Engrave com offset pela normal da superfície**: novo
+  `_tess_triangles`/`_surface_normal_at` em `fcam/strategies_extra.py` obtém a
+  normal da malha triangulada do modelo no ponto (em coordenadas globais,
+  convertendo para WCS) quando o ponto está sobre/pouco acima da superfície
+  (<= 0,75 mm); Trace desloca por `normal * trace_offset` (não só Z) e
+  Engrave desloca cada passada por `-normal * profundidade`; se a curva está
+  longe do modelo, cai na normal +Z (compatibilidade). Metadado
+  `surface_normal_offset`. Teste em cunha inclinada confirma deslocamento em X
+  e Z e variação proporcional à profundidade no Engrave.
+- **Pencil/Sobra 3D**: `_feature_edge_chains_info` classifica arestas de canto
+  em convexas/concavas (`convex_edges`, `concave_edges`), conta cadeias
+  fechadas (`closed_chains`) e mantém suavização/tolerância; Sobra 3D expõe
+  `rest_algorithm='drop_cutter_difference'`, `rest_samples`, tolerância e
+  suavização. Teste `tests/test_e7.py` valida metadados e geração.
+- **Tolerância/suavização uniformes**: UI mostra Tolerância e Suavização em
+  todas as estratégias (inclusive torno/fio/furação); `generate_operation`
+  registra `tolerance`/`smoothing` no resultado; perfis do fio aplicam
+  `_apply_smoothing` (contorno/4 eixos/sem retalho) e o torno aplica
+  simplificação RDP em trechos lineares de corte quando tolerância > 0,01 ou
+  há suavização (`_smooth_lathe_result`). Teste `test_p6` atualizado.
+- **Editor de modelos de furação com vários passos**: novo
+  `fcam/drill_template_editor.py` (`DrillTemplateEditorDialog`) com lista de
+  modelos, tabela de passos (papel spot/drill/thread, ciclo, Ø, peck, dwell),
+  adicionar/remover/subir/descer, salvar/excluir; `template_from_rows` em
+  `drill_templates.py` monta o JSON de operações; botão **Editar modelos…** no
+  painel de furação recarrega a lista de salvos. Testes `test_e7` (3 passos
+  salvos/recarregados) e `ui_smoke` (diálogo adiciona 3 passos, salva e o
+  botão aparece no painel).
+- Testes: `tests/test_e7.py` (4 casos), `test_p6`, `test_mill3d`, `test_wire`,
+  `test_lathe`, `test_toolpath` verdes; `scripts/test_ui.sh` OK.
+
+**Parcial / não feito**
+- **Rest 2D** booleano foi aplicado ao contorno fechado (2D); Cavidade/Adaptive
+  ainda não expõem rest machining por diferença de áreas (controles continuam
+  no grupo do contorno).
+- **Pré-furação** usa ferramenta própria criada como broca de metade do
+  diâmetro da ferramenta-mãe (ou `pre_drill_tool_diameter`), não escolhe uma
+  broca da biblioteca; a prévia temporária (operação nova antes de salvar)
+  ainda usa mergulhos no próprio percurso.
+- **Trace/Engrave**: a normal vem da malha tessellada do modelo (deflexão 0,5)
+  e só é usada quando o ponto está a até 0,75 mm da superfície; curvas
+  flutuantes continuam com offset em Z. Suavização segue em XY.
+- **Pencil/Sobra 3D**: Pencil segue arestas de canto da malha (agora
+  classificadas) e Sobra 3D é diferença por drop-cutter/altura; não é
+  reconstrução volumétrica completa de todas as regiões de sobra 3D.
+- **Tolerância/suavização**: estratégias 3D/torno/fio têm tratamentos
+  próprios (malha/amostragem, RDP no torno, simplificação do perfil no fio);
+  não é o mesmo filtro cordal aplicado a todos os movimentos; Furação/Bore/Rosca
+  não usam suavização geométrica.
+- **Editor de modelos**: edita papel/ciclo/Ø/peck/dwell por passo com dados de
+  corte padrão (mild_steel); não edita RPM/avanço/refrigeração por passo.
+
 ### E6 — Fio (FEITO)
 
 **Feito**

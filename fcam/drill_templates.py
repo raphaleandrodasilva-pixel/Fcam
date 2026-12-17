@@ -159,6 +159,80 @@ def builtin_spot_drill_thread_template(*, drill_tool: dict[str, Any] | None = No
     }
 
 
+def template_from_rows(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Monta um modelo multi-passo a partir de linhas (papel, ciclo, Ø, peck, dwell)."""
+    name = str(name or "").strip()
+    if not name:
+        raise DrillTemplateError("Informe um nome para o modelo de furação.")
+    ops: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows or []):
+        if not isinstance(row, dict):
+            continue
+        role = str(row.get("role", "drill") or "drill").strip().lower()
+        if role not in ("spot", "drill", "thread"):
+            role = "drill"
+        cycle = str(row.get("cycle", "") or "").strip().lower()
+        if cycle not in ("drill", "peck", "tap", "chip_break"):
+            cycle = "tap" if role == "thread" else ("drill" if role == "spot" else "peck")
+        if role == "spot":
+            cycle = "drill"
+        if role == "thread":
+            cycle = "tap"
+        try:
+            dia = max(0.1, float(row.get("diameter", 6.0) or 6.0))
+        except (TypeError, ValueError):
+            dia = 6.0
+        try:
+            peck = max(0.1, float(row.get("peck_depth", 2.0) or 2.0))
+        except (TypeError, ValueError):
+            peck = 2.0
+        try:
+            dwell = max(0.0, float(row.get("dwell_time", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            dwell = 0.0
+        if role == "thread":
+            try:
+                pitch = max(0.1, float(row.get("pitch", row.get("peck_depth", 1.5)) or 1.5))
+            except (TypeError, ValueError):
+                pitch = 1.5
+            tool = models.empty_tool("tap")
+            tool.update({
+                "name": f"Macho M{dia:g} passo {pitch:g}", "number": 20 + idx,
+                "diameter": dia, "pitch": pitch, "flute_length": 30.0,
+                "overall_length": 80.0, "shank_diameter": dia, "flutes": 3,
+                "cutting_data": [{"material": "mild_steel", "rpm": 500,
+                                  "feed_per_tooth": 0.02, "stepdown": peck,
+                                  "stepover": 0.0, "coolant": "flood"}],
+            })
+        else:
+            tool = models.empty_tool("drill")
+            tool.update({
+                "name": f"Broca Ø{dia:g}", "number": 20 + idx,
+                "diameter": dia, "tip_angle": 90.0 if role == "spot" else 118.0,
+                "flute_length": 25.0, "overall_length": 80.0,
+                "shank_diameter": dia, "flutes": 2,
+                "cutting_data": [{"material": "mild_steel",
+                                  "rpm": 1800 if role == "spot" else 1200,
+                                  "feed_per_tooth": 0.03 if role == "spot" else 0.05,
+                                  "stepdown": peck, "stepover": 0.0, "coolant": "flood"}],
+            })
+        tool = models.normalize_tool(tool)
+        tool["id"] = f"template-{role}-{idx}"
+        passes: dict[str, Any] = {
+            "drill_cycle": cycle, "peck_depth": peck,
+            "dwell_time": dwell if role != "spot" else max(0.5, dwell),
+            "multiple_depths": False, "pre_drill_entry": False,
+            "drill_tip_through": False, "drill_order": "selection",
+            "drill_template": "custom",
+        }
+        ops.append({
+            "role": role, "kind": "mill_drill", "tool": tool, "passes": passes,
+        })
+    if not ops:
+        raise DrillTemplateError("O modelo de furação precisa de pelo menos um passo.")
+    return {"name": name, "operations": ops}
+
+
 def _ensure_tool(doc: Any, job: Any, setup: Any, spec: dict[str, Any], used_numbers: set[int]) -> Any:
     """Usa uma ferramenta compatível existente ou cria cópia do modelo no documento."""
     spec = copy.deepcopy(spec)

@@ -282,6 +282,16 @@ def _wire_common(operation: Any, doc: Any | None, kind: str) -> dict[str, Any]:
     # Perfil de trabalho para W1/W2
     ref_pts = main["points"]
     closed = bool(main["closed"])
+    # E7: tolerância/suavização uniformes também no fio.
+    try:
+        tol_w = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+        sm_w = int(passes_cfg.get("smoothing", 0) or 0)
+        if (tol_w > 0.010001 or sm_w > 0) and len(ref_pts) >= 3:
+            smoothed = tpv._apply_smoothing(list(ref_pts), tol_w, sm_w, closed)
+            if len(smoothed) >= (3 if closed else 2):
+                ref_pts = smoothed
+    except Exception:
+        pass
     # E6: no cônico com tratamento "conical", arredonda os cantos do perfil
     # com raio de compensação (mantém a diferença entre os planos).
     try:
@@ -551,6 +561,16 @@ def _generate_4axis(operation: Any, doc: Any | None = None) -> dict[str, Any]:
         raise ToolpathError("4 eixos: os perfis inferior e superior precisam ser contornos fechados.")
     low_base = geo.orient_ccw(low_prof["points"], True)
     up_base = geo.orient_ccw(up_prof["points"], True)
+    try:
+        tol_w = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+        sm_w = int(passes_cfg.get("smoothing", 0) or 0)
+        if tol_w > 0.010001 or sm_w > 0:
+            low_s = tpv._apply_smoothing(list(low_base), tol_w, sm_w, True)
+            up_s = tpv._apply_smoothing(list(up_base), tol_w, sm_w, True)
+            if len(low_s) >= 3 and len(up_s) >= 3:
+                low_base, up_base = low_s, up_s
+    except Exception:
+        pass
     passes = _pass_table(params, geometry)
     comp = str(passes_cfg.get("wire_compensation", "control") or "control")
     side = str(geometry.get("side", "outside") or "outside")
@@ -682,6 +702,15 @@ def _generate_nocore(operation: Any, doc: Any | None = None) -> dict[str, Any]:
         raise ToolpathError("Sem retalho (no-core): selecione um contorno fechado.")
     poly = geo.orient_ccw(main["points"], True)
     passes_cfg = params.get("passes", {})
+    try:
+        tol_w = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+        sm_w = int(passes_cfg.get("smoothing", 0) or 0)
+        if tol_w > 0.010001 or sm_w > 0:
+            poly_s = tpv._apply_smoothing(list(poly), tol_w, sm_w, True)
+            if len(poly_s) >= 3:
+                poly = poly_s
+    except Exception:
+        pass
     wire_r = float(passes_cfg.get("wire_diameter", 0.25)) / 2.0
     gap = float(passes_cfg.get("wire_gap", 0.03))
     stock = max(0.0, float(passes_cfg.get("wire_stock", 0.1) or 0.0))

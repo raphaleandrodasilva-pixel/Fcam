@@ -439,6 +439,96 @@ def _curve_chains(operation: Any, doc: Any, ctx: dict[str, float]) -> list[tuple
     return out
 
 
+def _tess_triangles(shape: Any, cache: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    if shape is None:
+        return []
+    key = "tris"
+    if cache is not None and key in cache:
+        return cache[key]
+    try:
+        verts, facets = shape.tessellate(0.5)
+    except Exception:
+        return []
+    pts = [(float(v.x), float(v.y), float(v.z)) for v in verts]
+    try:
+        com = shape.CenterOfMass
+        com_xyz = (float(com.x), float(com.y), float(com.z))
+    except Exception:
+        com_xyz = (0.0, 0.0, 0.0)
+    tris: list[dict[str, Any]] = []
+    for facet in facets:
+        if len(facet) < 3:
+            continue
+        for k in range(1, len(facet) - 1):
+            a, b, c = pts[facet[0]], pts[facet[k]], pts[facet[k + 1]]
+            ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+            vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+            if nl <= 1e-14:
+                continue
+            nx, ny, nz = nx / nl, ny / nl, nz / nl
+            cx, cy, cz = (a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0
+            if (cx - com_xyz[0]) * nx + (cy - com_xyz[1]) * ny + (cz - com_xyz[2]) * nz < 0.0:
+                nx, ny, nz = -nx, -ny, -nz
+            tris.append({"a": a, "b": b, "c": c, "n": (nx, ny, nz),
+                         "cent": (cx, cy, cz)})
+    if cache is not None:
+        cache[key] = tris
+    return tris
+
+
+def _inside_tri_projection(p: tuple[float, float, float], a: tuple[float, float, float],
+                           b: tuple[float, float, float], c: tuple[float, float, float],
+                           n: tuple[float, float, float]) -> bool:
+    drop = max(range(3), key=lambda k: abs(n[k]))
+    axes = [k for k in range(3) if k != drop]
+    ax, ay = axes
+    p0, p1, p2 = (a[ax], a[ay]), (b[ax], b[ay]), (c[ax], c[ay])
+    q = (p[ax], p[ay])
+    den = (p1[1] - p2[1]) * (p0[0] - p2[0]) + (p2[0] - p1[0]) * (p0[1] - p2[1])
+    if abs(den) <= 1e-14:
+        return False
+    w0 = ((p1[1] - p2[1]) * (q[0] - p2[0]) + (p2[0] - p1[0]) * (q[1] - p2[1])) / den
+    w1 = ((p2[1] - p0[1]) * (q[0] - p2[0]) + (p0[0] - p2[0]) * (q[1] - p2[1])) / den
+    w2 = 1.0 - w0 - w1
+    return w0 >= -1e-4 and w1 >= -1e-4 and w2 >= -1e-4
+
+
+def _surface_normal_at(shape: Any, point: tuple[float, float, float],
+                       cache: dict[str, Any] | None = None) -> tuple[float, float, float]:
+    tris = _tess_triangles(shape, cache)
+    if not tris:
+        return (0.0, 0.0, 1.0)
+    best = None
+    for tri in tris:
+        n = tri["n"]
+        a = tri["a"]
+        if not _inside_tri_projection(point, tri["a"], tri["b"], tri["c"], n):
+            continue
+        d = abs((point[0] - a[0]) * n[0] + (point[1] - a[1]) * n[1] + (point[2] - a[2]) * n[2])
+        if best is None or d < best[0]:
+            best = (d, n)
+    if best is None:
+        # Fora da projeção de todas as faces: usa a mais próxima apenas se o
+        # ponto estiver sobre/pouco acima da superfície; caso contrário, normal Z.
+        near = None
+        for tri in tris:
+            c = tri["cent"]
+            d2 = (point[0] - c[0]) ** 2 + (point[1] - c[1]) ** 2 + (point[2] - c[2]) ** 2
+            if near is None or d2 < near[0]:
+                n = tri["n"]
+                a = tri["a"]
+                dist = abs((point[0] - a[0]) * n[0] + (point[1] - a[1]) * n[1] + (point[2] - a[2]) * n[2])
+                near = (d2, dist, n)
+        if near is not None and near[1] <= 0.75:
+            return near[2]
+        return (0.0, 0.0, 1.0)
+    if best[0] > 0.75:
+        return (0.0, 0.0, 1.0)
+    return best[1]
+
+
 def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
     heights = op.resolved_heights(params, ctx, setup)
@@ -460,20 +550,32 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
     cut_length = 0.0
     min_z = None
     initialized = False
+    model = getattr(setup, "Model", None)
+    model_shape = getattr(model, "Shape", None) if model is not None else None
+    origin_x, origin_y, origin_z = (float(ctx.get(k, 0.0)) for k in ("origin_x", "origin_y", "origin_z"))
+    normal_cache: dict[str, Any] = {}
+    surface_normal_offset = bool(model_shape is not None and abs(offset_z) > 1e-12)
     for pts, _closed in chains:
         if tolerance > 0.0 or smoothing > 0:
             flat = tpv._apply_smoothing([(p[0], p[1]) for p in pts], tolerance, smoothing, _closed)
             if tolerance > 0.0 and len(flat) < len(pts) and len(flat) >= 2:
-                # preserva Z interpolando pelos pontos originais mais próximos
                 new_pts = []
                 for qx, qy in flat:
                     j = min(range(len(pts)), key=lambda k: (pts[k][0] - qx) ** 2 + (pts[k][1] - qy) ** 2)
                     new_pts.append((qx, qy, pts[j][2]))
                 pts = new_pts
+        if abs(offset_z) > 1e-12:
+            shifted = []
+            for p in pts:
+                if model_shape is not None:
+                    n = _surface_normal_at(model_shape, (p[0] + origin_x, p[1] + origin_y, p[2] + origin_z),
+                                           normal_cache)
+                    shifted.append((p[0] + n[0] * offset_z, p[1] + n[1] * offset_z, p[2] + n[2] * offset_z))
+                else:
+                    shifted.append((p[0], p[1], p[2] + offset_z))
+            pts = shifted
         if comp_dist > 0.0:
             pts = _offset_curve_xy(pts, comp_dist, side)
-        offset_z_local = offset_z
-        z0 = max(-100000.0, min(clearance, pts[0][2] + offset_z_local))
         sx, sy = pts[0][0], pts[0][1]
         if not initialized:
             tpv._add_rapid(moves, sx, sy, clearance)
@@ -481,17 +583,17 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         tpv._add_rapid(moves, sx, sy, retract)
         if retract > feed_z + 1e-9:
             tpv._add_move(moves, "plunge", sx, sy, feed_z)
-        tpv._add_move(moves, "plunge", sx, sy, pts[0][2] + offset_z)
+        tpv._add_move(moves, "plunge", sx, sy, pts[0][2])
         prev = pts[0]
         for p in pts[1:]:
-            x, y, z = p[0], p[1], p[2] + offset_z
+            x, y, z = p[0], p[1], p[2]
             # nunca rápido abaixo da retração; corte em avanço
             tpv._add_move(moves, "cut", x, y, z)
             cut_length += math.dist(prev, (x, y, z))
             prev = (x, y, z)
             min_z = z if min_z is None else min(min_z, z)
         if _closed and math.dist(pts[0], prev) > 1e-6:
-            x, y, z = pts[0][0], pts[0][1], pts[0][2] + offset_z
+            x, y, z = pts[0][0], pts[0][1], pts[0][2]
             tpv._add_move(moves, "cut", x, y, z)
             cut_length += math.dist(prev, (x, y, z))
         tpv._add_move(moves, "retract", prev[0], prev[1], retract)
@@ -512,7 +614,7 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         "passes": 1, "chains": len(chains), "cut_length": round(cut_length, 3),
         "origin": _origin(ctx), "compensation": comp,
         "compensation_active": comp in ("in_control", "wear"),
-        "trace_offset": offset_z,
+        "trace_offset": offset_z, "surface_normal_offset": surface_normal_offset,
     }
 
 
@@ -555,36 +657,55 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
+    model = getattr(setup, "Model", None)
+    model_shape = getattr(model, "Shape", None) if model is not None else None
+    origin_x, origin_y, origin_z = (float(ctx.get(k, 0.0)) for k in ("origin_x", "origin_y", "origin_z"))
+    normal_cache: dict[str, Any] = {}
+    surface_normal_offset = bool(model_shape is not None)
     for pts, closed in chains:
-        # projeta as curvas na altura de gravação (texto/sketch plano)
+        # projeta as curvas na altura de gravação; com modelo 3D desloca pela
+        # normal da superfície em cada passada (topo plano: normal +Z, igual a Z).
         flat = [(p[0], p[1]) for p in pts]
         if closed and len(flat) > 2 and math.hypot(flat[0][0] - flat[-1][0], flat[0][1] - flat[-1][1]) < 1e-6:
             flat = flat[:-1]
         if tolerance > 0.0 or smoothing > 0:
             flat = tpv._apply_smoothing(flat, tolerance, smoothing, closed)
-        if comp_dist > 0.0 and len(flat) >= 2:
-            flat3 = _offset_curve_xy([(x, y, 0.0) for x, y in flat], comp_dist, side)
-            flat = [(x, y) for x, y, _z in flat3]
         if len(flat) < 2:
             continue
-        for li, z in enumerate(levels):
-            sx, sy = flat[0]
+        mapped = []
+        for qx, qy in flat:
+            j = min(range(len(pts)), key=lambda k: (pts[k][0] - qx) ** 2 + (pts[k][1] - qy) ** 2)
+            p = pts[j]
+            n = (_surface_normal_at(model_shape, (p[0] + origin_x, p[1] + origin_y, p[2] + origin_z), normal_cache)
+                 if model_shape is not None else (0.0, 0.0, 1.0))
+            mapped.append((qx, qy, p[2], n))
+        for li, z_level in enumerate(levels):
+            depth_here = max(0.0, top - float(z_level))
+            pass_pts = []
+            for qx, qy, pz, n in mapped:
+                if model_shape is not None:
+                    pass_pts.append((qx - n[0] * depth_here, qy - n[1] * depth_here, pz - n[2] * depth_here))
+                else:
+                    pass_pts.append((qx, qy, max(-100000.0, pz - depth_here)))
+            if comp_dist > 0.0:
+                pass_pts = _offset_curve_xy(pass_pts, comp_dist, side)
+            sx, sy, sz = pass_pts[0]
             if not initialized:
                 tpv._add_rapid(moves, sx, sy, clearance)
                 initialized = True
             tpv._add_rapid(moves, sx, sy, retract)
             if retract > feed_z + 1e-9:
                 tpv._add_move(moves, "plunge", sx, sy, feed_z)
-            if feed_z > z + 1e-9 or retract > z + 1e-9:
-                tpv._add_move(moves, "plunge", sx, sy, z)
-            prev = flat[0]
-            for q in flat[1:]:
-                tpv._add_move(moves, "cut", q[0], q[1], z)
+            if feed_z > sz + 1e-9 or retract > sz + 1e-9:
+                tpv._add_move(moves, "plunge", sx, sy, sz)
+            prev = pass_pts[0]
+            for q in pass_pts[1:]:
+                tpv._add_move(moves, "cut", q[0], q[1], q[2])
                 cut_length += math.hypot(q[0] - prev[0], q[1] - prev[1])
                 prev = q
-            if closed and math.hypot(flat[0][0] - prev[0], flat[0][1] - prev[1]) > 1e-6:
-                tpv._add_move(moves, "cut", flat[0][0], flat[0][1], z)
-                cut_length += math.hypot(flat[0][0] - prev[0], flat[0][1] - prev[1])
+            if closed and math.hypot(pass_pts[0][0] - prev[0], pass_pts[0][1] - prev[1]) > 1e-6:
+                tpv._add_move(moves, "cut", pass_pts[0][0], pass_pts[0][1], pass_pts[0][2])
+                cut_length += math.hypot(pass_pts[0][0] - prev[0], pass_pts[0][1] - prev[1])
             tpv._add_move(moves, "retract", prev[0], prev[1], retract)
     if not moves:
         raise ToolpathError("Nenhum movimento de Engrave foi gerado.")
@@ -601,6 +722,7 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         "chains": len(chains), "cut_length": round(cut_length, 3),
         "origin": _origin(ctx), "compensation": comp,
         "compensation_active": comp in ("in_control", "wear"),
+        "surface_normal_offset": surface_normal_offset,
     }
 
 

@@ -1544,6 +1544,8 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     last_y = 0.0
     last_z = 0.0
     warnings: list[str] = []
+    rest_boolean_area = 0.0
+    rest_boolean_loops = 0
     rest_corners = 0
 
     def emit_path_pass(path: list[tuple[float, float]], closed: bool, z: float, z_from: float,
@@ -1840,6 +1842,80 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 rest_corners += len(corner_loops)
             except ToolpathError:
                 pass
+        # E7: rest 2D por diferença de áreas (ferramenta anterior menos atual).
+        # Usa faces OCC dos offsets atual e da ferramenta anterior; emite os laços
+        # da região residual (anel de cantos/sobra) como movimentos marcados.
+        if closed and rest_machining and rest_tool_diameter > 2.0 * tool_radius + 1e-9:
+            try:
+                import Part
+                import FreeCAD as _App
+
+                def _loop_face(pts_xy: list[tuple[float, float]]) -> Any:
+                    vv = [_App.Vector(float(x), float(y), 0.0) for x, y in pts_xy]
+                    if len(vv) < 3:
+                        return None
+                    if vv[0].distanceToPoint(vv[-1]) > 1e-7:
+                        vv.append(vv[0])
+                    poly = Part.makePolygon(vv)
+                    return Part.Face(Part.Wire(poly)) if not isinstance(poly, Part.Wire) else Part.Face(poly)
+
+                p_cur = path_for_offset(rough_offset)
+                p_prev = path_for_offset(rough_offset + sign * rest_delta)
+                f_cur = _loop_face(p_cur)
+                f_prev = _loop_face(p_prev)
+                residual_faces = []
+                if f_cur is not None and f_prev is not None:
+                    for fa, fb in ((f_cur, f_prev), (f_prev, f_cur)):
+                        try:
+                            cut = fa.cut(fb)
+                            if cut is not None and getattr(cut, "Faces", None):
+                                area = sum(float(fc.Area) for fc in cut.Faces)
+                                if area > 1e-6:
+                                    residual_faces = list(cut.Faces)
+                                    rest_boolean_area = area
+                                    break
+                        except Exception:
+                            continue
+                boolean_loops: list[list[tuple[float, float]]] = []
+                for fc in residual_faces:
+                    for wire in getattr(fc, "Wires", []) or []:
+                        pts_loop: list[tuple[float, float]] = []
+                        for edge in getattr(wire, "Edges", []) or []:
+                            try:
+                                disc = list(edge.discretize(Deflection=0.2))
+                            except Exception:
+                                disc = []
+                            for pt in disc:
+                                xy = (float(pt.x), float(pt.y))
+                                if not pts_loop or math.hypot(xy[0] - pts_loop[-1][0], xy[1] - pts_loop[-1][1]) > 1e-5:
+                                    pts_loop.append(xy)
+                        if len(pts_loop) > 1 and math.hypot(pts_loop[0][0] - pts_loop[-1][0],
+                                                            pts_loop[0][1] - pts_loop[-1][1]) <= 1e-4:
+                            pts_loop.pop()
+                        if len(pts_loop) >= 3 and abs(_signed_area(pts_loop)) > 1e-6:
+                            boolean_loops.append(_ccw(pts_loop))
+                rest_boolean_loops = len(boolean_loops)
+                for z in levels:
+                    for loop_pts in boolean_loops:
+                        sx_b, sy_b = loop_pts[0]
+                        if not initialized:
+                            _add_rapid(moves, sx_b, sy_b, clearance)
+                            initialized = True
+                        _add_rapid(moves, sx_b, sy_b, retract)
+                        if retract > z + 1e-9:
+                            _add_move(moves, "plunge", sx_b, sy_b, z)
+                        prev_b = loop_pts[0]
+                        for qx, qy in list(loop_pts[1:]) + [loop_pts[0]]:
+                            mv_b = _mv("cut", qx, qy, z)
+                            mv_b["rest_boolean"] = True
+                            moves.append(mv_b)
+                            cut_length += math.hypot(qx - prev_b[0], qy - prev_b[1])
+                            prev_b = (qx, qy)
+                        _add_move(moves, "retract", prev_b[0], prev_b[1], retract)
+                        last_x, last_y = prev_b[0], prev_b[1]
+                        last_z = retract
+            except Exception:
+                pass
         # Acabamento no fundo (separado dos passes radiais) + passe de mola.
         extra_bottom = bottom_finish_passes + (1 if spring_pass else 0)
         if extra_bottom > 0:
@@ -1877,6 +1953,8 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         "offset": round(float(rough_offset if chains else 0.0), 4),
         "chains": len(chains),
         "rest_corners": rest_corners,
+        "rest_boolean_area": round(float(rest_boolean_area), 4),
+        "rest_boolean_loops": int(rest_boolean_loops),
         "origin": _origin(ctx),
     }
 
@@ -3484,13 +3562,15 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
 # ---------------------------------------------------------------------------
 
 def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
-    """P6: acrescenta pré-furação (pica-pau) no ponto de entrada antes do percurso."""
+    """E7: pré-furação como operação de furação separada, com ferramenta própria.
+
+    Em operações reais do documento cria/reaproveita uma operação ``mill_drill``
+    no mesmo trabalho (ferramenta de pré-furo própria, ciclo pica-pau, furo
+    pontual no ponto de entrada) e devolve a referência em ``result['pre_drill']``.
+    Para uma operação temporária de prévia (fora do documento) mantém o prefixo
+    de mergulhos no próprio resultado para a prévia ao vivo continuar visível.
+    """
     if not isinstance(result, dict) or not result.get("ok", True) or not result.get("moves"):
-        return result
-    doc = operation.Document
-    setup = getattr(operation, "Setup", None)
-    tool_obj = getattr(operation, "Tool", None)
-    if tool_obj is None:
         return result
     try:
         params = op.merge_parameters(operation.Proxy.get_parameters(operation))
@@ -3499,24 +3579,29 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     passes = params.get("passes", {})
     if not bool(passes.get("pre_drill_entry", False)):
         return result
+    doc = operation.Document
+    setup = getattr(operation, "Setup", None)
+    tool_obj = getattr(operation, "Tool", None)
+    if setup is None or doc is None:
+        return result
     try:
-        tool = tool_obj.Proxy.get_tool_data(tool_obj)
+        tool = tool_obj.Proxy.get_tool_data(tool_obj) if tool_obj is not None else {}
         ctx = stock_context_for_setup(setup)
         heights = op.resolved_heights(params, ctx, setup)
     except Exception:
         return result
-    origin = result.get("origin") or [0.0, 0.0, 0.0]
-    ox, oy = float(origin[0]), float(origin[1])
     linking = params.get("linking", {})
     entry = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
+    origin_x = float(ctx.get("origin_x", 0.0))
+    origin_y = float(ctx.get("origin_y", 0.0))
+    origin_z = float(ctx.get("origin_z", 0.0))
     xy = None
     if entry.get("mode") in ("absolute", "point"):
         try:
-            xy = (float(entry.get("x", 0.0)) - ox, float(entry.get("y", 0.0)) - oy)
+            xy = (float(entry.get("x", 0.0)) - origin_x, float(entry.get("y", 0.0)) - origin_y)
         except (TypeError, ValueError):
             xy = None
     if xy is None:
-        # sem ponto explícito: usa o primeiro ponto de corte/entrada do percurso
         for mv in result.get("moves", []):
             if mv.get("type") in ("cut", "plunge", "ramp", "lead_in"):
                 xy = (float(mv.get("x", 0.0)), float(mv.get("y", 0.0)))
@@ -3530,47 +3615,159 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     top = float(heights["top"])
     bottom = float(heights["bottom"])
     depth_param = float(passes.get("pre_drill_depth", 0.0) or 0.0)
-    if depth_param > 0.0:
-        target = max(bottom, top - depth_param)
-    else:
-        target = bottom
+    target = max(bottom, top - depth_param) if depth_param > 0.0 else bottom
     if target >= top - 1e-9:
         return result
-    max_peck = max(0.5, float(passes.get("max_stepdown", 2.0) or 2.0))
-    max_peck = min(max_peck, 5.0)
-    prefix: list[dict[str, Any]] = []
-    _add_rapid(prefix, x, y, clearance)
-    _add_rapid(prefix, x, y, retract)
-    if retract > feed_z + 1e-9:
-        _add_move(prefix, "plunge", x, y, feed_z)
-    # entrada até o topo em avanço e depois picadas (quebra-cavaco)
-    _add_move(prefix, "plunge", x, y, top)
-    z = top
-    cut_len = 0.0
-    while z > target + 1e-9:
-        z_next = max(target, z - max_peck)
-        _add_move(prefix, "plunge", x, y, z_next)
-        cut_len += z - z_next
-        if z_next > target + 1e-9:
-            # pequeno recuo para quebrar cavaco e volta
-            _add_move(prefix, "retract", x, y, min(retract, z_next + 1.0))
+    max_peck = max(0.5, min(5.0, float(passes.get("max_stepdown", 2.0) or 2.0)))
+    is_real = bool(getattr(operation, "Name", "") and hasattr(doc, "getObject")
+                   and doc.getObject(str(operation.Name)) is not None)
+    job = None
+    for parent in getattr(operation, "InList", []) or []:
+        if hasattr(parent, "ActiveSetup") and hasattr(parent, "Group"):
+            job = parent
+            break
+    if not is_real or job is None:
+        # prévia temporária: mantém mergulhos no resultado (sem tocar no documento)
+        prefix: list[dict[str, Any]] = []
+        _add_rapid(prefix, x, y, clearance)
+        _add_rapid(prefix, x, y, retract)
+        if retract > feed_z + 1e-9:
+            _add_move(prefix, "plunge", x, y, feed_z)
+        _add_move(prefix, "plunge", x, y, top)
+        z = top
+        cut_len = 0.0
+        while z > target + 1e-9:
+            z_next = max(target, z - max_peck)
             _add_move(prefix, "plunge", x, y, z_next)
-        z = z_next
-    _add_move(prefix, "retract", x, y, retract)
-    moves = prefix + list(result.get("moves", []))
-    result = dict(result)
-    result["moves"] = moves
-    result["cut_length"] = round(float(result.get("cut_length", 0.0) or 0.0) + cut_len, 3)
-    result["pre_drill"] = {
-        "x": round(x, 4), "y": round(y, 4), "top": round(top, 4),
-        "bottom": round(target, 4), "tool_diameter": round(float(tool.get("diameter", 0.0)), 4),
+            cut_len += z - z_next
+            if z_next > target + 1e-9:
+                _add_move(prefix, "retract", x, y, min(retract, z_next + 1.0))
+                _add_move(prefix, "plunge", x, y, z_next)
+            z = z_next
+        _add_move(prefix, "retract", x, y, retract)
+        result = dict(result)
+        result["moves"] = prefix + list(result.get("moves", []))
+        result["cut_length"] = round(float(result.get("cut_length", 0.0) or 0.0) + cut_len, 3)
+        result["pre_drill"] = {
+            "x": round(x, 4), "y": round(y, 4), "top": round(top, 4),
+            "bottom": round(target, 4), "tool_diameter": round(float(tool.get("diameter", 0.0)), 4),
+            "separate_operation": False,
+        }
+        return result
+
+    import copy
+    from . import document as camdoc
+    from . import models
+
+    probe_dia = float(passes.get("pre_drill_tool_diameter", 0.0) or 0.0)
+    if probe_dia <= 1e-6:
+        probe_dia = max(0.5, round(float(tool.get("diameter", 6.0) or 6.0) * 0.5, 3))
+    probe_tool = None
+    tool_name = f"Pré-furo Ø{probe_dia:g} — {getattr(operation, 'Label', operation.Name)}"
+    try:
+        for cand in camdoc.job_tools(job):
+            if str(getattr(cand, "Label", "")) == tool_name:
+                probe_tool = cand
+                break
+    except Exception:
+        probe_tool = None
+    if probe_tool is None:
+        td = copy.deepcopy(tool)
+        td.update({
+            "type": "drill", "name": f"Broca pré-furo Ø{probe_dia:g}",
+            "diameter": float(probe_dia), "corner_radius": 0.0,
+            "tip_angle": float(td.get("tip_angle", 118.0) or 118.0),
+            "flute_length": max(10.0, float(td.get("flute_length", 30.0) or 30.0)),
+            "overall_length": max(60.0, float(td.get("overall_length", 80.0) or 80.0)),
+            "shank_diameter": float(probe_dia),
+        })
+        nums = [int(getattr(t, "Number", 0) or 0) for t in camdoc.job_tools(job)]
+        td["number"] = max(nums, default=0) + 1
+        td["id"] = models.new_tool_id()
+        try:
+            td = models.normalize_tool(td)
+        except Exception:
+            pass
+        try:
+            probe_tool = camdoc.add_tool(doc, td, job, setup=setup, source="Pré-furação")
+            probe_tool.Label = tool_name
+        except Exception as exc:
+            warn2 = list(result.get("warnings", []) or [])
+            warn2.append(f"Pré-furação separada não pôde ser criada: {exc}")
+            out = dict(result)
+            out["warnings"] = warn2
+            return out
+    child_label = f"Pré-furação — {getattr(operation, 'Label', operation.Name)}"
+    child_op = None
+    try:
+        for cand in camdoc.job_operations(job):
+            if cand is not operation and str(getattr(cand, "Label", "")).startswith(child_label):
+                child_op = cand
+                break
+    except Exception:
+        child_op = None
+    try:
+        child_tool_data = probe_tool.Proxy.get_tool_data(probe_tool)
+        child_params = op.default_parameters(child_tool_data, stock_context_for_setup(setup))
+    except Exception:
+        child_params = op.default_parameters(None, stock_context_for_setup(setup))
+    child_params["passes"].update({
+        "drill_cycle": "peck", "peck_depth": float(max_peck), "multiple_depths": False,
+        "pre_drill_entry": False, "drill_tip_through": False,
+        "drill_order": "selection", "drill_template": "custom",
+    })
+    # geometry refs: usa o contorno da operação-mãe apenas como referência
+    # (a lista explícita de furos abaixo evita nova detecção).
+    geom_mother = operation.Proxy.get_geometry(operation)
+    contour_cfg = geom_mother.get("contour") if isinstance(geom_mother, dict) else None
+    refs_src = contour_cfg.get("refs") if isinstance(contour_cfg, dict) else None
+    if not refs_src:
+        refs_src = [["Pré-furação", "Ponto"]]
+    child_geom = {
+        "holes_source": {"refs": [list(r) for r in refs_src]},
+        "holes": [{
+            "x": round(x + origin_x, 4), "y": round(y + origin_y, 4),
+            "diameter": round(float(probe_dia), 4),
+            "top_z": round(top + origin_z, 4), "bottom_z": round(target + origin_z, 4),
+            "ref": ["Pré-furação", "Ponto"], "label": "Pré-furação no ponto de entrada",
+        }],
+        "diameter_min": 0.0, "diameter_max": 1000.0, "same_diameter": False,
     }
-    warns = list(result.get("warnings", []) or [])
-    warns.append(
-        f"Pré-furação no ponto de entrada ({x:.2f}, {y:.2f}) até Z {target:.2f} com Ø{float(tool.get('diameter', 0.0)):.2f}."
-    )
-    result["warnings"] = warns
-    return result
+    try:
+        if child_op is None:
+            child_op = camdoc.add_operation(
+                doc, "mill_drill", job=job, setup=setup, tool=probe_tool,
+                label=child_label, parameters=child_params,
+            )
+        else:
+            child_op.Setup = setup
+            child_op.Tool = probe_tool
+            child_op.Proxy.set_parameters(child_op, child_params)
+        child_op.Proxy.set_geometry(child_op, child_geom)
+        child_result = generate_operation(child_op)
+    except Exception as exc:
+        child_result = {"ok": False, "error": str(exc), "moves": []}
+        child_op = child_op
+    out = dict(result)
+    out["pre_drill"] = {
+        "x": round(x, 4), "y": round(y, 4), "top": round(top, 4),
+        "bottom": round(target, 4), "tool_diameter": round(float(probe_dia), 4),
+        "separate_operation": True,
+        "operation": str(getattr(child_op, "Label", child_label)),
+        "operation_name": str(getattr(child_op, "Name", "")),
+        "tool": str(getattr(probe_tool, "Label", tool_name)),
+        "ok": bool(child_result.get("ok")),
+    }
+    warns = list(out.get("warnings", []) or [])
+    if child_result.get("ok"):
+        warns.append(
+            f"Pré-furação criada como operação separada '{getattr(child_op, 'Label', child_label)}' "
+            f"com ferramenta própria '{getattr(probe_tool, 'Label', tool_name)}' em X {x:.2f} Y {y:.2f}."
+        )
+    else:
+        warns.append(f"Pré-furação separada falhou: {child_result.get('error', 'erro desconhecido')}")
+    out["warnings"] = warns
+    return out
 
 
 _CUT_MOVE_TYPES = ("cut", "arc_cw", "arc_ccw", "lead_in", "lead_out", "ramp", "tap")
@@ -3784,6 +3981,12 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             or kind.startswith("wire_")
         ):
             result = _apply_extra_move_masks(operation, doc, result)
+        try:
+            _p = op.merge_parameters(operation.Proxy.get_parameters(operation))
+            result.setdefault("tolerance", float(_p.get("passes", {}).get("tolerance", 0.01) or 0.0))
+            result.setdefault("smoothing", int(_p.get("passes", {}).get("smoothing", 0) or 0))
+        except Exception:
+            pass
         report_progress(92, "Gravando trajetória na operação…")
         operation.ToolpathJson = json.dumps(result, ensure_ascii=False)
         operation.Status = "Gerada"
