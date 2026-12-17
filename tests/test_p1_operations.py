@@ -143,6 +143,51 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class P1Stage3Test(P1Stage1Test):
+    def test_drill_return_plane_g98_g99_changes_gcode(self):
+        plate_shape = Part.makeBox(60.0, 40.0, 10.0).cut(
+            Part.makeCylinder(3.0, 12.0, App.Vector(15.0, 20.0, -1.0))
+        )
+        self.box.Shape = plate_shape
+        self.doc.recompute()
+        td = models.empty_tool("drill")
+        td.update({"name": "Broca D6 P1", "number": 5, "diameter": 6.0, "tip_angle": 118.0,
+                   "flute_length": 30.0, "overall_length": 80.0, "shank_diameter": 6.0,
+                   "cutting_data": [{"material": "mild_steel", "rpm": 1800,
+                                     "feed_per_tooth": 0.05, "coolant": "flood"}]})
+        drill_tool = camdoc.add_tool(self.doc, td, self.job, setup=self.setup)
+        params = opp.default_parameters(drill_tool.Proxy.get_tool_data(drill_tool),
+                                        tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({"drill_cycle": "drill", "drill_return_plane": "G99"})
+        op = camdoc.add_operation(self.doc, "mill_drill", job=self.job, setup=self.setup,
+                                  tool=drill_tool, parameters=params, label="Furar P1")
+        cyl = None
+        for i, face in enumerate(plate_shape.Faces):
+            surf = getattr(face, "Surface", None)
+            if surf is not None and hasattr(surf, "Radius") and abs(float(surf.Radius) - 3.0) < 1e-6:
+                cyl = ["Bloco", f"Face{i + 1}"]
+                break
+        self.assertIsNotNone(cyl)
+        op.Proxy.set_geometry(op, {
+            "holes_source": {"refs": [cyl]},
+            "holes": tpv.detect_holes(self.doc, [cyl]),
+            "diameter_min": 0.0, "diameter_max": 1000.0,
+        })
+        self.assertTrue(tpv.generate_operation(op)["ok"])
+        g99 = post.fanuc_gcode(op)
+        self.assertIn("G99", g99)
+        self.assertNotIn("G98", g99)
+        self.assertIn("G81", g99)
+        params["passes"]["drill_return_plane"] = "G98"
+        op.Proxy.set_parameters(op, params)
+        # set_parameters marks Desatualizada; regenerate.
+        self.assertTrue(tpv.generate_operation(op)["ok"])
+        g98 = post.fanuc_gcode(op)
+        self.assertIn("G98", g98)
+        self.assertNotIn("G99", g98)
+        self.assertNotEqual(g98, g99)
+
+
 class P1Stage2Test(P1Stage1Test):
     def _top_face_ref(self):
         for i, face in enumerate(self.box.Shape.Faces):

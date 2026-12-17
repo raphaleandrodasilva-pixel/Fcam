@@ -981,6 +981,10 @@ def main_stage_ui():
         dialog.tabs.setCurrentIndex(3)
         app.processEvents()
         assert dialog.drill_cycle_combo.isVisible()
+        assert dialog.drill_return_plane_combo.isVisible()
+        dialog.drill_return_plane_combo.setCurrentIndex(dialog.drill_return_plane_combo.findData("G98"))
+        app.processEvents()
+        assert dialog._collect_params()["passes"]["drill_return_plane"] == "G98"
         assert not dialog.peck_depth_spin.isVisible()  # ciclo Furar (G81) não usa pica-pau
         assert not dialog.ream_allowance_spin.isVisible()
         assert not dialog.counterbore_diameter_spin.isVisible()

@@ -8,7 +8,7 @@ Baseline de testes: `scripts/test.sh` **138 testes OK**; `scripts/test_ui.sh` OK
 |---|---|---|---|
 | P1-1 Estado da operação, suprimir/ativar e diálogo de pós (programa/comentário/WCS/unidade/posição segura) | feita (unidade G20/G21 com escala no fresamento; cabeçalho no torno/fio) | b52311b | `tests/test_p1_operations.py` `test_post_dialog_options_change_gcode`, `test_suppress_operation_state_icon_and_program`; `tests/ui_smoke.py` PostDialog |
 | P1-2 Aba Ligações no Facear, política de retração, distância de segurança, avanços de ligação e entrada/saída em Adaptive/3D | simplificada (lead do Facear/Adaptive/3D como tangente linear; retração mínima/curta aproximada pela altura dos cortes) | 4d9fca4 | `tests/test_p1_operations.py` `test_retraction_policy_and_link_feeds_change_path_and_gcode`, `test_facear_linking_tab_lead_in_out_and_feeds`, `test_adaptive_and_3d_lead_in_out`; `tests/ui_smoke.py` Facear Ligações |
-| P1-3 Plano de retorno G98/G99 no pós de fresa (furação) | pendente | — | — |
+| P1-3 Plano de retorno G98/G99 no pós de fresa (furação) | feita | f41c229 | `tests/test_p1_operations.py` `test_drill_return_plane_g98_g99_changes_gcode` |
 | P1-4 Passes: Rest em cavidade/Adaptive/3D, profundidade de acabamento separada, áreas planas, raio mínimo de corte/carga ótima no Adaptive, cantos arredondados | pendente | — | — |
 | P1-5 Tempo estimado por operação/setup e folha de setup (HTML/PDF) | pendente | — | — |
 | P1-6 Estratégias 3D Aço e raso, Espiral, Radial; Rampa, Projeção e Cavidade 3D | pendente | — | — |

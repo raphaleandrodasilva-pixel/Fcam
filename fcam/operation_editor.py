@@ -1954,6 +1954,11 @@ class OperationDialog(QtWidgets.QDialog):
         self.drill_order_combo = self._combo(op.DRILL_ORDERS)
         self.drill_order_combo.setToolTip("Ordem dos furos: seleção original ou menor caminho (vizinho mais próximo).")
         form.addRow("Ordem dos furos", self.drill_order_combo)
+        self.drill_return_plane_combo = self._combo(op.DRILL_RETURN_PLANES)
+        self.drill_return_plane_combo.setToolTip(
+            "G98 retorna ao plano inicial entre furos; G99 retorna ao plano R (padrão Fanuc)."
+        )
+        form.addRow("Plano de retorno", self.drill_return_plane_combo)
         self.dwell_spin = self._spin(0.0, 60.0, 3, 0.1, " s")
         self.dwell_spin.setToolTip("Temporização no fundo do furo (G04/G82/G89) em segundos.")
         form.addRow("Temporização no fundo", self.dwell_spin)
@@ -2677,6 +2682,8 @@ class OperationDialog(QtWidgets.QDialog):
         self.lathe_thread_finish_spin.setValue(int(params["passes"].get("lathe_thread_finish_passes", 1)))
         self.lathe_thread_chamfer_spin.setValue(int(params["passes"].get("lathe_thread_chamfer", 0)))
         self.lathe_thread_spring_spin.setValue(int(params["passes"].get("lathe_thread_spring_passes", 0)))
+        if hasattr(self, "drill_return_plane_combo"):
+            self._set_combo(self.drill_return_plane_combo, params["passes"].get("drill_return_plane", "G99"))
         self._set_combo(self.pass_direction_combo, params["passes"].get("pass_direction", "x"))
         self._set_combo(self.pass_mode_combo, params["passes"].get("pass_mode", "zigzag"))
         self.pass_angle_spin.setValue(float(params["passes"].get("pass_angle", 0.0)))
@@ -3065,6 +3072,7 @@ class OperationDialog(QtWidgets.QDialog):
                 "drill_template": str(self.drill_template_combo.currentData()),
                 "drill_cycle": str(self.drill_cycle_combo.currentData()),
                 "drill_order": str(self.drill_order_combo.currentData()),
+                "drill_return_plane": str(self.drill_return_plane_combo.currentData()),
                 "dwell_time": float(self.dwell_spin.value()),
                 "ream_allowance": float(self.ream_allowance_spin.value()),
                 "counterbore_diameter": float(self.counterbore_diameter_spin.value()),
@@ -4094,6 +4102,7 @@ class OperationDialog(QtWidgets.QDialog):
             self._set_row_visible(pform, getattr(self, attr, None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "open_ext_widget", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "drill_cycle_combo", None), is_drill)
+        self._set_row_visible(pform, getattr(self, "drill_return_plane_combo", None), is_drill)
         self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "drill_tip_through_check", None), is_drill)

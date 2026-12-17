@@ -182,6 +182,10 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     if kind == "mill_drill" and isinstance(data.get("hole_list"), list) and data["hole_list"]:
         cycle = str(data.get("cycle", "drill"))
         passes_cfg = params.get("passes", {})
+        ret_plane = str(passes_cfg.get("drill_return_plane", "G99") or "G99")
+        if ret_plane not in ("G98", "G99"):
+            ret_plane = "G99"
+        lines.append(ret_plane)
         q = float(passes_cfg.get("peck_depth", 2.0) or 2.0)
         tap_feed = feed_rate
         try:
@@ -392,6 +396,10 @@ def _operation_section(operation: Any, index: int | None = None, *,
     if kind == "mill_drill" and isinstance(data.get("hole_list"), list) and data["hole_list"]:
         cycle = str(data.get("cycle", "drill"))
         passes_cfg = params.get("passes", {})
+        ret_plane = str(passes_cfg.get("drill_return_plane", "G99") or "G99")
+        if ret_plane not in ("G98", "G99"):
+            ret_plane = "G99"
+        lines.append(ret_plane)
         q = float(passes_cfg.get("peck_depth", 2.0) or 2.0)
         tap_feed = feed_rate
         try:

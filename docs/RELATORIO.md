@@ -41,6 +41,17 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### P1-3 — Plano de retorno G98/G99 na furação
+
+**Feito**
+- Novo parâmetro `passes.drill_return_plane` (G99 padrão = retorno ao plano R;
+  G98 = retorno ao plano inicial), editável na aba Passes da Furação.
+- O pós Fanuc de fresamento (programa de operação e programa composto) emite o
+  código modal G98/G99 antes dos ciclos de furação (G81/G73/G83/G84/G85/G86/G89/G82).
+- Validação rejeita valor fora de G98/G99; `merge_parameters` preserva documentos antigos com G99.
+- **Testes**: `test_drill_return_plane_g98_g99_changes_gcode` gera a mesma furação
+  com G99 e G98 e confirma mudança no G-code; UI confere o combo no painel.
+
 ### P1-2 — Aba Ligações no Facear, retração/segurança, avanços de ligação e leads em Adaptive/3D
 
 **Feito**

@@ -165,6 +165,11 @@ DRILL_CYCLES: dict[str, str] = {
     "counterbore": "Escarear (G82)",
 }
 
+DRILL_RETURN_PLANES: dict[str, str] = {
+    "G99": "G99 — retornar ao plano R",
+    "G98": "G98 — retornar ao plano inicial",
+}
+
 REFERENCE_LABELS: dict[str, str] = {
     "clearance_plane": "Absoluto (Z)",
     "stock_top": "Topo do bruto",
@@ -267,6 +272,7 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "drill_cycle": "drill",
         "drill_order": "selection",
         "drill_template": "custom",
+        "drill_return_plane": "G99",
         "dwell_time": 0.0,
         "ream_allowance": 0.0,
         "counterbore_diameter": 0.0,
@@ -704,7 +710,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
                          ("tab_shape", TAB_SHAPES), ("pocket_pattern", POCKET_PATTERNS),
                          ("drill_cycle", DRILL_CYCLES), ("drill_order", DRILL_ORDERS),
                          ("drill_template", DRILL_TEMPLATES), ("circle_mode", CIRCLE_MODES),
-                         ("thread_mode", THREAD_MODES)):
+                         ("drill_return_plane", DRILL_RETURN_PLANES), ("thread_mode", THREAD_MODES)):
         if params["passes"].get(key) not in options:
             params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
     return params
@@ -1015,6 +1021,8 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("Modo do passe inválido.")
     if passes.get("drill_cycle") not in DRILL_CYCLES:
         errors.append("Ciclo de furação inválido.")
+    if passes.get("drill_return_plane", "G99") not in DRILL_RETURN_PLANES:
+        errors.append("Plano de retorno da furação inválido (use G98 ou G99).")
     if float(passes.get("peck_depth", 0.0)) <= 0.0:
         errors.append("A profundidade do pica-pau/quebra-cavaco precisa ser maior que zero.")
     if float(passes.get("chip_break_retract", 0.0)) < 0.0:
