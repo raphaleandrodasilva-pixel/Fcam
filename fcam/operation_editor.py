@@ -1174,6 +1174,17 @@ class OperationDialog(QtWidgets.QDialog):
         self.drill_template_combo.setToolTip("Modelo reutilizável de furação: aplica ciclo e temporização; os campos continuam editáveis.")
         self.drill_template_combo.currentIndexChanged.connect(self._on_drill_template_changed)
         form.addRow("Modelo de furação", self.drill_template_combo)
+        drill_tpl_row = QtWidgets.QHBoxLayout()
+        drill_tpl_row.setSpacing(6)
+        self.drill_template_save_btn = QtWidgets.QPushButton("Salvar modelo…")
+        self.drill_template_save_btn.setToolTip("Salvar a ferramenta/parâmetros atuais como modelo de furação reutilizável.")
+        self.drill_template_save_btn.clicked.connect(self._on_save_drill_template)
+        drill_tpl_row.addWidget(self.drill_template_save_btn)
+        self.drill_template_apply_btn = QtWidgets.QPushButton("Criar sequência do modelo")
+        self.drill_template_apply_btn.setToolTip("Criar operações reais (centro + furo + rosca ou modelo salvo) na árvore.")
+        self.drill_template_apply_btn.clicked.connect(self._on_apply_drill_template)
+        drill_tpl_row.addWidget(self.drill_template_apply_btn)
+        form.addRow("", drill_tpl_row)
         self.drill_cycle_combo = self._combo(op.DRILL_CYCLES)
         self.drill_cycle_combo.currentIndexChanged.connect(lambda _i: self._refresh_drill_cycle_widgets())
         form.addRow("Ciclo de furação", self.drill_cycle_combo)
@@ -1612,6 +1623,17 @@ class OperationDialog(QtWidgets.QDialog):
     def _load_initial(self) -> None:
         job = self._job
         op_obj = self._op
+        try:
+            from . import drill_templates as dtpl
+            existing = {self.drill_template_combo.itemData(i) for i in range(self.drill_template_combo.count())}
+            if "builtin_sequence" not in existing:
+                self.drill_template_combo.addItem("Centro + furo + rosca (sequência)", "builtin_sequence")
+            for tname in sorted(dtpl.list_drill_templates().keys()):
+                data = f"saved:{tname}"
+                if data not in existing:
+                    self.drill_template_combo.addItem(f"Salvo: {tname}", data)
+        except Exception:
+            pass
         if op_obj is None:
             self._geometry = {"contour": {"refs": []}}
             kind = FAMILY_DEFAULT_KIND.get(self._family, operations.DEFAULT_OPERATION_KIND)
@@ -2114,10 +2136,81 @@ class OperationDialog(QtWidgets.QDialog):
         if not self._loading:
             self._on_changed()
 
+    def _on_save_drill_template(self) -> None:
+        tool_data = self._get_tool_data()
+        if not tool_data:
+            self._set_status("Selecione uma ferramenta antes de salvar o modelo de furação.", "warn")
+            return
+        name, ok = QtWidgets.QInputDialog.getText(self, "Salvar modelo de furação", "Nome do modelo:")
+        if not ok or not str(name).strip():
+            return
+        try:
+            from . import drill_templates as dtpl
+            params = self._collect_params()
+            tpl = {"name": str(name).strip(), "operations": [{
+                "role": "drill", "kind": "mill_drill", "tool": tool_data,
+                "passes": params.get("passes", {}), "cutting": params.get("cutting", {}),
+                "heights": params.get("heights", {}),
+            }]}
+            dtpl.save_drill_template(str(name).strip(), tpl)
+            data = f"saved:{str(name).strip()}"
+            if self.drill_template_combo.findData(data) < 0:
+                self.drill_template_combo.addItem(f"Salvo: {str(name).strip()}", data)
+            self._set_combo(self.drill_template_combo, data)
+            self._set_status(f'Modelo de furação "{str(name).strip()}" salvo.', "info")
+        except Exception as exc:
+            self._set_status(f"Não foi possível salvar o modelo: {exc}", "error")
+
+    def _on_apply_drill_template(self) -> None:
+        from . import drill_templates as dtpl
+        data = str(self.drill_template_combo.currentData() or "")
+        tool_data = self._get_tool_data()
+        setup_obj = self._get_setup()
+        if setup_obj is None:
+            try:
+                setup_obj = camdoc.add_setup(self._doc, self._job, operation_type="Milling")
+                self._job.ActiveSetup = setup_obj
+            except Exception as exc:
+                self._set_status(f"Não foi possível criar setup para o modelo: {exc}", "error")
+                return
+        try:
+            if data == "builtin_sequence":
+                if not tool_data:
+                    self._set_status("Selecione a ferramenta de furo para o modelo de sequência.", "warn")
+                    return
+                tpl = dtpl.builtin_spot_drill_thread_template(drill_tool=tool_data)
+            elif data.startswith("saved:"):
+                tname = data.split(":", 1)[1]
+                templates = dtpl.list_drill_templates()
+                if tname not in templates:
+                    self._set_status(f'Modelo "{tname}" não encontrado.', "error")
+                    return
+                tpl = templates[tname]
+            else:
+                self._set_status("Escolha um modelo salvo ou a sequência centro + furo + rosca.", "info")
+                return
+            geometry = copy.deepcopy(self._geometry)
+            try:
+                base_params = self._collect_params()
+            except Exception:
+                base_params = None
+            ops = dtpl.apply_drill_template(
+                self._doc, self._job, setup_obj, tpl, geometry, base_params=base_params,
+            )
+            self.created_operations = ops
+            self.created_operation = ops[-1] if ops else None
+            self._set_status(f"{len(ops)} operação(ões) criada(s) pelo modelo de furação.", "info")
+            self.accept()
+        except Exception as exc:
+            self._set_status(f"Não foi possível aplicar o modelo: {exc}", "error")
+            QtWidgets.QMessageBox.warning(self, "Modelo de furação", str(exc))
+
     def _on_drill_template_changed(self, *_args: Any) -> None:
         if self._loading:
             return
         template = str(self.drill_template_combo.currentData() or "custom")
+        if template == "builtin_sequence" or template.startswith("saved:"):
+            return
         mapping = {
             "spot_drill": ("drill", max(0.5, float(self.dwell_spin.value()))),
             "drill_tap": ("tap", None),
@@ -2749,7 +2842,8 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "drill_tip_through_check", None), is_drill)
-        for attr in ("drill_template_combo", "drill_order_combo"):
+        for attr in ("drill_template_combo", "drill_template_save_btn", "drill_template_apply_btn",
+                     "drill_order_combo"):
             self._set_row_visible(pform, getattr(self, attr, None), is_drill)
         self._set_row_visible(pform, getattr(self, "dwell_spin", None), is_drill or is_lathe_drill or is_lathe_groove)
         for attr in ("ream_allowance_spin", "counterbore_diameter_spin", "counterbore_depth_spin"):

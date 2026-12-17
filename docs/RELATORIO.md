@@ -30,7 +30,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 2 — V4 | FEITO (parcial: bruto restante detalhado em fresamento 3 eixos; torno só peça) | Varredura do percurso: rápido atravessando bruto restante, haste/suporte contra peça e bruto; lista de ocorrências clicável no painel. |
 | Parte 3 — P1 | FEITO (parcial: prévia 3D do percurso ao vivo fica para concluir/salvar) | Painel permanece aberto e não modal durante seleção; timer atualiza lista/seleção ao vivo; campos de ligação sem efeito ocultos por estratégia. |
 | Parte 3 — P2 | FEITO (simulação do torno coberta pelo V2/V3; resto do perfil/trim/undercut/45° revisto) | Escolha início/fim do perfil no modelo com extensões; detecção de não-revolução (furo transversal/faces radiais); rebaixos removidos do percurso; saída 45° revista. |
-| Parte 3 — P3 | NÃO FEITO | — |
+| Parte 3 — P3 | FEITO | Modelos reutilizáveis em JSON: sequência real centro + furo + rosca cria operações na árvore, salva/reabre e persiste no .FCStd; rollback em erro. |
 | Parte 3 — P4 | NÃO FEITO | — |
 | Parte 3 — P5 | NÃO FEITO | — |
 | Parte 3 — P6 | NÃO FEITO | — |
@@ -331,6 +331,46 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 - Início/fim invertidos são reordenados no sentido face → placa com aviso.
 - Trecho de rebaixo é omitido do percurso (liga-se o ponto anterior ao
   posterior com avanço) em vez de gerar percurso parcial dentro do rebaixo.
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
+
+### Parte 3 — P3: modelos de furação (FEITO)
+
+**Feito**
+- Novo módulo `fcam/drill_templates.py`:
+  - arquivo JSON versionado (`fcam-drill-templates` v1) em
+    `UserAppData/Fcam/drill_templates.json` (ou caminho fornecido nos
+    testes); gravação atômica (`tmp` + `os.replace`); operações
+    `list/save/delete` e `template_from_operation`;
+  - `builtin_spot_drill_thread_template`: cria a sequência **Centro** (spot,
+    ciclo furar + temporização ≥ 0,5 s + profundidade rasa configurável),
+    **Furo** (pica-pau) e **Roscar** (macho, G84), cada uma com ferramenta
+    própria (reutiliza ferramenta compatível existente ou cria cópia no
+    documento);
+  - `apply_drill_template`: exige seleção/refs de furos, filtra faixa de
+    diâmetro, cria **operações reais** `mill_drill` na árvore, gera a
+    trajetória de todas, valida parâmetros antes de criar cada operação e,
+    em qualquer falha, remove as operações já criadas (sem sequência parcial
+    silenciosa).
+- Painel de Furação ganhou **Salvar modelo…** e **Criar sequência do modelo**
+  (inclui a sequência Centro + furo + rosca e modelos salvos no combo;
+  preserva os presets antigos de ciclo).
+- Testes: `tests/test_drill_templates.py` (3 operações reais com ciclos
+  drill/peck/tap, 2 furos cada, centro raso com dwell, árvore do trabalho,
+  salvar/listar/reutilizar em JSON, persistência em `.FCStd`, rollback com
+  parâmetro inválido e erros claros sem seleção/modelo inexistente).
+
+**Parcial / não feito**
+- Os modelos salvos guardam ferramenta + passes/cutting/heights atuais (uma
+  operação) ou a sequência embutida de três operações; não há ainda um
+  editor visual de modelos com múltiplos passos arbitrários.
+- UI testa apenas a presença/compatibilidade dos controles; o fluxo de
+  salvar/aplicar pela janela é coberto pelo módulo e pelo diálogo indireto.
+
+**Decisões**
+- Modelo reutilizável é JSON de dados, não código; ferramentas do modelo são
+  recriadas como cópias `FcamTool` no documento (sem alterar a biblioteca).
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
