@@ -21,7 +21,7 @@ from . import viewport as viewport_preview
 from .face_picker import pick_face_nonmodal, pick_point_nonmodal
 from .icons import icon_path
 from .library import shared_catalog
-from .models import COOLANTS, MATERIALS, tool_type_label
+from .models import COOLANTS, MATERIALS, tool_category, tool_type_label
 from .preview import ToolPreview
 from .tool_manager import ToolManagerDialog, app_style, apply_dark_palette, style_all_combos
 from .toolpath import (
@@ -31,7 +31,11 @@ from .toolpath import (
 
 MILLING_KINDS = [key for key, spec in operations.OP_TYPES.items() if spec.get("family") == "milling"]
 LATHE_KINDS = [key for key, spec in operations.OP_TYPES.items() if spec.get("family") == "turning"]
-SUPPORTED_KINDS = MILLING_KINDS + LATHE_KINDS
+WIRE_KINDS = [key for key, spec in operations.OP_TYPES.items() if spec.get("family") == "wire"]
+SUPPORTED_KINDS = MILLING_KINDS + LATHE_KINDS + WIRE_KINDS
+FAMILY_KINDS = {"milling": MILLING_KINDS, "turning": LATHE_KINDS, "wire": WIRE_KINDS}
+FAMILY_DEFAULT_KIND = {"milling": operations.DEFAULT_OPERATION_KIND, "turning": "lathe_profile", "wire": "wire_contour"}
+FAMILY_OPERATION_TYPE = {"milling": "Milling", "turning": "Turning", "wire": "Wire"}
 
 POINT_MODES: dict[str, str] = {
     "auto": "Automático (pela estratégia)",
@@ -278,12 +282,24 @@ class OperationDialog(QtWidgets.QDialog):
     """Cria ou edita uma operação de fresamento com prévia e validação ao vivo."""
 
     def __init__(self, doc: Any, job: Any, operation: Any | None = None, *,
-                 parent: QtWidgets.QWidget | None = None, freecad_gui: Any | None = None):
+                 parent: QtWidgets.QWidget | None = None, freecad_gui: Any | None = None,
+                 initial_kind: str | None = None, family: str | None = None):
         super().__init__(parent)
         self._doc = doc
         self._job = job
         self._op = operation
         self._gui = freecad_gui
+        self._initial_kind = initial_kind
+        if operation is not None:
+            chosen_family = operations.op_family(str(getattr(operation, "Kind", "") or ""))
+        elif family in FAMILY_KINDS:
+            chosen_family = family
+        elif initial_kind and initial_kind in operations.OP_TYPES:
+            chosen_family = operations.op_family(initial_kind)
+        else:
+            chosen_family = "milling"
+        self._family = chosen_family
+        self._kind_options = list(FAMILY_KINDS.get(chosen_family, MILLING_KINDS))
         self._loading = True
         self._tool_objects: dict[str, Any] = {}
         self._setup_objects: dict[str, Any] = {}
@@ -574,7 +590,7 @@ class OperationDialog(QtWidgets.QDialog):
         ident.addWidget(self.name_edit, 0, 1)
         ident.addWidget(QtWidgets.QLabel("Tipo"), 0, 2)
         self.kind_combo = QtWidgets.QComboBox()
-        for key in SUPPORTED_KINDS:
+        for key in self._kind_options:
             self.kind_combo.addItem(operations.op_type_label(key), key)
         self.kind_combo.currentIndexChanged.connect(self._on_kind_changed)
         ident.addWidget(self.kind_combo, 0, 3)
@@ -1500,22 +1516,38 @@ class OperationDialog(QtWidgets.QDialog):
         self.tabs.addTab(outer, "Ligações")
 
     # ============================================================ carga
+    def _tool_compatible(self, tool: Any) -> bool:
+        try:
+            data = tool.Proxy.get_tool_data(tool)
+        except Exception:
+            return False
+        category = tool_category(data)
+        if self._family == "turning":
+            return category == "turning"
+        if self._family == "wire":
+            return category == "wire"
+        return category in ("milling", "drilling", "threading")
+
     def _populate_setups(self, selected: Any | None) -> None:
         self.setup_combo.blockSignals(True)
         self.setup_combo.clear()
         self._setup_objects = {}
-        setups = camdoc.job_setups(self._job)
+        setups = camdoc.compatible_setups(self._job, self._family)
+        label = {"milling": "fresamento", "turning": "torneamento", "wire": "fio"}.get(self._family, self._family)
         if not setups:
-            self.setup_combo.addItem("Criar Setup 1 padrão", "")
+            self.setup_combo.addItem(f"— Criar Setup de {label} ao salvar —", "")
         for setup in setups:
             self._setup_objects[setup.Name] = setup
             self.setup_combo.addItem(setup.Label, setup.Name)
-        if selected is not None:
-            idx = self.setup_combo.findData(selected.Name)
-            if idx >= 0:
-                self.setup_combo.setCurrentIndex(idx)
-        elif self._job.ActiveSetup is not None:
-            idx = self.setup_combo.findData(self._job.ActiveSetup.Name)
+        chosen = None
+        if selected is not None and selected.Name in self._setup_objects:
+            chosen = selected.Name
+        elif self._job.ActiveSetup is not None and self._job.ActiveSetup.Name in self._setup_objects:
+            chosen = self._job.ActiveSetup.Name
+        elif setups:
+            chosen = setups[0].Name
+        if chosen is not None:
+            idx = self.setup_combo.findData(chosen)
             if idx >= 0:
                 self.setup_combo.setCurrentIndex(idx)
         self.setup_combo.blockSignals(False)
@@ -1525,8 +1557,9 @@ class OperationDialog(QtWidgets.QDialog):
         self.tool_combo.clear()
         self._tool_objects = {}
         tools = sorted(camdoc.job_tools(self._job), key=lambda o: int(getattr(o, "Number", 0)))
+        tools = [t for t in tools if self._tool_compatible(t)]
         if not tools:
-            self.tool_combo.addItem("— Nenhuma ferramenta no documento —", "")
+            self.tool_combo.addItem("— Nenhuma ferramenta compatível —", "")
         for tool in tools:
             self._tool_objects[tool.Name] = tool
             self.tool_combo.addItem(f"T{int(tool.Number):02d}  ·  {tool.ToolName}", tool.Name)
@@ -1543,10 +1576,13 @@ class OperationDialog(QtWidgets.QDialog):
         op_obj = self._op
         if op_obj is None:
             self._geometry = {"contour": {"refs": []}}
-            kind = operations.DEFAULT_OPERATION_KIND
-            setups = camdoc.job_setups(job)
+            kind = FAMILY_DEFAULT_KIND.get(self._family, operations.DEFAULT_OPERATION_KIND)
+            if self._initial_kind in self._kind_options:
+                kind = str(self._initial_kind)
+            setups = camdoc.compatible_setups(job, self._family)
             tools = sorted(camdoc.job_tools(job), key=lambda o: int(getattr(o, "Number", 0)))
-            selected_setup = job.ActiveSetup if job.ActiveSetup is not None else (setups[0] if setups else None)
+            tools = [t for t in tools if self._tool_compatible(t)]
+            selected_setup = job.ActiveSetup if job.ActiveSetup in setups else (setups[0] if setups else None)
             selected_tool = tools[-1] if tools else None
             self._populate_setups(selected_setup)
             self._populate_tools(selected_tool.Name if selected_tool is not None else None)
@@ -1565,7 +1601,7 @@ class OperationDialog(QtWidgets.QDialog):
             contour = self._geometry.get("contour")
             if not isinstance(contour, dict) or not isinstance(contour.get("refs"), list):
                 self._geometry["contour"] = {"refs": []}
-            kind = op_obj.Kind if op_obj.Kind in SUPPORTED_KINDS else operations.DEFAULT_OPERATION_KIND
+            kind = op_obj.Kind if op_obj.Kind in self._kind_options else self._kind_options[0]
             self._populate_setups(getattr(op_obj, "Setup", None))
             tool = getattr(op_obj, "Tool", None)
             self._populate_tools(tool.Name if tool is not None else None)
@@ -3001,6 +3037,10 @@ class OperationDialog(QtWidgets.QDialog):
             errors.insert(0, "Com Fronteira = Seleção, selecione faces, arestas ou sketch da fronteira (aba Geometria).")
         if kind == "mill_pocket_2d" and not self._contour_refs():
             errors.insert(0, "Selecione a face do fundo ou o contorno da cavidade (aba Geometria) antes de salvar.")
+        selected_setup = self._get_setup()
+        if selected_setup is not None and not camdoc.setup_compatible(selected_setup, self._family):
+            label = {"milling": "fresamento", "turning": "torneamento", "wire": "fio"}.get(self._family, self._family)
+            errors.insert(0, f"O setup selecionado não é compatível com {label}. Escolha ou crie um setup compatível.")
         if kind in ("mill_bore", "mill_circle", "mill_thread", "mill_trace", "mill_engrave", "mill_adaptive") and not self._contour_refs():
             errors.insert(0, "Selecione a geometria da operação (aba Geometria) antes de salvar.")
         if kind == "mill_drill":
@@ -3028,7 +3068,11 @@ class OperationDialog(QtWidgets.QDialog):
         gen_result: dict[str, Any] | None = None
         try:
             if setup_obj is None:
-                setup_obj = camdoc.add_setup(self._doc, self._job)
+                setup_obj = camdoc.add_setup(
+                    self._doc, self._job,
+                    operation_type=FAMILY_OPERATION_TYPE.get(self._family, "Milling"),
+                )
+                self._job.ActiveSetup = setup_obj
             if self._op is None:
                 operation = camdoc.add_operation(
                     self._doc, kind, job=self._job, setup=setup_obj, tool=tool_obj,

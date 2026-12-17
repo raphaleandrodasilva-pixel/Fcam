@@ -1149,12 +1149,118 @@ def main_multi_select():
         app.processEvents()
 
 
+def main_ribbon_family_filter():
+    """Abas/famílias: painel filtra tipo, setup e ferramentas; setup inicial por tipo."""
+    import FreeCAD as App
+    import fcam.commands as fcam_commands
+    import fcam.operation_editor as operation_editor
+    import fcam.setup_editor as setup_editor
+    from fcam import models
+    from fcam import operations
+
+    with tempfile.TemporaryDirectory() as tmp:
+        doc = App.newDocument("FcamRibbonFilter")
+        try:
+            job = camdoc.create_job(doc)
+            mill_setup = camdoc.add_setup(doc, job, model=None, stock=(50, 40, 20), stock_type="Box",
+                                          operation_type="Milling")
+            turn_setup = camdoc.add_setup(doc, job, stock=(40, 40, 80), stock_type="Cylinder",
+                                          operation_type="Turning")
+            wire_setup = camdoc.add_setup(doc, job, stock=(50, 40, 20), stock_type="Box", operation_type="Wire")
+            self_catalog = ToolCatalog(user_path=Path(tmp) / "user.fctools")
+            mill_tool = camdoc.add_tool(doc, self_catalog.all_tools()[0], job, setup=mill_setup)
+            turn_data = self_catalog.all_tools()[15]  # TOR-EXT-80
+            turn_tool = camdoc.add_tool(doc, turn_data, job, setup=turn_setup)
+            # Setup padrão do SetupDialog obedece ao tipo inicial pedido pela aba.
+            for op_type in ("Turning", "Wire", "Milling"):
+                sd = setup_editor.SetupDialog(doc, job, None, default_operation_type=op_type)
+                assert sd.op_type_combo.currentData() == op_type, (op_type, sd.op_type_combo.currentData())
+                sd._dirty = False
+                sd.reject()
+                app.processEvents()
+            # Painel de torneamento: só tipos de torno, setup de torno e ferramentas de torno.
+            dialog = operation_editor.OperationDialog(
+                doc, job, None, initial_kind="lathe_profile", family="turning", freecad_gui=None,
+            )
+            assert dialog._family == "turning"
+            kinds = [dialog.kind_combo.itemData(i) for i in range(dialog.kind_combo.count())]
+            assert kinds and all(operations.op_family(k) == "turning" for k in kinds), kinds
+            assert dialog.kind_combo.currentData() == "lathe_profile"
+            setups = [dialog.setup_combo.itemData(i) for i in range(dialog.setup_combo.count())
+                      if dialog.setup_combo.itemData(i)]
+            assert setups == [turn_setup.Name], setups
+            tools = [dialog.tool_combo.itemData(i) for i in range(dialog.tool_combo.count())
+                     if dialog.tool_combo.itemData(i)]
+            assert tools == [turn_tool.Name], tools
+            dialog.close()
+            # Painel de fresamento não mostra setup nem ferramenta de torno.
+            dialog2 = operation_editor.OperationDialog(
+                doc, job, None, initial_kind="mill_face", family="milling", freecad_gui=None,
+            )
+            setups2 = [dialog2.setup_combo.itemData(i) for i in range(dialog2.setup_combo.count())
+                       if dialog2.setup_combo.itemData(i)]
+            assert setups2 == [mill_setup.Name], setups2
+            tools2 = [dialog2.tool_combo.itemData(i) for i in range(dialog2.tool_combo.count())
+                      if dialog2.tool_combo.itemData(i)]
+            assert tools2 == [mill_tool.Name], tools2
+            kinds2 = [dialog2.kind_combo.itemData(i) for i in range(dialog2.kind_combo.count())]
+            assert all(operations.op_family(k) == "milling" for k in kinds2)
+            dialog2.close()
+            # Comando de estratégia troca o setup ativo incompatível pelo compatível existente.
+            job.ActiveSetup = mill_setup
+            captured = []
+            original_dialog = operation_editor.OperationDialog
+            original_setup_dialog = setup_editor.SetupDialog
+
+            class FakeOpDialog:
+                def __init__(self, *args, **kwargs):
+                    captured.append(kwargs)
+                    self.created_operation = None
+                def exec_(self):
+                    return 0
+
+            operation_editor.OperationDialog = FakeOpDialog
+            try:
+                fcam_commands.open_operation_for_kind("lathe_bore", freecad_gui=None)
+            finally:
+                operation_editor.OperationDialog = original_dialog
+            assert job.ActiveSetup == turn_setup, job.ActiveSetup
+            assert captured and captured[0].get("initial_kind") == "lathe_bore"
+            assert captured[0].get("family") == "turning"
+            # Sem setup compatível e cancelando o painel de setup não cria operação.
+            doc.removeObject(mill_setup.Name)
+            doc.removeObject(turn_setup.Name)
+            doc.recompute()
+            created = []
+
+            class FakeSetupDialog:
+                def __init__(self, *args, **kwargs):
+                    created.append(kwargs.get("default_operation_type"))
+                    self.created_setup = None
+                def exec_(self):
+                    return 0
+
+            setup_editor.SetupDialog = FakeSetupDialog
+            operation_editor.OperationDialog = FakeOpDialog
+            try:
+                result = fcam_commands.open_operation_for_kind("lathe_face", freecad_gui=None)
+            finally:
+                setup_editor.SetupDialog = original_setup_dialog
+                operation_editor.OperationDialog = original_dialog
+            assert result is None
+            assert created and created[0] == "Turning", created
+        finally:
+            if doc.Name in App.listDocuments():
+                App.closeDocument(doc.Name)
+
+
 try:
     main()
     main_direct_edit()
     main_multi_select()
     main_editors()
     main_stage_ui()
+    main_ribbon_family_filter()
     print("UI EDITORS OK")
 except Exception:
     traceback.print_exc()

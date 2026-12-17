@@ -30,20 +30,57 @@ try:
     Gui.activateWorkbench("FcamWorkbench")
     commands = sorted(c for c in Gui.listCommands() if c.startswith("Fcam_"))
     for name in ("Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager",
-                 "Fcam_Simulate", "Fcam_PostFanuc"):
+                 "Fcam_Simulate", "Fcam_PostFanuc", "Fcam_VerifyPosition",
+                 "Fcam_NewSetupTurning", "Fcam_NewSetupWire", "Fcam_ToolManagerTurning",
+                 "Fcam_Op_mill_face", "Fcam_Op_lathe_profile", "Fcam_Op_wire_contour"):
         assert name in commands, f"Comando ausente: {name}"
 
     window = Gui.getMainWindow()
     window.resize(1280, 800)
     process_events()
 
-    # A barra da workbench precisa ter os quatro comandos com ícones carregados.
-    toolbars = [tb for tb in window.findChildren(QtWidgets.QToolBar) if tb.windowTitle() == "Fcam CAM"]
-    assert toolbars, "Barra de ferramentas Fcam CAM não encontrada"
-    action_icons = {a.text(): a.icon() for a in toolbars[0].actions() if a.text()}
-    assert len(action_icons) == 6, sorted(action_icons)
-    for label, icon in action_icons.items():
-        assert not icon.isNull(), f"Ícone ausente na barra para: {label}"
+    # Barra em abas (Fresamento, Torneamento, Fio) com grupos e menus de estratégia.
+    from fcam import ribbon as ribbon_mod
+
+    toolbar = ribbon_mod.ribbon_toolbar()
+    assert toolbar is not None, "Faixa Fcam não montada ao ativar a bancada"
+    tabs = toolbar.findChild(QtWidgets.QTabWidget, "FcamRibbonTabs")
+    assert tabs is not None and tabs.count() == 3, tabs.count() if tabs else None
+    assert [tabs.tabText(i) for i in range(3)] == ["Fresamento", "Torneamento", "Fio"]
+    assert tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_mill_face") is not None
+    assert tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_lathe_profile") is not None
+    wire_btn = tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_wire_contour")
+    assert wire_btn is not None
+    # Estratégias de fio ainda sem geração ficam desativadas com dica.
+    if not ribbon_mod._command_available("Fcam_Op_wire_contour"):
+        assert not wire_btn.isEnabled() and wire_btn.toolTip() == "em desenvolvimento"
+    # Cada botão de estratégia chama o comando da estratégia certa.
+    import fcam.commands as fcam_commands
+    calls = []
+    original_open = fcam_commands.open_operation_for_kind
+    try:
+        fcam_commands.open_operation_for_kind = lambda kind, **kw: calls.append(kind) or None
+        for kind in ("mill_face", "lathe_profile", "lathe_bore"):
+            Gui.runCommand(f"Fcam_Op_{kind}")
+        assert calls == ["mill_face", "lathe_profile", "lathe_bore"], calls
+    finally:
+        fcam_commands.open_operation_for_kind = original_open
+    # Menu Fcam CAM > Fresamento > 2D/3D/Furação; > Torneamento; > Fio.
+    menu_found = None
+    for act in window.menuBar().actions():
+        if act.text().replace("&", "").strip() == "Fcam CAM" and act.menu() is not None:
+            menu_found = act.menu()
+            break
+    assert menu_found is not None, [a.text() for a in window.menuBar().actions()]
+    menu_labels = [a.text().replace("&", "").strip() for a in menu_found.actions() if a.menu() is not None]
+    assert menu_labels[:3] == ["Fresamento", "Torneamento", "Fio"], menu_labels
+    fres = next(a.menu() for a in menu_found.actions() if a.text().replace("&", "").strip() == "Fresamento")
+    assert [a.text().replace("&", "").strip() for a in fres.actions() if a.menu() is not None] == ["2D", "3D", "Furação"]
+    shots = os.environ.get("FCAM_RIBBON_SHOTS")
+    if shots:
+        os.makedirs(shots, exist_ok=True)
+        for ti, name in enumerate(("fresamento", "torneamento", "fio")):
+            assert ribbon_mod.ribbon_snapshot(os.path.join(shots, f"ribbon_{name}.png"), ti)
 
     Gui.runCommand("Fcam_NewJob")
     process_events()
@@ -317,6 +354,14 @@ try:
     assert bcolor == (0.85, 0.12, 0.62), bcolor
     viewport_preview.clear_toolpath(ops[0])
 
+    # Trocar de bancada esconde a faixa; voltar para Fcam mostra de novo.
+    if "PartWorkbench" in workbenches:
+        Gui.activateWorkbench("PartWorkbench")
+        process_events()
+        assert ribbon_mod.ribbon_toolbar() is None, "Faixa Fcam deveria sumir ao sair da bancada"
+        Gui.activateWorkbench("FcamWorkbench")
+        process_events()
+        assert ribbon_mod.ribbon_toolbar() is not None, "Faixa Fcam deveria reaparecer ao ativar"
     if os.environ.get("FCAM_GUI_SHOT"):
         window.grab().save(os.environ["FCAM_GUI_SHOT"].replace(".png", "_main.png"))
     os.write(2, b"GUI SMOKE OK\n")

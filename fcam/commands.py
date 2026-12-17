@@ -1,4 +1,4 @@
-"""Comandos e barras de ferramentas da workbench Fcam."""
+"""Comandos e barra de ferramentas da workbench Fcam."""
 
 from __future__ import annotations
 
@@ -8,10 +8,16 @@ import FreeCAD as App
 import FreeCADGui as Gui
 
 from . import document as camdoc
+from . import operations
 from .icons import icon_path
 
+# Mantidos para compatibilidade com consumidores antigos; a barra visível é a
+# faixa em abas de fcam/ribbon.py.
 TOOLBAR = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc"]
 MENU = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc"]
+
+_COMMAND_CLASSES: dict[str, Any] = {}
+FAMILY_DEFAULT_SETUP_TYPE = {"milling": "Milling", "turning": "Turning", "wire": "Wire"}
 
 
 def _status(message: str, timeout: int = 7000) -> None:
@@ -54,8 +60,6 @@ def _selected_shape() -> tuple[Any, Any] | None:
                 continue
         except Exception:
             continue
-        # Se o usuário selecionou um recurso dentro de um Body (ex.: Pad),
-        # o modelo do setup é o Body correspondente.
         body = next(
             (parent for parent in getattr(obj, "InList", []) if str(getattr(parent, "TypeId", "")) == "PartDesign::Body"),
             None,
@@ -65,13 +69,20 @@ def _selected_shape() -> tuple[Any, Any] | None:
 
 
 def _command_resources(label: str, tooltip: str, icon: str) -> dict[str, str]:
-    """Recursos de comando do FreeCAD.
-
-    O FreeCAD usa "Pixmap" para o ícone na barra de ferramentas; "Icon" é
-    mantido para versões/consumidores que leem esse nome.
-    """
     path = icon_path(icon)
     return {"MenuText": label, "ToolTip": tooltip, "Pixmap": path, "Icon": path}
+
+
+def command_available(command: str) -> bool:
+    cls = _COMMAND_CLASSES.get(command)
+    if cls is not None:
+        try:
+            return bool(cls().IsActive()) if isinstance(cls, type) else bool(cls.IsActive())
+        except Exception:
+            return True
+    if command.startswith("Fcam_Op_"):
+        return operations.is_implemented(command[len("Fcam_Op_"):])
+    return True
 
 
 class NewJobCommand:
@@ -91,6 +102,32 @@ class NewJobCommand:
         _status(f'Trabalho CAM "{job.Label}" criado. Adicione um setup e as ferramentas.')
 
 
+def _new_setup(default_operation_type: str = "Milling", label: str = "Novo setup") -> Any | None:
+    from .setup_editor import SetupDialog
+
+    doc = _active_doc()
+    job = camdoc.ensure_job(doc)
+    selected = _selected_shape()
+    default_model = selected[0] if selected is not None else None
+    default_stock = None
+    if selected is not None:
+        box = selected[1]
+        default_stock = (box.XLength + 4.0, box.YLength + 4.0, box.ZLength + 2.0)
+    dialog = SetupDialog(
+        doc, job, None, default_model=default_model, default_stock=default_stock,
+        default_operation_type=default_operation_type, parent=None, freecad_gui=Gui,
+    )
+    if dialog.exec_() and dialog.created_setup is not None:
+        setup = dialog.created_setup
+        try:
+            job.ActiveSetup = setup
+        except Exception:
+            pass
+        _status(f'{setup.Label} criado. Estoque: {float(setup.StockLength):.1f} × {float(setup.StockWidth):.1f} × {float(setup.StockHeight):.1f} mm.')
+        return setup
+    return None
+
+
 class NewSetupCommand:
     def GetResources(self) -> dict[str, str]:
         return _command_resources(
@@ -103,23 +140,88 @@ class NewSetupCommand:
         return True
 
     def Activated(self) -> None:
-        from .setup_editor import SetupDialog
+        _new_setup("Milling")
 
-        doc = _active_doc()
-        job = camdoc.ensure_job(doc)
-        selected = _selected_shape()
-        default_model = selected[0] if selected is not None else None
-        default_stock = None
-        if selected is not None:
-            box = selected[1]
-            default_stock = (box.XLength + 4.0, box.YLength + 4.0, box.ZLength + 2.0)
-        dialog = SetupDialog(
-            doc, job, None, default_model=default_model, default_stock=default_stock,
-            parent=None, freecad_gui=Gui,
+
+class NewSetupTurningCommand(NewSetupCommand):
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Novo setup de torno",
+            "Criar um setup de torneamento (eixo Z, bruto cilíndrico, placa e zero na face).",
+            "fcam_setup",
         )
-        if dialog.exec_() and dialog.created_setup is not None:
-            setup = dialog.created_setup
-            _status(f'{setup.Label} criado. Estoque: {float(setup.StockLength):.1f} × {float(setup.StockWidth):.1f} × {float(setup.StockHeight):.1f} mm.')
+
+    def Activated(self) -> None:
+        _new_setup("Turning")
+
+
+class NewSetupWireCommand(NewSetupCommand):
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Novo setup de fio",
+            "Criar um setup de erosão a fio (espessura, zero e planos dos guias).",
+            "fcam_setup",
+        )
+
+    def Activated(self) -> None:
+        _new_setup("Wire")
+
+
+def _open_tool_manager(category: str | None = None) -> None:
+    from .library import shared_catalog
+    from .tool_manager import ToolManagerDialog
+
+    catalog = shared_catalog()
+    dialog = ToolManagerDialog(catalog, parent=None, freecad_gui=Gui)
+    if category is not None:
+        try:
+            keys = list(dialog._category_keys)
+            if category in keys:
+                dialog.category_list.setCurrentRow(keys.index(category))
+        except Exception:
+            pass
+    dialog.exec()
+    if catalog.load_error:
+        _status(catalog.load_error, 10000)
+
+
+class ToolManagerCommand:
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Gerenciador de ferramentas",
+            "Abrir a biblioteca de ferramentas: criar, duplicar, editar, importar e exportar",
+            "fcam_tool_manager",
+        )
+
+    def IsActive(self) -> bool:
+        return True
+
+    def Activated(self) -> None:
+        _open_tool_manager(None)
+
+
+class ToolManagerTurningCommand(ToolManagerCommand):
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Ferramentas de torno",
+            "Abrir o gerenciador de ferramentas filtrado em Torneamento.",
+            "fcam_tool_manager",
+        )
+
+    def Activated(self) -> None:
+        _open_tool_manager("turning")
+
+
+class WireTechCommand(ToolManagerCommand):
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Fio e tecnologia",
+            "Abrir ferramentas/tecnologia de fio (diâmetro, folga de faísca e tabela de passadas).",
+            "fcam_tool_manager",
+        )
+
+    def Activated(self) -> None:
+        _open_tool_manager("wire")
 
 
 class NewOperationCommand:
@@ -141,30 +243,70 @@ class NewOperationCommand:
         dialog = OperationDialog(doc, job, None, parent=None, freecad_gui=Gui)
         if dialog.exec_() and dialog.created_operation is not None:
             op_obj = dialog.created_operation
-            _status(f'Operação "{op_obj.Label}" criada como rascunho. A geração de trajetória entra na próxima etapa do núcleo 2,5D.')
+            _status(f'Operação "{op_obj.Label}" criada.')
 
 
-class ToolManagerCommand:
+def open_operation_for_kind(kind: str, *, parent: Any | None = None, freecad_gui: Any | None = None) -> Any | None:
+    """Abre o painel já na estratégia, garantindo setup compatível com a família."""
+    kind = str(kind or "")
+    if not operations.is_valid_kind(kind):
+        _status(f"Estratégia desconhecida: {kind}", 6000)
+        return None
+    if not operations.is_implemented(kind):
+        _status(f'"{operations.op_type_label(kind)}" está em desenvolvimento.', 6000)
+        return None
+    family = operations.op_family(kind)
+    doc = _active_doc()
+    job = camdoc.ensure_job(doc)
+    compatible = camdoc.compatible_setups(job, family)
+    active = getattr(job, "ActiveSetup", None)
+    if active is None or not camdoc.setup_compatible(active, family):
+        if compatible:
+            job.ActiveSetup = compatible[0]
+        else:
+            # Sem setup compatível: abre o painel de setup já com o tipo certo.
+            from .setup_editor import SetupDialog
+
+            selected = _selected_shape()
+            default_model = selected[0] if selected is not None else None
+            default_stock = None
+            if selected is not None:
+                box = selected[1]
+                default_stock = (box.XLength + 4.0, box.YLength + 4.0, box.ZLength + 2.0)
+            setup_dialog = SetupDialog(
+                doc, job, None, default_model=default_model, default_stock=default_stock,
+                default_operation_type=FAMILY_DEFAULT_SETUP_TYPE.get(family, "Milling"),
+                parent=parent, freecad_gui=freecad_gui,
+            )
+            if not setup_dialog.exec_() or setup_dialog.created_setup is None:
+                return None
+            job.ActiveSetup = setup_dialog.created_setup
+    from .operation_editor import OperationDialog
+
+    dialog = OperationDialog(
+        doc, job, None, parent=parent, freecad_gui=freecad_gui,
+        initial_kind=kind, family=family,
+    )
+    if dialog.exec_() and dialog.created_operation is not None:
+        op_obj = dialog.created_operation
+        _status(f'Operação "{op_obj.Label}" criada.')
+        return op_obj
+    return None
+
+
+class StrategyCommand:
+    kind = ""
+
     def GetResources(self) -> dict[str, str]:
-        return _command_resources(
-            "Gerenciador de ferramentas",
-            "Abrir a biblioteca de ferramentas: criar, duplicar, editar, importar e exportar",
-            "fcam_tool_manager",
-        )
+        spec = operations.OP_TYPES.get(self.kind, {})
+        label = operations.op_type_label(self.kind)
+        return _command_resources(label, f"Nova operação: {label}", str(spec.get("icon", "fcam_operation")))
 
     def IsActive(self) -> bool:
-        return True
+        return operations.is_implemented(self.kind)
 
     def Activated(self) -> None:
-        from .library import shared_catalog
-        from .tool_manager import ToolManagerDialog
-
-        catalog = shared_catalog()
-        window = Gui.getMainWindow()
-        dialog = ToolManagerDialog(catalog, parent=None, freecad_gui=Gui)
-        dialog.exec()
-        if catalog.load_error:
-            _status(catalog.load_error, 10000)
+        open_operation_for_kind(self.kind, parent=None, freecad_gui=Gui)
 
 
 def _selected_operation() -> Any | None:
@@ -183,6 +325,30 @@ def _selected_operation() -> Any | None:
         return None
     ops = camdoc.job_operations(job)
     return ops[-1] if ops else None
+
+
+class VerifyPositionCommand:
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Verificar posição",
+            "Inspecionar o percurso: clique no caminho para posicionar a ferramenta, setas navegam, Esc sai.",
+            "verify",
+        )
+
+    def IsActive(self) -> bool:
+        return True
+
+    def Activated(self) -> None:
+        op = _selected_operation()
+        if op is None:
+            _status("Selecione uma operação CAM na árvore para verificar posição.", 6000)
+            return
+        try:
+            from .sim import verify_position
+
+            verify_position(op)
+        except Exception as exc:
+            _status(f"Não foi possível abrir a verificação de posição: {exc}", 8000)
 
 
 class SimulateCommand:
@@ -229,7 +395,7 @@ class PostFanucCommand:
         try:
             from .post import fanuc_gcode
 
-            test_text = fanuc_gcode(op)
+            fanuc_gcode(op)
         except PostError as exc:
             QtWidgets.QMessageBox.warning(None, "Não foi possível gerar o G-code", str(exc))
             return
@@ -251,14 +417,23 @@ class PostFanucCommand:
 
 def register_commands() -> None:
     existing = set(Gui.listCommands())
-    commands = {
+    commands: dict[str, Any] = {
         "Fcam_NewJob": NewJobCommand,
         "Fcam_NewSetup": NewSetupCommand,
+        "Fcam_NewSetupTurning": NewSetupTurningCommand,
+        "Fcam_NewSetupWire": NewSetupWireCommand,
         "Fcam_NewOperation": NewOperationCommand,
         "Fcam_ToolManager": ToolManagerCommand,
+        "Fcam_ToolManagerTurning": ToolManagerTurningCommand,
+        "Fcam_WireTech": WireTechCommand,
+        "Fcam_VerifyPosition": VerifyPositionCommand,
         "Fcam_Simulate": SimulateCommand,
         "Fcam_PostFanuc": PostFanucCommand,
     }
+    for kind in operations.OP_TYPES:
+        commands[f"Fcam_Op_{kind}"] = type(f"StrategyCommand_{kind}", (StrategyCommand,), {"kind": kind})
+    _COMMAND_CLASSES.clear()
+    _COMMAND_CLASSES.update(commands)
     for name, cls in commands.items():
         if name not in existing:
             Gui.addCommand(name, cls())

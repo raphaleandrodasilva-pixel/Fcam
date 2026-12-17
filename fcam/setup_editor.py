@@ -22,6 +22,7 @@ OPERATION_TYPE_LABELS = {
     "Milling": "Fresamento",
     "Turning": "Torneamento",
     "MillTurn": "Mill-turn (torno com ferramentas rotativas)",
+    "Wire": "Fio (erosão a fio)",
 }
 
 STOCK_MODE_LABELS = {
@@ -559,11 +560,13 @@ class SetupDialog(QtWidgets.QDialog):
     def __init__(self, doc: Any, job: Any, setup: Any | None = None, *,
                  default_model: Any | None = None,
                  default_stock: tuple[float, float, float] | None = None,
+                 default_operation_type: str | None = None,
                  parent: QtWidgets.QWidget | None = None, freecad_gui: Any | None = None):
         super().__init__(parent)
         self._doc = doc
         self._job = job
         self._setup = setup
+        self._default_operation_type = default_operation_type
         self._gui = freecad_gui
         self.created_setup: Any | None = None
         self._loading = True
@@ -937,7 +940,7 @@ class SetupDialog(QtWidgets.QDialog):
                 derived_stock = None
             stock = default_stock or derived_stock or (100.0, 100.0, 20.0)
             values = {
-                "op_type": "Milling", "machine": "", "fixture": "", "wcs_name": "G54",
+                "op_type": str(self._default_operation_type or "Milling"), "machine": "", "fixture": "", "wcs_name": "G54",
                 "wcs": (0.0, 0.0, 0.0), "notes": "", "stock_mode": "FixedBox",
                 "length": stock[0], "width": stock[1], "height": stock[2],
                 "diameter": max(stock[0], stock[1]), "round_up": 0.0,

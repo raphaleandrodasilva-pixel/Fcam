@@ -240,7 +240,7 @@ class FcamSetup:
 
     STOCK_TYPES = ["Box", "Cylinder", "FromModel"]
     STOCK_MODES = ["FixedBox", "RelativeBox", "Cylinder"]
-    OPERATION_TYPES = ["Milling", "Turning", "MillTurn"]
+    OPERATION_TYPES = ["Milling", "Turning", "MillTurn", "Wire"]
 
     def __init__(self, obj: Any):
         obj.Proxy = self
@@ -882,10 +882,17 @@ def add_setup(
     model: Any | None = None,
     machine: str = "",
     fixture: str = "",
+    operation_type: str = "Milling",
 ) -> Any:
     job = _job_for(doc, job)
     obj = doc.addObject("App::FeaturePython", "FcamSetup")
     FcamSetup(obj)
+    if operation_type not in FcamSetup.OPERATION_TYPES:
+        operation_type = "Milling"
+    obj.OperationType = operation_type
+    if operation_type in ("Turning", "MillTurn"):
+        obj.StockMode = "Cylinder"
+        obj.StockType = "Cylinder"
     obj.Label = _unique_plain_label(doc, label) if label else _unique_numbered_label(doc, "Setup")
     if stock_type not in FcamSetup.STOCK_TYPES:
         stock_type = "Box"
@@ -984,6 +991,31 @@ def add_operation(
 
 def job_setups(job: Any) -> list[Any]:
     return [o for o in getattr(job, "Group", []) if _is_setup(o)]
+
+
+def setup_family(setup: Any) -> str:
+    """Família de usinagem compatível com o setup (Milling, Turning ou Wire)."""
+    op_type = str(getattr(setup, "OperationType", "Milling") or "Milling")
+    if op_type == "Turning":
+        return "turning"
+    if op_type == "Wire":
+        return "wire"
+    return "milling"
+
+
+def setup_compatible(setup: Any, family: str) -> bool:
+    if setup is None:
+        return False
+    op_type = str(getattr(setup, "OperationType", "Milling") or "Milling")
+    if family == "turning":
+        return op_type in ("Turning", "MillTurn")
+    if family == "wire":
+        return op_type == "Wire"
+    return op_type in ("Milling", "MillTurn")
+
+
+def compatible_setups(job: Any, family: str) -> list[Any]:
+    return [s for s in job_setups(job) if setup_compatible(s, family)]
 
 
 def _is_tool_group(obj: Any) -> bool:

@@ -101,14 +101,17 @@ class FcamWorkbench(Workbench):
         from fcam import commands
 
         commands.register_commands()
-        self.appendToolbar("Fcam CAM", list(commands.TOOLBAR))
         self.appendMenu("Fcam CAM", list(commands.MENU))
 
     def Activated(self):
-        pass
+        from fcam import ribbon
+
+        ribbon.show_ribbon()
 
     def Deactivated(self):
-        pass
+        from fcam import ribbon
+
+        ribbon.hide_ribbon()
 
     def GetClassName(self):
         return "Gui::PythonWorkbench"
