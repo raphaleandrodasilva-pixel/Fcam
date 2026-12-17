@@ -172,6 +172,7 @@ def _make_group(group: dict[str, Any], owner: QtWidgets.QWidget | None = None) -
         btn.setIconSize(QtCore.QSize(36, 36))
         display = str(item.get("short") or item.get("label") or "")
         btn.setText(display)
+        btn.ensurePolished()
         fm = btn.fontMetrics()
         # Largura suficiente para a linha mais longa; nada de texto cortado.
         line_widths = [fm.horizontalAdvance(line) for line in display.split("\n")] or [fm.horizontalAdvance(display)]
@@ -244,7 +245,10 @@ def build_ribbon(parent: Any) -> QtWidgets.QToolBar:
         tabs.addTab(page, tab["title"])
     toolbar.addWidget(tabs)
     try:
-        toolbar.setMinimumWidth(toolbar.sizeHint().width())
+        # Não impor largura mínima maior que a janela: a faixa ocupa a própria
+        # linha inteira (addToolBarBreak em show_ribbon) e acompanha o FreeCAD.
+        toolbar.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        toolbar.setMinimumWidth(0)
     except Exception:
         pass
     return toolbar
@@ -300,6 +304,37 @@ def _build_menu(main_window: Any) -> Any:
     return target
 
 
+def _ensure_ribbon_row(main_window: Any, toolbar: Any, orig_width: int = 0) -> None:
+    """Garante a faixa numa linha própria de largura total após o FreeCAD ativar.
+
+    O FreeCAD reposiciona/restaura as barras depois do Activated(); neste
+    momento a faixa pode voltar a dividir a linha com as barras nativas e
+    alargar a janela. Re-dockar com um break restaura a linha inteira.
+    """
+    if _RIBBON.get("toolbar") is not toolbar or main_window is None:
+        return
+    try:
+        if toolbar.parentWidget() is None:
+            return
+        pos = toolbar.mapTo(main_window, QtCore.QPoint(0, 0))
+        full = pos.x() <= 1 and toolbar.width() >= main_window.width() - 8
+        if not full:
+            main_window.removeToolBar(toolbar)
+            main_window.addToolBarBreak(QtCore.Qt.TopToolBarArea)
+            main_window.addToolBar(QtCore.Qt.TopToolBarArea, toolbar)
+            _RIBBON["broke"] = True
+            toolbar.show()
+        if orig_width > 0 and not main_window.isMaximized() and main_window.width() > orig_width + 4:
+            try:
+                min_w = max(orig_width, int(main_window.minimumSizeHint().width()))
+                if main_window.width() > min_w + 4:
+                    main_window.resize(min_w, main_window.height())
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def show_ribbon() -> Any | None:
     try:
         main_window = QtWidgets.QApplication.activeWindow()
@@ -311,13 +346,30 @@ def show_ribbon() -> Any | None:
     if main_window is None:
         return None
     hide_ribbon()
+    try:
+        orig_width = int(main_window.width())
+    except Exception:
+        orig_width = 0
     toolbar = build_ribbon(main_window)
     try:
+        # Coloca a faixa numa linha própria, de largura total, abaixo das barras
+        # nativas do FreeCAD (sem dividir a linha nem empurrar a janela).
+        main_window.addToolBarBreak(QtCore.Qt.TopToolBarArea)
         main_window.addToolBar(QtCore.Qt.TopToolBarArea, toolbar)
+        _RIBBON["broke"] = True
     except Exception:
         toolbar.show()
     toolbar.show()
     _RIBBON["toolbar"] = toolbar
+    _RIBBON["orig_width"] = orig_width
+    # O FreeCAD restaura as barras nativas depois do Activated(): re-docka em
+    # seguida (e de novo após o layout assentar) para a faixa não ser espremida.
+    try:
+        # Re-docka depois que o FreeCAD termina de montar as barras nativas.
+        QtCore.QTimer.singleShot(250, lambda: _ensure_ribbon_row(main_window, toolbar, orig_width))
+        QtCore.QTimer.singleShot(700, lambda: _ensure_ribbon_row(main_window, toolbar, orig_width))
+    except Exception:
+        pass
     try:
         _RIBBON["menu"] = _build_menu(main_window)
         if _RIBBON["menu"] is not None:
@@ -327,9 +379,34 @@ def show_ribbon() -> Any | None:
     return toolbar
 
 
+def finalize_ribbon() -> None:
+    """Re-docka a faixa depois que o FreeCAD termina de ativar a bancada.
+
+    Chamado por um timer único no InitGui (fora do Activated) para a faixa
+    ocupar a linha inteira sem dividir espaço com as barras nativas.
+    """
+    toolbar = _RIBBON.get("toolbar")
+    try:
+        import FreeCADGui as Gui
+        main_window = Gui.getMainWindow()
+    except Exception:
+        main_window = None
+    if toolbar is not None and main_window is not None:
+        _ensure_ribbon_row(main_window, toolbar, int(_RIBBON.get("orig_width", 0) or 0))
+
+
 def hide_ribbon() -> None:
     toolbar = _RIBBON.get("toolbar")
     if toolbar is not None:
+        try:
+            if _RIBBON.get("broke"):
+                win = toolbar.parentWidget()
+                while win is not None and not hasattr(win, "removeToolBarBreak"):
+                    win = win.parentWidget()
+                if win is not None:
+                    win.removeToolBarBreak(toolbar)
+        except Exception:
+            pass
         try:
             toolbar.hide()
             toolbar.setParent(None)
@@ -337,6 +414,7 @@ def hide_ribbon() -> None:
         except Exception:
             pass
     _RIBBON["toolbar"] = None
+    _RIBBON["broke"] = False
     menu = _RIBBON.get("menu")
     if menu is not None and _RIBBON.get("menu_created"):
         try:

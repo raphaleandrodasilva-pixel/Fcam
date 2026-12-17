@@ -559,21 +559,31 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 - Contagem de botões visíveis alinhada aos mockups: Fresamento 2D mostra 4
   (Adaptive, Cavidade, Facear, Contorno 2D) + menu para os demais; 3D mostra 3
   + menu; Furação mostra 2 + menu; Fio mostra todos os 2+2.
-- Capturas reais (Qt offscreen, `win.grab()`) em `docs/capturas/`:
-  `1_aba_fresamento.png`, `2_aba_torneamento.png`, `3_aba_fio.png`; comparadas
-  visualmente com `docs/mockups/mockups/1_aba_fresamento.png`,
-  `2_aba_torneamento.png` e `3_aba_fio.png` (mesma ordem de grupos, 6 botões no
-  torno, sem texto cortado, tema claro mantido). Não foi possível gerar
-  capturas reais do viewport 3D (4_verificar_posicao/5_simulacao_3d) neste
-  ambiente offscreen sem contexto OpenGL válido (“No valid GL context found!”);
-  a tentativa de captura da janela principal travou e foi interrompida, então
-  as capturas novas desta rodada são as três abas reais da faixa.
+- **Integração com o FreeCAD (corrigido após feedback)**: a faixa estava
+  dividindo a linha com as barras nativas (`File`, `Edit`, `Workbench`),
+  começando deslocada (x≈428) e forçando a janela a 1631 px. Agora
+  `show_ribbon` usa `addToolBarBreak(TopToolBarArea)` para a faixa ocupar uma
+  linha própria de largura total, sem `setMinimumWidth(sizeHint)` (mínimo da
+  janela caiu para ~1255 px) e com `_ensure_ribbon_row`/`finalize_ribbon`
+  re-dockando após a ativação do FreeCAD (timers de 250/700 ms, sem reentrar
+  no layout) e restaurando a largura da janela se ela tiver sido esticada.
+  As barras nativas continuam na linha de cima; a faixa começa em x=0 com as
+  abas alinhadas à esquerda, como as demais bancadas do FreeCAD.
+- Capturas reais da janela completa do FreeCAD (offscreen, com a workbench
+  ativa e a faixa finalizada) em `docs/capturas/`:
+  `1_aba_fresamento.png`, `2_aba_torneamento.png`, `3_aba_fio.png`
+  (1631×796), comparadas visualmente com `docs/mockups/mockups/1_aba_fresamento.png`,
+  `2_aba_torneamento.png` e `3_aba_fio.png`: linha própria de largura total,
+  abas em x=0, 6 botões no torno, sem texto cortado, tema claro mantido.
+  As capturas reais do viewport 3D (`4_verificar_posicao`/`5_simulacao_3d`)
+  seguem indisponíveis neste ambiente offscreen sem contexto OpenGL válido
+  (“No valid GL context found!”).
 - Removidos os arquivos `.zip` de `docs/` (`maquetes_fcam.zip` e
   `maquetes_fcam (1).zip`) e as capturas antigas da raiz de `docs/` que foram
   substituídas pelas novas em `docs/capturas/`.
-- Testes: `scripts/test_ui.sh` OK; `scripts/test_gui.sh` OK (inclui checagem
-  dos 6 botões de torneamento e do título `Fio (erosão)`); `tests/gui_smoke.py`
-  atualizado.
+- Testes: `scripts/test_ui.sh` OK; `scripts/test_gui.sh` OK após o re-dock
+  (inclui checagem dos 6 botões de torneamento e do título `Fio (erosão)`);
+  `tests/gui_smoke.py` atualizado.
 
 **Continuação**
 - V3 (remoção de material por mapa de alturas) já estava implementado e
