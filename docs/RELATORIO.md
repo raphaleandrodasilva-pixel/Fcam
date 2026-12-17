@@ -45,8 +45,9 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 **Feito**
 - Nova faixa `fcam/ribbon.py`: `QToolBar` com `QTabWidget` de três abas
-  (**Fresamento**, **Torneamento**, **Fio**), grupos com até 3 botões grandes
-  e menu `▾` com todos os itens, separadores e nomes de grupo embaixo.
+  (**Fresamento**, **Torneamento**, **Fio (erosão)**), grupos com botões
+  grandes (quantidade visível conforme o mockup; ver ajuste pós-P6 abaixo),
+  menu `▾` para itens excedentes, separadores e nomes de grupo embaixo.
 - Um comando `Fcam_Op_<kind>` por estratégia; botões/menu desativam
   estratégias ainda sem geração com a dica `em desenvolvimento`.
 - `Fcam_NewSetupTurning`, `Fcam_NewSetupWire`, `Fcam_ToolManagerTurning`,
@@ -59,37 +60,37 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   para um compatível existente ou abre o painel de setup já com o tipo certo;
   cancelar o setup não cria operação.
 - `FcamSetup.OPERATION_TYPES` ganhou `Wire`; operações de fio registradas
-  (`wire_contour`, `wire_nocore`, `wire_taper`, `wire_4axis`) ainda
-  desativadas até a Parte 4.
+  (`wire_contour`, `wire_nocore`, `wire_taper`, `wire_4axis`) foram
+  habilitadas na Parte 4 (W1–W4).
 - Ícone próprio para cada estratégia em `resources/icons/` (20 novos SVGs
   com selo visual distinto, derivados do estilo atual).
 - Menu da bancada: `Fcam CAM > Fresamento > 2D / 3D / Furação`,
   `Fcam CAM > Torneamento`, `Fcam CAM > Fio`.
 - A faixa é montada em `FcamWorkbench.Activated()` e removida em
   `Deactivated()`.
-- Testes: `tests/gui_smoke.py` (abas, grupos, menu, comandos, desativação de
-  fio, troca de bancada esconde/mostra a faixa, captura opcional das três
-  abas) e `tests/ui_smoke.py` (`main_ribbon_family_filter`: filtros de tipo,
-  setup e ferramenta; setup padrão por tipo; troca de setup ativo compatível;
-  cancelamento do setup não cria operação).
+- Testes: `tests/gui_smoke.py` (abas, grupos, menu, comandos, troca de
+  bancada esconde/mostra a faixa, captura opcional das três abas) e
+  `tests/ui_smoke.py` (`main_ribbon_family_filter`: filtros de tipo, setup,
+  ferramenta e painel de fio; setup padrão por tipo; troca de setup ativo
+  compatível; cancelamento do setup não cria operação).
 
 **Parcial / não feito**
 - O layout da faixa é próprio e mais simples que o mockup (sem os ícones
   ilustrativos exatos e sem a barra de status de bancada do mockup).
-- Comandos de fio ficam desativados até W1–W4.
+- Comandos de fio foram habilitados na Parte 4 (W1–W4).
 
 **Decisões**
 - O tema claro atual do FreeCAD foi preservado; a faixa usa o mesmo estilo
   claro (fundo `#F8FAFC`, azul `#0B6FD6`) em vez de tentar imitar bitmap por
   bitmap o mockup.
-- Estratégias de fio não aparecem habilitadas enquanto não geram percurso,
-  conforme a regra do documento.
+- Estratégias de fio só foram habilitadas depois de gerar percurso (Parte 4).
 - `Fcam_NewOperation` original foi mantido para compatibilidade.
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
-- Capturas: `FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh` gera
-  `ribbon_fresamento.png`, `ribbon_torneamento.png`, `ribbon_fio.png`.
+- Capturas finais: `docs/capturas/1_aba_fresamento.png`,
+  `docs/capturas/2_aba_torneamento.png`, `docs/capturas/3_aba_fio.png`
+  (ver seção “Ajuste da faixa de abas e novas capturas”).
 
 ### Parte 2 — V1: verificar posição (FEITO)
 
@@ -562,7 +563,11 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   `1_aba_fresamento.png`, `2_aba_torneamento.png`, `3_aba_fio.png`; comparadas
   visualmente com `docs/mockups/mockups/1_aba_fresamento.png`,
   `2_aba_torneamento.png` e `3_aba_fio.png` (mesma ordem de grupos, 6 botões no
-  torno, sem texto cortado, tema claro mantido).
+  torno, sem texto cortado, tema claro mantido). Não foi possível gerar
+  capturas reais do viewport 3D (4_verificar_posicao/5_simulacao_3d) neste
+  ambiente offscreen sem contexto OpenGL válido (“No valid GL context found!”);
+  a tentativa de captura da janela principal travou e foi interrompida, então
+  as capturas novas desta rodada são as três abas reais da faixa.
 - Removidos os arquivos `.zip` de `docs/` (`maquetes_fcam.zip` e
   `maquetes_fcam (1).zip`) e as capturas antigas da raiz de `docs/` que foram
   substituídas pelas novas em `docs/capturas/`.
@@ -646,9 +651,9 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   tan 2°, recusa de ângulo acima da máquina, 4 eixos com sincronismo e U/V,
   recusa de ângulo 4 eixos acima do limite, no-core com miolo consumido,
   caminho/clique da simulação, cena de fio entre guias, persistência em
-  `.FCStd` do setup e operação). Suíte completa: 113 testes OK (~148 s +
-  persistência); `scripts/test_ui.sh` OK (inclui grupo de fio no painel e no
-  setup); `scripts/test_gui.sh` OK.
+  `.FCStd` do setup e operação). Suíte completa: 114 testes OK (~149 s);
+  `scripts/test_ui.sh` OK (inclui grupo de fio no painel e no setup);
+  `scripts/test_gui.sh` OK.
 
 **Parcial / não feito**
 - **W1**: “tratamento de canto” do contorno 2 eixos é aviso quando há arco
