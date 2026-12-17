@@ -12,6 +12,7 @@ if ROOT not in sys.path:
 import FreeCAD as App  # noqa: E402
 import Part  # noqa: E402
 
+from fcam import coords as coord  # noqa: E402
 from fcam import document as camdoc  # noqa: E402
 from fcam import models  # noqa: E402
 from fcam import operation_params as opp  # noqa: E402
@@ -487,3 +488,203 @@ class M1FeedModesTest(unittest.TestCase):
             self.assertIn("F600", g)  # 6000 RPM * 2 canais * 0,05 mm/dente
         finally:
             App.closeDocument(doc.Name)
+
+
+def _new_mill_contour(doc, model_obj, *, stock=(64.0, 44.0, 12.0), wcs=(0.0, 0.0, 0.0),
+                      wcs_name="G54", unit="mm"):
+    job = camdoc.create_job(doc)
+    setup = camdoc.add_setup(doc, job, model=model_obj, stock=stock,
+                             wcs_origin=wcs, wcs_name=wcs_name)
+    setup.StockMode = "RelativeBox"
+    setup.StockSideOffset = 2.0
+    setup.StockTopOffset = 1.0
+    setup.StockBottomOffset = 1.0
+    if hasattr(setup, "ProgramUnit"):
+        setup.ProgramUnit = unit
+    doc.recompute()
+    tool = camdoc.add_tool(doc, flat_tool(), job, setup=setup)
+    refs = []
+    shape = model_obj.Shape
+    for i, edge in enumerate(shape.Edges):
+        zs = [v.Point.z for v in edge.Vertexes]
+        if zs and all(abs(z - 10.0) < 1e-6 for z in zs):
+            refs.append([model_obj.Name, f"Edge{i + 1}"])
+    params = opp.default_parameters(tool.Proxy.get_tool_data(tool),
+                                    tpv.stock_context_for_setup(setup))
+    op = camdoc.add_operation(doc, "mill_contour_2d", job=job, setup=setup, tool=tool,
+                              parameters=params, label="Contorno WCS")
+    op.Proxy.set_geometry(op, {"contour": {"refs": refs}})
+    res = tpv.generate_operation(op)
+    return doc, job, setup, tool, op, res
+
+
+class M1CoordsTest(M1BaseTest):
+    def test_roundtrip_tolerance_and_rotation_block(self):
+        ctx = {"origin_x": 12.5, "origin_y": -7.25, "origin_z": 3.1}
+        self.assertAlmostEqual(coord.to_wcs_xyz(37.2, -12.8, 5.4, ctx)[0], 24.7, places=9)
+        self.assertLessEqual(coord.roundtrip_error(37.2, -12.8, 5.4, ctx), coord.WCS_ROUNDTRIP_TOL)
+        # Setup rotacionado (propriedade de rotação de WCS) é bloqueado claramente.
+        import types
+        rot_setup = types.SimpleNamespace(WCSRotation=(0.0, 0.0, 90.0))
+        with self.assertRaises(coord.CoordinateError) as ctx_err:
+            tpv.stock_context_for_setup(rot_setup)
+        self.assertIn("rotacionado", str(ctx_err.exception).lower())
+        # Rotação nula não bloqueia.
+        ok_setup = types.SimpleNamespace(WCSRotation=(0.0, 0.0, 360.0))
+        self.assertIn("origin_x", coord.context_for_setup(ok_setup))
+
+    def test_wcs_origin_changes_path_and_displaced_model_is_consistent(self):
+        base = tpv.operation_toolpath(self.op)
+        base_moves = [dict(m) for m in base["moves"]]
+        self.assertEqual(base["origin"], [30.0, 20.0, 11.0])
+        # Deslocar WCSOrigin desloca o percurso (mesma geometria, outro zero).
+        self.setup.WCSOrigin = App.Vector(10.0, 5.0, 2.0)
+        self.assertTrue(tpv.generate_operation(self.op)["ok"])
+        shifted = tpv.operation_toolpath(self.op)
+        self.assertEqual(shifted["origin"], [40.0, 25.0, 13.0])
+        base_cut = next(m for m in base_moves if m["type"] == "cut")
+        shift_cut = next(m for m in shifted["moves"] if m["type"] == "cut")
+        self.assertAlmostEqual(shift_cut["x"], base_cut["x"] - 10.0, places=3)
+        self.assertAlmostEqual(shift_cut["y"], base_cut["y"] - 5.0, places=3)
+        self.assertAlmostEqual(shift_cut["z"], base_cut["z"] - 2.0, places=3)
+        # Peça fora da origem (Placement) mantém o mesmo percurso físico no WCS.
+        doc2 = App.newDocument("FcamM1Displaced")
+        try:
+            box2 = doc2.addObject("Part::Feature", "Bloco")
+            box2.Shape = Part.makeBox(60.0, 40.0, 10.0)
+            box2.Placement = App.Placement(App.Vector(100.0, 50.0, 0.0), App.Rotation())
+            doc2.recompute()
+            _d, _j, _s, _t, _op, res2 = _new_mill_contour(doc2, box2)
+            self.assertTrue(res2["ok"], res2.get("error"))
+            self.assertEqual(res2["origin"], [130.0, 70.0, 11.0])
+            cut2 = next(m for m in res2["moves"] if m["type"] == "cut")
+            self.assertAlmostEqual(cut2["x"], base_cut["x"], places=3)
+            self.assertAlmostEqual(cut2["y"], base_cut["y"], places=3)
+            self.assertAlmostEqual(cut2["z"], base_cut["z"], places=3)
+        finally:
+            App.closeDocument(doc2.Name)
+
+    def test_rotated_model_around_z_keeps_wcs_center_and_rotates_path(self):
+        doc = App.newDocument("FcamM1Rotated")
+        try:
+            box = doc.addObject("Part::Feature", "Bloco")
+            box.Shape = Part.makeBox(60.0, 40.0, 10.0)
+            center = App.Vector(30.0, 20.0, 0.0)
+            rot = App.Rotation(App.Vector(0.0, 0.0, 1.0), 90.0)
+            pos = center - rot.multVec(center)
+            box.Placement = App.Placement(pos, rot)
+            doc.recompute()
+            _d, _j, _s, _t, _op, res = _new_mill_contour(doc, box)
+            self.assertTrue(res["ok"], res.get("error"))
+            self.assertAlmostEqual(res["origin"][0], 30.0, places=3)
+            self.assertAlmostEqual(res["origin"][1], 20.0, places=3)
+            cuts = [m for m in res["moves"] if m["type"] == "cut"]
+            self.assertTrue(cuts)
+            # 60x40 rotacionado 90° => extensões trocam (25 em X, 35 em Y).
+            self.assertAlmostEqual(max(abs(m["x"]) for m in cuts), 25.0, places=2)
+            self.assertAlmostEqual(max(abs(m["y"]) for m in cuts), 35.0, places=2)
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_lathe_wcs_origin_blocked_and_wcs_name_emitted(self):
+        doc, job, setup = _new_lathe_doc("FcamM1LatheWCS")
+        try:
+            tool = camdoc.add_tool(doc, lathe_tool_data(), job, setup=setup)
+            params = opp.default_parameters(tool.Proxy.get_tool_data(tool))
+            op = camdoc.add_operation(doc, "lathe_face", job=job, setup=setup,
+                                      tool=tool, parameters=params)
+            setup.WCSOrigin = App.Vector(0.0, 0.0, 5.0)
+            bad = tpv.generate_operation(op)
+            self.assertFalse(bad["ok"])
+            self.assertIn("wcsorigin", bad["error"].lower())
+            setup.WCSOrigin = App.Vector(0.0, 0.0, 0.0)
+            setup.WCSName = "G55"
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            mm = post.fanuc_gcode(op)
+            self.assertIn("G55", mm)
+            override = post.fanuc_gcode(op, wcs="G57")
+            self.assertIn("G57", override)
+            self.assertNotIn("G55", override)
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_multisetup_program_uses_per_setup_wcs_and_blocks_conflicts(self):
+        doc = App.newDocument("FcamM1MultiSetup")
+        try:
+            box = doc.addObject("Part::Feature", "Bloco")
+            box.Shape = Part.makeBox(60.0, 40.0, 10.0)
+            doc.recompute()
+            job = camdoc.create_job(doc)
+            ops = []
+            setups = []
+            for idx, wcs_name in enumerate(("G54", "G55")):
+                setup = camdoc.add_setup(doc, job, model=box, stock=(64.0, 44.0, 12.0),
+                                         wcs_name=wcs_name)
+                setup.StockMode = "RelativeBox"
+                setup.StockSideOffset = 2.0
+                setup.StockTopOffset = 1.0
+                setup.StockBottomOffset = 1.0
+                doc.recompute()
+                td = flat_tool(number=idx + 1)
+                tool = camdoc.add_tool(doc, td, job, setup=setup)
+                refs = []
+                for i, edge in enumerate(box.Shape.Edges):
+                    zs = [v.Point.z for v in edge.Vertexes]
+                    if zs and all(abs(z - 10.0) < 1e-6 for z in zs):
+                        refs.append(["Bloco", f"Edge{i + 1}"])
+                params = opp.default_parameters(tool.Proxy.get_tool_data(tool),
+                                                tpv.stock_context_for_setup(setup))
+                op = camdoc.add_operation(doc, "mill_contour_2d", job=job, setup=setup,
+                                          tool=tool, parameters=params, label=f"Op {idx + 1}")
+                op.Proxy.set_geometry(op, {"contour": {"refs": refs}})
+                self.assertTrue(tpv.generate_operation(op)["ok"])
+                ops.append(op)
+                setups.append(setup)
+            prog = post.fanuc_program(ops, job=job)
+            self.assertIn("G54", prog)
+            self.assertIn("G55", prog)
+            self.assertEqual(prog.count("G55"), 1)
+            # Override explícito só é aceito se as origens forem iguais.
+            override = post.fanuc_program(ops, job=job, wcs="G57")
+            self.assertEqual(override.count("G57"), 2)
+            self.assertNotIn("G54", override)
+            self.assertNotIn("G55", override)
+            setups[1].WCSOrigin = App.Vector(0.0, 0.0, 5.0)
+            with self.assertRaises(post.PostError) as ctx:
+                post.fanuc_program(ops, job=job, wcs="G57")
+            self.assertIn("wcsorigin", str(ctx.exception).lower())
+            # Mesmo código G54 com origens diferentes não pode ser juntado.
+            setups[1].WCSName = "G54"
+            with self.assertRaises(post.PostError) as ctx2:
+                post.fanuc_program(ops, job=job)
+            self.assertIn("g54", str(ctx2.exception).lower())
+            # Unidades divergentes entre setups são bloqueadas sem override.
+            setups[1].WCSOrigin = App.Vector(0.0, 0.0, 0.0)
+            setups[1].WCSName = "G55"
+            setups[1].ProgramUnit = "in"
+            with self.assertRaises(post.PostError) as ctx3:
+                post.fanuc_program(ops, job=job)
+            self.assertIn("unidades diferentes", str(ctx3.exception).lower())
+        finally:
+            App.closeDocument(doc.Name)
+
+
+
+def _new_lathe_doc(name):
+    doc = App.newDocument(name)
+    c1 = Part.makeCylinder(20.0, 30.0, App.Vector(0, 0, -30.0))
+    c2 = Part.makeCylinder(10.0, 20.0, App.Vector(0, 0, -50.0))
+    model = doc.addObject("Part::Feature", "Eixo")
+    model.Shape = c1.fuse(c2)
+    doc.recompute()
+    job = camdoc.create_job(doc)
+    setup = camdoc.add_setup(doc, job, model=model, stock=(50.0, 50.0, 60.0))
+    setup.OperationType = "Turning"
+    setup.StockDiameter = 45.0
+    setup.StockLength = 55.0
+    setup.StockFaceOffset = 2.0
+    setup.ChuckPlane = -60.0
+    setup.SafeZ = 5.0
+    setup.SafeX = 26.0
+    doc.recompute()
+    return doc, job, setup

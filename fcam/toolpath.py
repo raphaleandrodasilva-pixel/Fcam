@@ -13,6 +13,7 @@ import json
 import math
 from typing import Any, Iterable
 
+from . import coords as coord
 from . import operation_params as op
 
 
@@ -29,55 +30,8 @@ class GenerationCancelled(ToolpathError):
 # ---------------------------------------------------------------------------
 
 def stock_context_for_setup(setup: Any) -> dict[str, float]:
-    """Alturas, centro e origem global do WCS do setup."""
-    height = float(getattr(setup, "StockHeight", 20.0)) if setup is not None else 20.0
-    mode = str(getattr(setup, "StockMode", "FixedBox") or "FixedBox") if setup is not None else "FixedBox"
-    wcs = getattr(setup, "WCSOrigin", None) if setup is not None else None
-    wcs_x = float(wcs.x) if wcs is not None else 0.0
-    wcs_y = float(wcs.y) if wcs is not None else 0.0
-    wcs_z = float(wcs.z) if wcs is not None else 0.0
-    model = getattr(setup, "Model", None) if setup is not None else None
-    shape = getattr(model, "Shape", None) if model is not None else None
-    cx = cy = 0.0
-    valid = False
-    box = None
-    if shape is not None:
-        try:
-            if not shape.isNull() and shape.BoundBox.XLength > 0.0:
-                box = shape.BoundBox
-                valid = True
-        except Exception:
-            valid = False
-    if valid and box is not None:
-        cx = (box.XMin + box.XMax) / 2.0
-        cy = (box.YMin + box.YMax) / 2.0
-        zmin, zmax = float(box.ZMin), float(box.ZMax)
-        zlen = zmax - zmin
-        if mode == "RelativeBox":
-            top_offset = float(getattr(setup, "StockTopOffset", 0.0) or 0.0)
-            stock_top_model = zmax + top_offset
-        else:
-            stock_top_model = (zmin + zmax) / 2.0 + height / 2.0
-        model_top_stock = zmax - stock_top_model
-    else:
-        zlen = height
-        stock_top_model = 0.0
-        model_top_stock = 0.0
-    origin_x = cx + wcs_x
-    origin_y = cy + wcs_y
-    origin_z = stock_top_model + wcs_z
-    return {
-        "stock_top": -wcs_z,
-        "stock_bottom": -height - wcs_z,
-        "model_top": model_top_stock - wcs_z,
-        "model_bottom": model_top_stock - zlen - wcs_z,
-        "center_x": origin_x,
-        "center_y": origin_y,
-        "origin_x": origin_x,
-        "origin_y": origin_y,
-        "origin_z": origin_z,
-    }
-
+    """Alturas, centro e origem global do WCS do setup (implementação em coords)."""
+    return coord.context_for_setup(setup)
 
 def _origin(ctx: dict[str, float]) -> list[float]:
     return [
@@ -642,7 +596,7 @@ def resolve_chains(doc: Any, refs: list[Any], *, origin_z: float = 0.0,
             except Exception as exc:
                 raise ToolpathError(f"Não foi possível ler o sketch '{getattr(obj, 'Label', obj_name)}'.") from exc
             chains.append({
-                "points": pts, "closed": closed, "z_wcs": z0 - origin_z,
+                "points": pts, "closed": closed, "z_wcs": coord.z_wcs(z0, origin_z),
                 "z_global": z0, "refs": [[obj_name, sub]], "source": "sketch",
                 "islands": [],
             })
@@ -679,7 +633,7 @@ def resolve_chains(doc: Any, refs: list[Any], *, origin_z: float = 0.0,
             except Exception:
                 z0 = 0.0
         chains.append({
-            "points": outer, "closed": True, "z_wcs": z0 - origin_z,
+            "points": outer, "closed": True, "z_wcs": coord.z_wcs(z0, origin_z),
             "z_global": z0, "refs": [[obj_name, sub]], "source": "face",
             "islands": islands, "islands_source": "face_inner_wires",
         })
@@ -731,7 +685,7 @@ def resolve_chains(doc: Any, refs: list[Any], *, origin_z: float = 0.0,
                     except Exception:
                         continue
             chains.append({
-                "points": pts2, "closed": closed, "z_wcs": z0 - origin_z,
+                "points": pts2, "closed": closed, "z_wcs": coord.z_wcs(z0, origin_z),
                 "z_global": z0, "refs": refs_chain, "source": "edge", "islands": [],
             })
     if not chains:
@@ -1092,7 +1046,7 @@ def _detect_flat_z_levels(operation: Any, ctx: dict[str, float], top: float, bot
             n = face.normalAt(0, 0)
             if abs(float(n.z)) < 0.99:
                 continue
-            z = float(face.CenterOfMass.z) - oz
+            z = coord.to_wcs_z(float(face.CenterOfMass.z), ctx)
         except Exception:
             continue
         if bottom + 1e-4 < z < top - 1e-4:
@@ -1792,7 +1746,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             raise ToolpathError("Contorno selecionado inválido.")
         if not closed and len(pts_model) < 2:
             raise ToolpathError("Contorno aberto selecionado inválido.")
-        pts_wcs = [(x - origin_x, y - origin_y) for x, y in pts_model]
+        pts_wcs = [coord.to_wcs_xy(x, y, ctx) for x, y in pts_model]
         if not closed:
             if open_ext_start > 1e-9 and len(pts_wcs) >= 2:
                 tx, ty = _unit(pts_wcs[0][0] - pts_wcs[1][0], pts_wcs[0][1] - pts_wcs[1][1])
@@ -2170,7 +2124,9 @@ def _stock_xy_bounds_wcs(setup: Any, ctx: dict[str, float]) -> tuple[float, floa
         cy = (box.YMin + box.YMax) / 2.0
         xmin, xmax = cx - length / 2.0, cx + length / 2.0
         ymin, ymax = cy - width / 2.0, cy + width / 2.0
-    return xmin - origin_x, xmax - origin_x, ymin - origin_y, ymax - origin_y
+    xmin_w, ymin_w = coord.to_wcs_xy(xmin, ymin, ctx)
+    xmax_w, ymax_w = coord.to_wcs_xy(xmax, ymax, ctx)
+    return xmin_w, xmax_w, ymin_w, ymax_w
 
 
 def _intersect_intervals(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -2213,11 +2169,11 @@ def resolve_feature_regions(doc: Any, refs: list[Any] | None, ctx: dict[str, flo
     for ch in chains:
         if not ch.get("closed"):
             continue
-        pts = _clean_loop([(float(x) - ox, float(y) - oy) for x, y in ch.get("points", [])])
+        pts = _clean_loop([coord.to_wcs_xy(float(x), float(y), ctx) for x, y in ch.get("points", [])])
         if len(pts) >= 3 and abs(_signed_area(pts)) > 1e-6:
             loops.append(_ccw(pts))
         for isl in ch.get("islands", []) or []:
-            ip = _clean_loop([(float(x) - ox, float(y) - oy) for x, y in isl])
+            ip = _clean_loop([coord.to_wcs_xy(float(x), float(y), ctx) for x, y in isl])
             if len(ip) >= 3 and abs(_signed_area(ip)) > 1e-6:
                 loops.append(_ccw(ip))
     loops.sort(key=lambda lp: -abs(_signed_area(lp)))
@@ -2561,7 +2517,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 if not chain.get("closed"):
                     warnings.append("Contorno aberto da fronteira foi ignorado (a fronteira precisa ser fechada).")
                     continue
-                pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+                pts = [coord.to_wcs_xy(x, y, ctx) for x, y in chain.get("points", [])]
                 if abs(angle_rad) > 1e-12:
                     pts = [_rotate_pt(pt, -angle_rad) for pt in pts]
                 pts = _apply_smoothing(pts, tolerance_face, smoothing_face, True)
@@ -2570,7 +2526,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                     continue
                 loops.append((abs(_signed_area(pts)), pts))
                 for isl in chain.get("islands", []) or []:
-                    ipts = [(x - origin_x, y - origin_y) for x, y in isl]
+                    ipts = [coord.to_wcs_xy(x, y, ctx) for x, y in isl]
                     if abs(angle_rad) > 1e-12:
                         ipts = [_rotate_pt(pt, -angle_rad) for pt in ipts]
                     ipts = _apply_smoothing(ipts, tolerance_face, smoothing_face, True)
@@ -2632,8 +2588,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 cx_m, cy_m = (box.XMin + box.XMax) / 2.0, (box.YMin + box.YMax) / 2.0
             else:
                 cx_m = cy_m = 0.0
-            cx = cx_m - origin_x
-            cy = cy_m - origin_y
+            cx, cy = coord.to_wcs_xy(cx_m, cy_m, ctx)
             if abs(angle_rad) > 1e-12:
                 cx, cy = _rotate_pt((cx, cy), -angle_rad)
             diameter = float(getattr(setup, "StockDiameter", 0.0) or 0.0)
@@ -2776,14 +2731,14 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
             if not chain.get("closed"):
                 warnings.append("Fora da área: contorno aberto foi ignorado (selecione contornos fechados).")
                 continue
-            pts_is = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+            pts_is = [coord.to_wcs_xy(x, y, ctx) for x, y in chain.get("points", [])]
             if len(pts_is) < 3 or abs(_signed_area(pts_is)) < 1e-6:
                 warnings.append("Fora da área: contorno degenerado foi ignorado.")
                 continue
             islands_out.append(pts_is)
             if floor_z_out is None and chain.get("source") == "face":
                 try:
-                    floor_z_out = float(chain.get("z_global", 0.0)) - origin_z
+                    floor_z_out = coord.to_wcs_z(float(chain.get("z_global", 0.0)), ctx)
                 except Exception:
                     pass
         if not islands_out:
@@ -2798,7 +2753,7 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
                 for ch in sb_chains:
                     if not ch.get("closed"):
                         continue
-                    poly_sb = [(px - origin_x, py - origin_y) for px, py in ch.get("points", [])]
+                    poly_sb = [coord.to_wcs_xy(px, py, ctx) for px, py in ch.get("points", [])]
                     if len(poly_sb) >= 3 and abs(_signed_area(poly_sb)) > 1e-6:
                         candidates.append(poly_sb)
                 if candidates:
@@ -2865,18 +2820,18 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
         return regions, warnings
 
     def add_face_region(chain: dict[str, Any]) -> None:
-        pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+        pts = [coord.to_wcs_xy(x, y, ctx) for x, y in chain.get("points", [])]
         if not chain.get("closed") or len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
             warnings.append("Contorno de face aberto/degenerado foi ignorado na cavidade.")
             return
         islands = []
         for isl in chain.get("islands", []) or []:
-            ipts = [(x - origin_x, y - origin_y) for x, y in isl]
+            ipts = [coord.to_wcs_xy(x, y, ctx) for x, y in isl]
             if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
                 islands.append(ipts)
             else:
                 warnings.append("Laço interno degenerado foi ignorado na cavidade.")
-        floor_z = float(chain.get("z_global", 0.0)) - origin_z
+        floor_z = coord.to_wcs_z(float(chain.get("z_global", 0.0)), ctx)
         regions.append({"boundary": pts, "islands": islands, "floor_z": floor_z})
 
     for chain in chains:
@@ -2890,7 +2845,7 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
         if not chain.get("closed"):
             warnings.append("Contorno aberto foi ignorado na cavidade (selecione contornos fechados).")
             continue
-        pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+        pts = [coord.to_wcs_xy(x, y, ctx) for x, y in chain.get("points", [])]
         if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
             warnings.append("Contorno degenerado foi ignorado na cavidade.")
             continue
@@ -2966,7 +2921,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     entry_xy = None
     if entry_cfg.get("mode") in ("absolute", "point"):
         try:
-            entry_xy = (float(entry_cfg.get("x", 0.0)) - origin_x, float(entry_cfg.get("y", 0.0)) - origin_y)
+            entry_xy = coord.to_wcs_xy(float(entry_cfg.get("x", 0.0)), float(entry_cfg.get("y", 0.0)), ctx)
         except (TypeError, ValueError):
             entry_xy = None
     warnings = list(geom_warnings)
@@ -2982,7 +2937,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 if not ch.get("closed"):
                     warnings.append("Contorno do bruto aberto foi ignorado na contenção da cavidade.")
                     continue
-                poly = [(px - origin_x, py - origin_y) for px, py in ch.get("points", [])]
+                poly = [coord.to_wcs_xy(px, py, ctx) for px, py in ch.get("points", [])]
                 if len(poly) >= 3 and abs(_signed_area(poly)) > 1e-6:
                     candidates.append(poly)
             if candidates:
@@ -3581,17 +3536,19 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
     if drill_order == "shortest" and len(selected) > 1:
         remaining = list(selected)
         ordered: list[tuple[float, float, float, dict[str, Any]]] = []
+        def _hole_xy(item: tuple[Any, ...]) -> tuple[float, float]:
+            return coord.to_wcs_xy(item[0], item[1], ctx)
         if entry_xy is not None:
             curx, cury = entry_xy[0], entry_xy[1]
         else:
-            curx, cury = remaining[0][0] - origin_x, remaining[0][1] - origin_y
+            curx, cury = _hole_xy(remaining[0])
         while remaining:
             best_i = min(range(len(remaining)),
-                         key=lambda i: (remaining[i][0] - origin_x - curx) ** 2
-                         + (remaining[i][1] - origin_y - cury) ** 2)
+                         key=lambda i: (_hole_xy(remaining[i])[0] - curx) ** 2
+                         + (_hole_xy(remaining[i])[1] - cury) ** 2)
             item = remaining.pop(best_i)
             ordered.append(item)
-            curx, cury = item[0] - origin_x, item[1] - origin_y
+            curx, cury = _hole_xy(item)
         selected = ordered
     moves: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -3600,13 +3557,13 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         _add_rapid(moves, entry_xy[0], entry_xy[1], clearance)
     hole_list_out: list[dict[str, Any]] = []
     for wx, wy, diameter, hole in selected:
-        xw, yw = wx - origin_x, wy - origin_y
+        xw, yw = coord.to_wcs_xy(wx, wy, ctx)
         try:
-            top = float(hole.get("top_z")) - origin_z
+            top = coord.to_wcs_z(float(hole.get("top_z")), ctx)
         except Exception:
             top = float(heights["top"])
         try:
-            bottom = float(hole.get("bottom_z")) - origin_z
+            bottom = coord.to_wcs_z(float(hole.get("bottom_z")), ctx)
         except Exception:
             bottom = float(heights["bottom"])
         if bottom > top:
@@ -3754,7 +3711,7 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     xy = None
     if entry.get("mode") in ("absolute", "point"):
         try:
-            xy = (float(entry.get("x", 0.0)) - origin_x, float(entry.get("y", 0.0)) - origin_y)
+            xy = coord.to_wcs_xy(float(entry.get("x", 0.0)), float(entry.get("y", 0.0)), ctx)
         except (TypeError, ValueError):
             xy = None
     if xy is None:
@@ -3882,9 +3839,11 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     child_geom = {
         "holes_source": {"refs": [list(r) for r in refs_src]},
         "holes": [{
-            "x": round(x + origin_x, 4), "y": round(y + origin_y, 4),
+            "x": round(coord.from_wcs_xy(x, y, ctx)[0], 4),
+            "y": round(coord.from_wcs_xy(x, y, ctx)[1], 4),
             "diameter": round(float(probe_dia), 4),
-            "top_z": round(top + origin_z, 4), "bottom_z": round(target + origin_z, 4),
+            "top_z": round(coord.from_wcs_xyz(x, y, top, ctx)[2], 4),
+            "bottom_z": round(coord.from_wcs_xyz(x, y, target, ctx)[2], 4),
             "ref": ["Pré-furação", "Ponto"], "label": "Pré-furação no ponto de entrada",
         }],
         "diameter_min": 0.0, "diameter_max": 1000.0, "same_diameter": False,

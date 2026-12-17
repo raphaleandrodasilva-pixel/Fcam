@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .. import coords as coord
 from .. import operation_params as op
 from .. import toolpath as tpv
 from ..toolpath import ToolpathError, stock_context_for_setup
@@ -75,15 +76,14 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
             raise ToolpathError("Fronteira = Seleção sem geometria selecionada na aba Geometria.")
         chains = tpv.resolve_chains(doc or operation.Document, refs, origin_z=float(ctx.get("origin_z", 0.0)),
                                     expand=not tpv.is_open_chain(contour))
-        ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
         for ch in chains:
             if not ch.get("closed"):
                 continue
-            pts = [(x - ox, y - oy) for x, y in ch.get("points", [])]
+            pts = [coord.to_wcs_xy(x, y, ctx) for x, y in ch.get("points", [])]
             if len(pts) >= 3 and abs(tpv._signed_area(pts)) > 1e-6:
                 loops.append(pts)
             for isl in ch.get("islands", []) or []:
-                ip = [(x - ox, y - oy) for x, y in isl]
+                ip = [coord.to_wcs_xy(x, y, ctx) for x, y in isl]
                 if len(ip) >= 3 and abs(tpv._signed_area(ip)) > 1e-6:
                     loops.append(ip)
     else:

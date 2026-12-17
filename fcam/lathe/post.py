@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import coords as coord
 from .. import operations
 from .. import units as unit_util
 from ..toolpath import operation_toolpath
@@ -49,6 +50,14 @@ def _resolve_unit(unit: str | None, setup: Any) -> tuple[str, float]:
     return unit_v, unit_util.unit_factor(unit_v)
 
 
+def _resolve_wcs(wcs: str | None, setup: Any) -> str:
+    raw = wcs if wcs not in (None, "") else getattr(setup, "WCSName", "G54")
+    try:
+        return coord.normalize_wcs_name(raw, default="G54")
+    except coord.CoordinateError as exc:
+        raise LathePostError(str(exc)) from exc
+
+
 def _validate(operation: Any) -> tuple[str, dict[str, Any]]:
     kind = str(getattr(operation, "Kind", "") or "")
     label = str(getattr(operation, "Label", "Operação") or "Operação")
@@ -76,6 +85,10 @@ def _validate(operation: Any) -> tuple[str, dict[str, Any]]:
 
 def _tool_setup(operation: Any) -> dict[str, Any]:
     setup = getattr(operation, "Setup", None)
+    try:
+        coord.validate_setup_frame(setup)
+    except coord.CoordinateError as exc:
+        raise LathePostError(str(exc)) from exc
     tool_obj = getattr(operation, "Tool", None)
     if tool_obj is None:
         raise LathePostError("A operação de torneamento não tem ferramenta selecionada.")
@@ -189,13 +202,15 @@ def _g76_line2(mv: dict[str, Any], factor: float = 1.0) -> str:
 
 
 def _operation_lines(operation: Any, index: int | None = None,
-                     *, unit: str | None = None) -> tuple[list[str], dict[str, Any], dict[str, Any]]:
+                     *, unit: str | None = None, wcs: str | None = None) -> tuple[list[str], dict[str, Any], dict[str, Any]]:
     kind, data = _validate(operation)
     ts = _tool_setup(operation)
     unit_v, factor = _resolve_unit(unit, ts["setup"])
+    wcs_v = _resolve_wcs(wcs, ts["setup"])
     prefix = f"{index}. " if index is not None else ""
     lines = [f"({prefix}{str(getattr(operation, 'Label', 'Operação')).replace('(', '[').replace(')', ']')} - {operations.op_type_label(kind)})"]
     lines.append(ts["t_code"])
+    lines.append(wcs_v)
     force_rpm = int(data.get("rpm", 0)) if kind == "lathe_thread" else None
     if kind == "lathe_thread" and not force_rpm:
         force_rpm = ts["cd"]["rpm"] or min(ts["cd"]["max_rpm"], 1200)
@@ -221,10 +236,12 @@ def fanuc_lathe_gcode(operation: Any, *, program_number: int | None = None,
     if comment is None:
         comment = str(getattr(setup, "ProgramComment", "") or "").strip() or str(getattr(operation, "Label", "Fcam"))
     unit_code = unit_util.unit_code(unit_v)
+    wcs_v = _resolve_wcs(wcs, setup)
     lines = ["%", f"O{program_number:04d} ({str(comment).replace('(', '[').replace(')', ']')})"]
     lines.append(f"{unit_code} G18 G40 G80 G99")
     lines.append("G28 U0 W0")
     lines.append(ts["t_code"])
+    lines.append(wcs_v)
     force_rpm = int(data.get("rpm", 0)) if kind == "lathe_thread" else None
     if kind == "lathe_thread" and not force_rpm:
         force_rpm = ts["cd"]["rpm"] or min(ts["cd"]["max_rpm"], 1200)
@@ -247,6 +264,15 @@ def fanuc_lathe_program(operations_list: Any, *, job: Any | None = None,
         raise LathePostError("Nenhuma operação ativa selecionada para pós-processar.")
     setup0 = getattr(ops[0], "Setup", None) or getattr(job, "ActiveSetup", None)
     unit_v, _factor = _resolve_unit(unit, setup0)
+    if unit is None:
+        for op in ops:
+            setup_i = getattr(op, "Setup", None) or setup0
+            u_i, _f = _resolve_unit(None, setup_i)
+            if u_i != unit_v:
+                raise LathePostError(
+                    "As operações do programa de torno usam unidades diferentes (G20/G21); "
+                    "gere programas separados ou informe a unidade explicitamente."
+                )
     if program_number is None:
         program_number = int(getattr(setup0, "ProgramNumber", 0) or 0)
         if not program_number:
@@ -262,7 +288,7 @@ def fanuc_lathe_program(operations_list: Any, *, job: Any | None = None,
     lines.append("G28 U0 W0")
     for idx, op in enumerate(ops, start=1):
         if str(getattr(op, "Kind", "") or "").startswith("lathe_"):
-            sec, _ts, _data = _operation_lines(op, idx, unit=unit_v)
+            sec, _ts, _data = _operation_lines(op, idx, unit=unit_v, wcs=wcs)
             lines.extend(sec)
         else:
             raise LathePostError("Programa de torno aceita somente operações de torneamento.")

@@ -10,6 +10,7 @@ import copy
 import math
 from typing import Any
 
+from .. import coords as coord
 from .. import toolpath as tpv
 from ..toolpath import ToolpathError
 
@@ -84,8 +85,7 @@ def orient_ccw(points: list[tuple[float, float]], closed: bool = True) -> list[t
 
 
 def chain_to_local(chain: dict[str, Any], ctx: dict[str, float]) -> dict[str, Any]:
-    pts = [(float(p[0]) - ctx["origin_x"], float(p[1]) - ctx["origin_y"])
-           for p in chain.get("points", [])]
+    pts = [coord.to_wcs_xy(p[0], p[1], ctx) for p in chain.get("points", [])]
     closed = bool(chain.get("closed", False))
     clean = _clean_loop(pts) if closed else [p for p in pts]
     if closed and len(clean) < 3:

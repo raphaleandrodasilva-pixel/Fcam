@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from . import coords as coord
 from . import operation_params as op
 from . import toolpath as tpv
 from .toolpath import ToolpathError
@@ -54,10 +55,11 @@ def _circle_fallback(doc: Any, refs: list[Any], origin_x: float, origin_y: float
         chains = tpv.resolve_chains(doc, refs, expand=True)
     except Exception:
         return None
+    frame = {"origin_x": float(origin_x), "origin_y": float(origin_y), "origin_z": 0.0}
     for chain in chains:
         if not chain.get("closed"):
             continue
-        pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+        pts = [coord.to_wcs_xy(x, y, frame) for x, y in chain.get("points", [])]
         if len(pts) < 3:
             continue
         cx = sum(p[0] for p in pts) / len(pts)
@@ -70,13 +72,12 @@ def _circle_fallback(doc: Any, refs: list[Any], origin_x: float, origin_y: float
 
 
 def _hole_bounds(hole: dict[str, Any], ctx: dict[str, float], heights: dict[str, float]) -> tuple[float, float]:
-    origin_z = float(ctx.get("origin_z", 0.0))
     try:
-        top = float(hole.get("top_z")) - origin_z
+        top = coord.to_wcs_z(float(hole.get("top_z")), ctx)
     except Exception:
         top = float(heights["top"])
     try:
-        bottom = float(hole.get("bottom_z")) - origin_z
+        bottom = coord.to_wcs_z(float(hole.get("bottom_z")), ctx)
     except Exception:
         bottom = float(heights["bottom"])
     if bottom > top:
@@ -157,8 +158,7 @@ def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     levels: list[float] = []
     seed = 12.0
     for hole in holes:
-        cx = float(hole.get("x", 0.0)) - origin_x
-        cy = float(hole.get("y", 0.0)) - origin_y
+        cx, cy = coord.to_wcs_xy(float(hole.get("x", 0.0)), float(hole.get("y", 0.0)), ctx)
         top, bottom = _hole_bounds(hole, ctx, heights)
         if bore_depth > 0.0:
             bottom = max(top - bore_depth, top - (top - bottom) if bottom < top else top - bore_depth)
@@ -221,8 +221,7 @@ def _target_circle(operation: Any, doc: Any, ctx: dict[str, float], heights: dic
         holes = None
     if holes:
         hole = holes[0]
-        cx = float(hole.get("x", 0.0)) - origin_x
-        cy = float(hole.get("y", 0.0)) - origin_y
+        cx, cy = coord.to_wcs_xy(float(hole.get("x", 0.0)), float(hole.get("y", 0.0)), ctx)
         dia = diameter_param if diameter_param > 0.0 else float(hole.get("diameter", 0.0))
         return cx, cy, dia
     refs = _refs(operation)
@@ -431,7 +430,7 @@ def _curve_chains(operation: Any, doc: Any, ctx: dict[str, float]) -> list[tuple
     chains = tpv._edges_to_chains(edge_items)
     out: list[tuple[list[tuple[float, float, float]], bool]] = []
     for poly, closed, _used in chains:
-        pts = [(p[0] - origin_x, p[1] - origin_y, p[2] - origin_z) for p in poly]
+        pts = [coord.to_wcs_xyz(p[0], p[1], p[2], ctx) for p in poly]
         if len(pts) >= 2:
             out.append((pts, closed))
     if not out:
@@ -568,7 +567,7 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             shifted = []
             for p in pts:
                 if model_shape is not None:
-                    n = _surface_normal_at(model_shape, (p[0] + origin_x, p[1] + origin_y, p[2] + origin_z),
+                    n = _surface_normal_at(model_shape, coord.from_wcs_xyz(p[0], p[1], p[2], ctx),
                                            normal_cache)
                     shifted.append((p[0] + n[0] * offset_z, p[1] + n[1] * offset_z, p[2] + n[2] * offset_z))
                 else:
@@ -676,7 +675,7 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         for qx, qy in flat:
             j = min(range(len(pts)), key=lambda k: (pts[k][0] - qx) ** 2 + (pts[k][1] - qy) ** 2)
             p = pts[j]
-            n = (_surface_normal_at(model_shape, (p[0] + origin_x, p[1] + origin_y, p[2] + origin_z), normal_cache)
+            n = (_surface_normal_at(model_shape, coord.from_wcs_xyz(p[0], p[1], p[2], ctx), normal_cache)
                  if model_shape is not None else (0.0, 0.0, 1.0))
             mapped.append((qx, qy, p[2], n))
         for li, z_level in enumerate(levels):

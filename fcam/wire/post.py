@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import coords as coord
 from .. import operation_params as op
 from .. import operations
 from .. import units as unit_util
@@ -35,6 +36,10 @@ def _safe(text: str) -> str:
 
 
 def _resolve_unit(unit: str | None, setup: Any) -> tuple[str, float]:
+    try:
+        coord.validate_setup_frame(setup)
+    except coord.CoordinateError as exc:
+        raise WirePostError(str(exc)) from exc
     raw = unit if unit is not None else getattr(setup, "ProgramUnit", "mm")
     try:
         unit_v = unit_util.normalize_unit(raw, default="mm")
@@ -224,6 +229,15 @@ def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
         raise WirePostError("Nenhuma operação ativa de fio selecionada para pós-processar.")
     setup0 = getattr(ops[0], "Setup", None) or getattr(job, "ActiveSetup", None)
     unit_v, _factor = _resolve_unit(unit, setup0)
+    if unit is None:
+        for op in ops:
+            setup_i = getattr(op, "Setup", None) or setup0
+            u_i, _f = _resolve_unit(None, setup_i)
+            if u_i != unit_v:
+                raise WirePostError(
+                    "As operações do programa de fio usam unidades diferentes (G20/G21); "
+                    "gere programas separados ou informe a unidade explicitamente."
+                )
     if program_number is None:
         program_number = int(getattr(setup0, "ProgramNumber", 0) or 0)
         if not program_number:

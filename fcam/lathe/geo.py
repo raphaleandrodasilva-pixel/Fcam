@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .. import coords as coord
+
 try:
     import Part  # type: ignore
 except Exception:  # pragma: no cover
@@ -86,6 +88,21 @@ def setup_context(setup: Any, doc: Any | None = None) -> dict[str, Any]:
     op_type = str(getattr(setup, "OperationType", "Milling") or "Milling")
     if op_type not in ("Turning", "MillTurn"):
         raise LatheError('O Setup precisa estar com OperationType = Turning (ou MillTurn) para operar no torno.')
+    try:
+        coord.validate_setup_frame(setup)
+    except coord.CoordinateError as exc:
+        raise LatheError(str(exc)) from exc
+    wcs = getattr(setup, "WCSOrigin", None)
+    if wcs is not None:
+        try:
+            wx, wy, wz = float(wcs.x), float(wcs.y), float(wcs.z)
+        except Exception:
+            wx = wy = wz = 0.0
+        if max(abs(wx), abs(wy), abs(wz)) > 1e-6:
+            raise LatheError(
+                "Torneamento v1 usa zero no centro/face do modelo; WCSOrigin diferente de zero "
+                "não é suportado. Ajuste o zero no controle ou use WCSOrigin=(0,0,0) no Setup."
+            )
     shape = _shape_of(setup, doc)
     validate_axis(shape)
     box = shape.BoundBox

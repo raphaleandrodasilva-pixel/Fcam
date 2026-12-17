@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .. import coords as coord
 from .. import operation_params as op
 from .. import toolpath as tpv
 from ..toolpath import ToolpathError
@@ -171,8 +172,7 @@ def _entry_exit_hole(operation: Any, geometry: dict[str, Any], ctx: dict[str, fl
     entry = linking.get("entry") if isinstance(linking, dict) else None
     if isinstance(entry, dict) and entry.get("mode") in ("absolute", "point"):
         try:
-            return (float(entry.get("x", 0.0)) - ctx["origin_x"],
-                    float(entry.get("y", 0.0)) - ctx["origin_y"])
+            return coord.to_wcs_xy(float(entry.get("x", 0.0)), float(entry.get("y", 0.0)), ctx)
         except (TypeError, ValueError):
             pass
     return None

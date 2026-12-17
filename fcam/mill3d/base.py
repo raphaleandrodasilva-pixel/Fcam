@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .. import coords as coord
 from ..toolpath import ToolpathError
 
 
@@ -100,8 +101,8 @@ def tessellate_shape(shape: Any, origin: list[float] | tuple[float, float, float
         vertices, facets = shape.tessellate(max(0.01, float(tolerance or 0.1)))
     except Exception as exc:
         raise ToolpathError(f"Não foi possível tessellar a malha do modelo: {exc}") from exc
-    ox, oy, oz = (float(origin[0]), float(origin[1]), float(origin[2])) if origin else (0.0, 0.0, 0.0)
-    verts = [(float(v.x) - ox, float(v.y) - oy, float(v.z) - oz) for v in vertices]
+    origin_t = (float(origin[0]), float(origin[1]), float(origin[2])) if origin else (0.0, 0.0, 0.0)
+    verts = [coord.to_wcs_xyz_origin(v.x, v.y, v.z, origin_t) for v in vertices]
     tris = []
     for f in facets:
         try:

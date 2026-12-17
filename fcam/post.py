@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import coords as coord
 from . import operation_params as op
 from . import operations
 from . import units as unit_util
@@ -37,6 +38,10 @@ _VALID_WCS = ("G54", "G55", "G56", "G57", "G58", "G59")
 def _resolve_post_fields(setup: Any, operation: Any, *, program_number: int | None,
                          comment: str | None, wcs: str | None, unit: str | None,
                          safe_z: float | None, default_label: str) -> dict[str, Any]:
+    try:
+        coord.validate_setup_frame(setup)
+    except coord.CoordinateError as exc:
+        raise PostError(str(exc)) from exc
     if program_number is None:
         try:
             program_number = int(getattr(setup, "ProgramNumber", 0) or 0)
@@ -532,11 +537,61 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     pf = _resolve_post_fields(setup0, ops[0], program_number=program_number, comment=comment,
                               wcs=wcs, unit=unit, safe_z=safe_z, default_label=label)
     program_number = pf["program_number"]
+    # Unidades: um único cabeçalho G20/G21 vale para o programa inteiro.
+    if unit is None:
+        for operation in ops:
+            setup_i = getattr(operation, "Setup", None) or setup0
+            try:
+                unit_i = unit_util.normalize_unit(getattr(setup_i, "ProgramUnit", None), default="mm")
+            except ValueError as exc:
+                raise PostError(str(exc)) from exc
+            if unit_i != pf["unit"]:
+                raise PostError(
+                    "As operações do programa usam unidades diferentes (G20/G21); "
+                    "gere programas separados ou informe a unidade explicitamente."
+                )
+    # WCS por setup: sem override explícito, cada seção usa o WCS do seu Setup.
+    # Um mesmo código G5x não pode representar origens de Setup diferentes.
+    effective_wcs = None
+    if wcs:
+        try:
+            effective_wcs = coord.normalize_wcs_name(wcs)
+        except coord.CoordinateError as exc:
+            raise PostError(str(exc)) from exc
+    if effective_wcs is None:
+        seen_wcs: dict[str, tuple[float, float, float]] = {}
+        for operation in ops:
+            setup_i = getattr(operation, "Setup", None) or setup0
+            try:
+                wcs_i = coord.normalize_wcs_name(getattr(setup_i, "WCSName", "G54"), default="G54")
+            except coord.CoordinateError as exc:
+                raise PostError(str(exc)) from exc
+            vec = getattr(setup_i, "WCSOrigin", None)
+            origin_i = (float(vec.x), float(vec.y), float(vec.z)) if vec is not None else (0.0, 0.0, 0.0)
+            if wcs_i in seen_wcs and any(abs(origin_i[k] - seen_wcs[wcs_i][k]) > 1e-6 for k in range(3)):
+                raise PostError(
+                    f"O deslocamento {wcs_i} é usado por setups com WCSOrigin diferentes; "
+                    "use o mesmo zero ou deslocamentos de trabalho distintos antes de juntar as operações."
+                )
+            seen_wcs.setdefault(wcs_i, origin_i)
+    else:
+        # Override explícito de WCS só é seguro se todos os setups compartilharem a mesma origem.
+        origins: set[tuple[float, float, float]] = set()
+        for operation in ops:
+            setup_i = getattr(operation, "Setup", None) or setup0
+            vec = getattr(setup_i, "WCSOrigin", None)
+            origin_i = (round(float(vec.x), 6), round(float(vec.y), 6), round(float(vec.z), 6)) if vec is not None else (0.0, 0.0, 0.0)
+            origins.add(origin_i)
+        if len(origins) > 1:
+            raise PostError(
+                f"Não é possível forçar {effective_wcs} para setups com origens diferentes "
+                "(WCSOrigin distintos). Gere programas separados ou use o WCS de cada setup."
+            )
     sections: list[tuple[Any, list[str]]] = []
     for idx, operation in enumerate(ops, start=1):
         sections.append((operation, _operation_section(
             operation, idx, program_number=program_number, comment=pf["comment"],
-            wcs=pf["wcs"], unit=pf["unit"], safe_z=pf["safe_z"])))
+            wcs=effective_wcs, unit=pf["unit"], safe_z=safe_z)))
     lines = [
         "%",
         f"O{program_number:04d} ({_safe_comment(pf['comment'])})",

@@ -10,6 +10,7 @@ from typing import Any
 from .. import operation_params as op
 from .. import toolpath as tpv
 from ..toolpath import ToolpathError
+from .. import coords as coord
 from . import base, toolpath as tp, workspace as ws
 
 
@@ -343,11 +344,10 @@ def generate_project_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         raise ToolpathError("Projeção 3D: selecione arestas, cadeias ou sketch da curva na aba Geometria.")
     chains = tpv.resolve_chains(st["doc"], refs, origin_z=float(st["ctx"].get("origin_z", 0.0)),
                                 expand=not tpv.is_open_chain(contour))
-    ox, oy = float(st["ctx"].get("origin_x", 0.0)), float(st["ctx"].get("origin_y", 0.0))
     sample = max(st["sample"], float(st["passes"].get("tolerance", 0.05) or 0.05) * 4.0)
     paths: list[list[tuple[float, float, float]]] = []
     for ch in chains:
-        pts = [(float(x) - ox, float(y) - oy) for x, y in ch.get("points", [])]
+        pts = [coord.to_wcs_xy(float(x), float(y), st["ctx"]) for x, y in ch.get("points", [])]
         if len(pts) < 2:
             continue
         row: list[tuple[float, float, float]] = []
