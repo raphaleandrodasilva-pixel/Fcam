@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 import tempfile
@@ -584,3 +585,130 @@ class P1Stage6Test(P1Stage1Test):
         r2 = tpv.generate_operation(op)
         self.assertTrue(r2["ok"], r2.get("error"))
         self.assertNotEqual(len(r1["moves"]), len(r2["moves"]))
+
+
+class P1Stage7Test(P1Stage1Test):
+    def test_surface_speed_changes_rpm_feed_and_gcode(self):
+        p = self.op.Proxy.get_parameters(self.op)
+        p["cutting"].update({"speed_mode": "surface_speed", "surface_speed": 100.0, "rpm": 500})
+        self.op.Proxy.set_parameters(self.op, p)
+        res = tpv.generate_operation(self.op)
+        self.assertTrue(res["ok"], res.get("error"))
+        tool_data = self.tool.Proxy.get_tool_data(self.tool)
+        dia = float(tool_data["diameter"])
+        rpm100 = int(round(1000.0 * 100.0 / (math.pi * dia)))
+        g100 = post.fanuc_gcode(self.op)
+        self.assertIn(f"S{rpm100} M03", g100)
+        self.assertEqual(opp.effective_rpm(p, tool_data), rpm100)
+        summary100 = opp.computed_summary(p, tool_data)
+        # Vc maior -> RPM e avanço maiores e G-code diferente.
+        p2 = opp.merge_parameters(p)
+        p2["cutting"]["surface_speed"] = 200.0
+        self.op.Proxy.set_parameters(self.op, p2)
+        self.assertTrue(tpv.generate_operation(self.op)["ok"])
+        rpm200 = int(round(1000.0 * 200.0 / (math.pi * dia)))
+        g200 = post.fanuc_gcode(self.op)
+        self.assertIn(f"S{rpm200} M03", g200)
+        self.assertNotEqual(g100, g200)
+        summary200 = opp.computed_summary(p2, tool_data)
+        self.assertGreater(summary200["feed_rate"], summary100["feed_rate"])
+        # Validação recusa modo inválido e Vc negativa.
+        bad = opp.merge_parameters(p2)
+        bad["cutting"]["speed_mode"] = "invalido"
+        errs = opp.validate_parameters(bad, tool_data, opp.default_stock_context())
+        self.assertTrue(any("velocidade" in e.lower() for e in errs), errs)
+        bad2 = opp.merge_parameters(p2)
+        bad2["cutting"]["surface_speed"] = -1.0
+        errs2 = opp.validate_parameters(bad2, tool_data, opp.default_stock_context())
+        self.assertTrue(any("velocidade de corte" in e.lower() for e in errs2), errs2)
+
+
+class P1Stage8Test(P1Stage1Test):
+    def test_folders_pattern_and_persistence(self):
+        folder = camdoc.create_folder(self.doc, self.job, "Pasta usinagem P1")
+        self.assertIsNotNone(folder)
+        self.assertTrue(camdoc.move_operation_to_folder(self.op, folder))
+        self.assertIn(self.op, camdoc.job_operations(self.job))
+        self.assertIn(folder, list(self.job.Group))
+        vp = camdoc.FcamFolderViewProvider(None)
+        vp.Object = folder
+        self.assertIn(self.op, vp.claimChildren())
+        # Salvar/reabrir mantém a pasta e a operação dentro dela.
+        path = str(Path(self.tmp.name) / "folder_pattern.FCStd")
+        self.doc.saveAs(path)
+        App.closeDocument(self.doc.Name)
+        self.doc = App.openDocument(path)
+        self.job = camdoc.find_job(self.doc)
+        ops = camdoc.job_operations(self.job)
+        self.assertTrue(any(o.Label == "Contorno P1" for o in ops), [o.Label for o in ops])
+        folders = [o for o in self.job.Group if camdoc._is_folder(o)]
+        self.assertTrue(folders)
+        orig = next(o for o in ops if o.Label == "Contorno P1")
+        base = tpv.operation_toolpath(orig)
+        created = camdoc.pattern_operation(self.doc, orig, nx=2, ny=1, spacing_x=5.0, spacing_y=0.0)
+        self.assertEqual(len(created), 1)
+        copy_op = created[0]
+        self.assertAlmostEqual(copy_op.PatternOffsetX, 5.0, places=4)
+        res_copy = tpv.operation_toolpath(copy_op)
+        self.assertTrue(res_copy.get("moves"))
+        bx = next(m["x"] for m in base["moves"] if m["type"] == "cut")
+        cx = next(m["x"] for m in res_copy["moves"] if m["type"] == "cut")
+        self.assertAlmostEqual(cx - bx, 5.0, places=3)
+        self.assertIn("Contorno P1 (2,1)", copy_op.Label)
+        self.assertIn("G01", post.fanuc_gcode(copy_op))
+
+    def test_inverse_wear_compensation_changes_path_and_gcode(self):
+        p = self.op.Proxy.get_parameters(self.op)
+        p["geometry"]["compensation"] = "off"
+        self.op.Proxy.set_parameters(self.op, p)
+        self.assertTrue(tpv.generate_operation(self.op)["ok"])
+        off_cuts = [m for m in tpv.operation_toolpath(self.op)["moves"] if m["type"] == "cut"]
+        max_off = max(abs(m["x"]) for m in off_cuts)
+        p["geometry"]["compensation"] = "inverse_wear"
+        self.op.Proxy.set_parameters(self.op, p)
+        self.assertTrue(tpv.generate_operation(self.op)["ok"])
+        wear_cuts = [m for m in tpv.operation_toolpath(self.op)["moves"] if m["type"] == "cut"]
+        max_wear = max(abs(m["x"]) for m in wear_cuts)
+        self.assertLess(max_wear, max_off - 1.0)
+        g = post.fanuc_gcode(self.op)
+        self.assertIn("G41", g)
+        self.assertIn("G40", g)
+
+    def test_drill_breakthrough_changes_depth_and_gcode(self):
+        plate_shape = Part.makeBox(60.0, 40.0, 10.0).cut(
+            Part.makeCylinder(3.0, 12.0, App.Vector(15.0, 20.0, -1.0))
+        )
+        self.box.Shape = plate_shape
+        self.doc.recompute()
+        td = models.empty_tool("drill")
+        td.update({"name": "Broca P1-8", "number": 6, "diameter": 6.0, "tip_angle": 118.0,
+                   "flute_length": 30.0, "overall_length": 80.0, "shank_diameter": 6.0,
+                   "cutting_data": [{"material": "mild_steel", "rpm": 1800,
+                                     "feed_per_tooth": 0.05, "coolant": "flood"}]})
+        drill_tool = camdoc.add_tool(self.doc, td, self.job, setup=self.setup)
+        params = opp.default_parameters(drill_tool.Proxy.get_tool_data(drill_tool),
+                                        tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({"drill_cycle": "drill", "drill_return_plane": "G99",
+                                 "drill_breakthrough": 0.0})
+        op = camdoc.add_operation(self.doc, "mill_drill", job=self.job, setup=self.setup,
+                                  tool=drill_tool, parameters=params, label="Furar rompimento")
+        cyl = None
+        for i, face in enumerate(plate_shape.Faces):
+            surf = getattr(face, "Surface", None)
+            if surf is not None and hasattr(surf, "Radius") and abs(float(surf.Radius) - 3.0) < 1e-6:
+                cyl = ["Bloco", f"Face{i + 1}"]
+                break
+        self.assertIsNotNone(cyl)
+        op.Proxy.set_geometry(op, {
+            "holes_source": {"refs": [cyl]},
+            "holes": tpv.detect_holes(self.doc, [cyl]),
+            "diameter_min": 0.0, "diameter_max": 1000.0,
+        })
+        self.assertTrue(tpv.generate_operation(op)["ok"])
+        g0 = post.fanuc_gcode(op)
+        params["passes"]["drill_breakthrough"] = 2.0
+        op.Proxy.set_parameters(op, params)
+        self.assertTrue(tpv.generate_operation(op)["ok"])
+        g2 = post.fanuc_gcode(op)
+        self.assertNotEqual(g0, g2)
+        self.assertIn("G81", g2)

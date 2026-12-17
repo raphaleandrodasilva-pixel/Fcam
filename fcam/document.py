@@ -395,6 +395,12 @@ class FcamOperation:
         if not hasattr(obj, "Suppressed"):
             obj.addProperty("App::PropertyBool", "Suppressed", "Fcam", "Operação suprimida (não entra no G-code/simulação)")
             obj.Suppressed = False
+        if not hasattr(obj, "PatternOffsetX"):
+            obj.addProperty("App::PropertyFloat", "PatternOffsetX", "Fcam", "Deslocamento X do padrão de operações (mm)")
+            obj.PatternOffsetX = 0.0
+        if not hasattr(obj, "PatternOffsetY"):
+            obj.addProperty("App::PropertyFloat", "PatternOffsetY", "Fcam", "Deslocamento Y do padrão de operações (mm)")
+            obj.PatternOffsetY = 0.0
 
     # Acesso estruturado aos parâmetros e à geometria --------------------
     def get_parameters(self, obj: Any) -> dict[str, Any]:
@@ -424,6 +430,36 @@ class FcamOperation:
         obj.Proxy = self
         self._ensure_props(obj)
         self._ensure_toolpath_prop(obj)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        return None
+
+
+class FcamFolder:
+    """Pasta de operações na árvore CAM (agrupamento sem alterar a usinagem)."""
+
+    Type = "Fcam::Folder"
+
+    def __init__(self, obj: Any):
+        obj.Proxy = self
+        if not hasattr(obj, "IsOperationFolder"):
+            obj.addProperty("App::PropertyBool", "IsOperationFolder", "Fcam", "Pasta de operações")
+            obj.IsOperationFolder = True
+        if not hasattr(obj, "Notes"):
+            obj.addProperty("App::PropertyString", "Notes", "Fcam", "Observações da pasta")
+            obj.Notes = ""
+
+    def execute(self, obj: Any) -> None:
+        return None
+
+    def onDocumentRestored(self, obj: Any) -> None:
+        obj.Proxy = self
+        if not hasattr(obj, "IsOperationFolder"):
+            obj.addProperty("App::PropertyBool", "IsOperationFolder", "Fcam", "Pasta de operações")
+            obj.IsOperationFolder = True
 
     def __getstate__(self) -> dict[str, Any]:
         return {}
@@ -577,8 +613,26 @@ class FcamJobViewProvider(_BaseViewProvider):
         post_sel.triggered.connect(lambda _checked=False: self._post_operations(True))
         sheet_action = menu.addAction("Gerar folha de setup (HTML)…")
         sheet_action.triggered.connect(lambda _checked=False: self._generate_setup_sheet())
+        folder_action = menu.addAction("Nova pasta de operações…")
+        folder_action.triggered.connect(lambda _checked=False: self._create_folder_ui())
         # True impede que o menu padrão do FreeCAD seja acrescentado por cima.
         return True
+
+    def _create_folder_ui(self) -> Any | None:
+        if self.Object is None:
+            return None
+        try:
+            from PySide6 import QtWidgets
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtWidgets  # type: ignore
+        name, ok = QtWidgets.QInputDialog.getText(None, "Nova pasta de operações", "Nome da pasta:", text="Pasta de operações")
+        if not ok or not str(name or "").strip():
+            return None
+        try:
+            return create_folder(self.Object.Document, self.Object, str(name).strip())
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(None, "Não foi possível criar a pasta", str(exc))
+            return None
 
     def _generate_setup_sheet(self) -> bool:
         if self.Object is None:
@@ -685,6 +739,16 @@ class FcamJobViewProvider(_BaseViewProvider):
         except Exception:
             pass
         return True
+
+
+class FcamFolderViewProvider(_BaseViewProvider):
+    _default_icon = "fcam_tools_folder"
+
+    def __init__(self, vobj: Any | None = None):
+        super().__init__(vobj, icon="fcam_tools_folder")
+
+    def claimChildren(self) -> list[Any]:
+        return list(getattr(self.Object, "Group", None) or [])
 
 
 class FcamToolsGroupViewProvider(_BaseViewProvider):
@@ -914,6 +978,19 @@ class FcamOperationViewProvider(_BaseViewProvider):
                 act.triggered.connect(
                     lambda _checked=False, s=target: self._move_operation_to_setup(s)
                 )
+        try:
+            obj = self.Object
+            job = next((o for o in getattr(obj, "InList", []) if _is_job(o)), None) or find_job(obj.Document)
+            folders = [o for o in getattr(job, "Group", []) if _is_folder(o)] if job is not None else []
+            if folders:
+                folder_menu = menu.addMenu("Mover para pasta")
+                for folder in folders:
+                    act = folder_menu.addAction(str(getattr(folder, "Label", "Pasta")))
+                    act.triggered.connect(
+                        lambda _checked=False, f=folder: move_operation_to_folder(self.Object, f)
+                    )
+        except Exception:
+            pass
         delete_action = menu.addAction("Excluir operação")
         delete_action.setShortcut(QtGui.QKeySequence("Delete"))
         delete_action.triggered.connect(lambda _checked=False: self._delete_operation())
@@ -1012,6 +1089,13 @@ def _is_setup(obj: Any) -> bool:
 
 def _is_tool(obj: Any) -> bool:
     return hasattr(obj, "Definition") and hasattr(obj, "Number") and hasattr(obj, "ToolName")
+
+
+def _is_folder(obj: Any) -> bool:
+    proxy = getattr(obj, "Proxy", None)
+    if proxy is not None and getattr(proxy, "Type", "") == FcamFolder.Type:
+        return True
+    return bool(getattr(obj, "IsOperationFolder", False)) and hasattr(obj, "Group")
 
 
 def _is_operation(obj: Any) -> bool:
@@ -1259,8 +1343,73 @@ def ensure_tools_group(doc: Any, setup: Any, job: Any | None = None) -> Any:
     return group
 
 
+def _collect_operations(container: Any, out: list[Any], seen: set[str]) -> None:
+    for o in getattr(container, "Group", []) or []:
+        if o.Name in seen:
+            continue
+        seen.add(o.Name)
+        if _is_operation(o):
+            out.append(o)
+        elif _is_folder(o):
+            _collect_operations(o, out, seen)
+
+
 def job_operations(job: Any) -> list[Any]:
-    return [o for o in getattr(job, "Group", []) if _is_operation(o)]
+    out: list[Any] = []
+    _collect_operations(job, out, set())
+    return out
+
+
+def create_folder(doc: Any, job: Any, label: str = "Pasta") -> Any:
+    job = _job_for(doc, job)
+    obj = doc.addObject("App::DocumentObjectGroupPython", "FcamFolder")
+    FcamFolder(obj)
+    obj.Label = _unique_plain_label(doc, label)
+    job.addObject(obj)
+    _attach_view_provider(obj, FcamFolderViewProvider())
+    doc.recompute()
+    return obj
+
+
+def move_operation_to_folder(operation: Any, folder: Any) -> bool:
+    if not _is_operation(operation) or folder is None or not _is_folder(folder):
+        return False
+    doc = operation.Document
+    for parent in list(getattr(operation, "InList", []) or []):
+        try:
+            if operation in getattr(parent, "Group", []):
+                parent.removeObject(operation)
+        except Exception:
+            pass
+    try:
+        folder.addObject(operation)
+        doc.recompute()
+        return True
+    except Exception:
+        return False
+
+
+def pattern_operation(doc: Any, operation: Any, nx: int = 2, ny: int = 1,
+                      spacing_x: float = 10.0, spacing_y: float = 10.0) -> list[Any]:
+    """Cria cópias da operação em matriz (nx × ny), deslocando o percurso."""
+    if not _is_operation(operation):
+        return []
+    nx = max(1, int(nx)); ny = max(1, int(ny))
+    created: list[Any] = []
+    job = next((o for o in getattr(operation, "InList", []) if _is_job(o)), None) or ensure_job(doc)
+    for ix in range(nx):
+        for iy in range(ny):
+            if ix == 0 and iy == 0:
+                continue
+            copy_op = duplicate_operation(doc, operation, label=f"{getattr(operation, 'Label', 'Operação')} ({ix + 1},{iy + 1})")
+            try:
+                copy_op.PatternOffsetX = float(ix) * float(spacing_x)
+                copy_op.PatternOffsetY = float(iy) * float(spacing_y)
+            except Exception:
+                pass
+            regenerate_operation(copy_op)
+            created.append(copy_op)
+    return created
 
 
 def selected_job_operations(job: Any) -> list[Any]:

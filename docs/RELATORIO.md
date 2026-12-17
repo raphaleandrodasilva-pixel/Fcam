@@ -41,6 +41,43 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### P1-8 — Padrões/pastas, duplicar/modelos e itens da seção B
+
+**Feito**
+- **Pastas de operações na árvore**: novo `FcamFolder`/`FcamFolderViewProvider`,
+  `create_folder`, `move_operation_to_folder` (menu “Mover para pasta” na operação),
+  “Nova pasta de operações…” no menu do trabalho; `job_operations` percorre pastas
+  recursivamente e preserva as operações após salvar/reabrir.
+- **Padrão de operações**: `pattern_operation(doc, op, nx, ny, spacing_x, spacing_y)`
+  cria cópias em matriz com `PatternOffsetX/Y`; `_apply_pattern_offset` desloca os
+  movimentos/G-code das cópias (o modelo não é transformado — simplificado).
+- **Itens da seção B**:
+  - B2: nova opção de compensação **inversa de desgaste** (G41/G42 no controle, caminho
+    nominal no CAM) e rótulo “Desligada (raio no CAM)”.
+  - B4: novo parâmetro `drill_breakthrough` (“Rompimento além do fundo”) que aumenta a
+    profundidade do furo no percurso/G-code; ordem por menor caminho (`shortest`) já
+    existia e continua disponível.
+  - Demais itens cobertos por etapas anteriores (Facear com Ligações/acabamento em Z,
+    Cavidade/Adaptive com Rest/áreas planas/raio mínimo/cantos, 3D novos, furação
+    G98/G99, fio E6); duplicação de operação e modelos de furação já existentes.
+- **Testes**: `test_folders_pattern_and_persistence` (criação/persistência de pasta,
+  padrão desloca G-code em 5 mm), `test_inverse_wear_compensation_changes_path_and_gcode`
+  (caminho nominal + G41/G40) e `test_drill_breakthrough_changes_depth_and_gcode`.
+
+**Simplificado / não feito**
+- O padrão duplica operações e desloca o percurso/G-code por propriedades de offset;
+  não instancia/transforma corpos do modelo nem estoque por peça.
+- Pastas são agrupamento visual/árvore (não alteram ordem de pós-processamento além da
+  ordem em que os objetos foram adicionados ao trabalho).
+- Modelos/templates de operação só existem para furação (editor multi-passos) e
+  duplicação genérica de operação; não há biblioteca de templates para todas as
+  estratégias.
+- B3: ordem por profundidade/região no Adaptive não foi implementada; B5: revisão
+  individual de campos de ranhura/chanfro/círculo/rosca/bore/trace/engrave ficou
+  coberta apenas pelos testes existentes (não foi feita nova auditoria); B7: ciclo de
+  acabamento separado e entrada/saída configuráveis no perfil do torno continuam
+  pendentes/simplificados (o torno já possui lead-in/out no gerador e pós).
+
 ### P1-6 — Novas estratégias 3D (Aço e raso, Espiral, Radial, Rampa, Projeção, Cavidade 3D)
 
 **Feito**

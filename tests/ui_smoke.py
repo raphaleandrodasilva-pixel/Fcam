@@ -930,6 +930,23 @@ def main_stage_ui():
         assert dialog.rpm_spin.value() == int(row_a["rpm"]), dialog.rpm_spin.value()
         assert abs(dialog.fz_spin.value() - float(row_a["feed_per_tooth"])) < 1e-6
         assert dialog.coolant_combo.currentData() == row_a["coolant"]
+        # P1-7: presets de corte por material e velocidade de corte (m/min).
+        if dialog.material_combo.count() > 1:
+            row_m1 = base_tool["cutting_data"][1]
+            dialog.material_combo.setCurrentIndex(1)
+            app.processEvents()
+            assert dialog.rpm_spin.value() == int(row_m1["rpm"]), (dialog.rpm_spin.value(), row_m1)
+        dialog.speed_mode_combo.setCurrentIndex(dialog.speed_mode_combo.findData("surface_speed"))
+        dialog.surface_speed_spin.setValue(100.0)
+        app.processEvents()
+        _dia = float(tool_a.Proxy.get_tool_data(tool_a)["diameter"])
+        _rpm = int(round(1000.0 * 100.0 / (3.141592653589793 * _dia)))
+        assert dialog.rpm_spin.value() == _rpm, (dialog.rpm_spin.value(), _rpm)
+        _cp = dialog._collect_params()["cutting"]
+        assert _cp["speed_mode"] == "surface_speed" and abs(_cp["surface_speed"] - 100.0) < 1e-9
+        assert _cp["rpm"] == _rpm
+        dialog.speed_mode_combo.setCurrentIndex(dialog.speed_mode_combo.findData("rpm"))
+        app.processEvents()
 
         # Estratégia Facear: campos de face visíveis, geometria de contorno oculta, seta oculta.
         dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("mill_face"))

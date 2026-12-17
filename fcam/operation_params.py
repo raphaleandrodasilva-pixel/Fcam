@@ -219,6 +219,9 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "lead_out_feed": 0.0,
         "retract_feed": 0.0,
         "transition_feed": 0.0,
+        "speed_mode": "rpm",
+        "surface_speed": 0.0,
+        "material": "",
         "coolant": "flood",
     },
     "heights": {
@@ -285,6 +288,7 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "peck_depth": 2.0,
         "chip_break_retract": 1.0,
         "drill_tip_through": False,
+        "drill_breakthrough": 0.0,
         "bore_diameter": 0.0,
         "bore_pitch": 1.0,
         "bore_depth": 0.0,
@@ -381,6 +385,7 @@ COMPENSATION_TYPES: dict[str, str] = {
     "in_control": "No controle (G41/G42)",
     "in_computer": "No CAM",
     "wear": "Desgaste",
+    "inverse_wear": "Inversa de desgaste (G41/G42)",
 }
 
 _HEIGHT_KEYS = ("clearance", "retract", "feed", "top", "bottom")
@@ -410,6 +415,7 @@ _FLOAT_FIELDS = {
     ("cutting", "lead_out_feed"),
     ("cutting", "retract_feed"),
     ("cutting", "transition_feed"),
+    ("cutting", "surface_speed"),
     ("passes", "max_stepdown"),
     ("passes", "stepover"),
     ("passes", "stock_to_leave_radial"),
@@ -492,6 +498,7 @@ _FLOAT_FIELDS = {
     ("linking", "keep_down_lift"),
     ("passes", "peck_depth"),
     ("passes", "chip_break_retract"),
+    ("passes", "drill_breakthrough"),
     ("linking", "lead_in_size"),
     ("linking", "lead_out_size"),
     ("linking", "overlap"),
@@ -641,6 +648,10 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
             params[group][key] = float(DEFAULT_PARAMETERS[group][key])
     params["cutting"]["preset"] = str(params["cutting"]["preset"] or "Padrão")
     params["cutting"]["coolant"] = str(params["cutting"]["coolant"] or "off")
+    if params["cutting"].get("speed_mode") not in ("rpm", "surface_speed"):
+        params["cutting"]["speed_mode"] = "rpm"
+    if not isinstance(params["cutting"].get("material"), str):
+        params["cutting"]["material"] = ""
     params["passes"]["multiple_depths"] = bool(params["passes"]["multiple_depths"])
     params["passes"]["drill_tip_through"] = bool(params["passes"].get("drill_tip_through", False))
     for which in ("entry", "exit"):
@@ -890,6 +901,10 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
             errors.append(f"O avanço de {label} não pode ser negativo.")
     if cutting.get("coolant") not in COOLANTS:
         errors.append("Refrigeração inválida.")
+    if cutting.get("speed_mode", "rpm") not in ("rpm", "surface_speed"):
+        errors.append("Modo de velocidade inválido.")
+    if float(cutting.get("surface_speed", 0.0) or 0.0) < 0.0:
+        errors.append("A velocidade de corte não pode ser negativa.")
 
     if passes.get("multiple_depths") and float(passes.get("max_stepdown", 0.0)) <= 0.0:
         errors.append("A profundidade máxima por passe precisa ser maior que zero.")
@@ -1016,6 +1031,8 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("O raio de canto arredondado da cavidade não pode ser negativo.")
     if float(passes.get("adaptive_min_radius", 0.0) or 0.0) < 0.0:
         errors.append("O raio mínimo de corte do Adaptive não pode ser negativo.")
+    if float(passes.get("drill_breakthrough", 0.0) or 0.0) < 0.0:
+        errors.append("A profundidade de rompimento da furação não pode ser negativa.")
     if float(passes.get("pre_drill_depth", 0.0)) < 0.0:
         errors.append("A profundidade da pré-furação não pode ser negativa.")
     if float(passes.get("stepover_min", 0.0)) < 0.0:
@@ -1194,6 +1211,17 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
     return errors
 
 
+def effective_rpm(params: dict[str, Any], tool: dict[str, Any] | None = None) -> int:
+    """RPM efetivo considerando modo RPM ou velocidade de corte (m/min)."""
+    cutting = params.get("cutting", {}) if isinstance(params, dict) else {}
+    if str(cutting.get("speed_mode", "rpm") or "rpm") == "surface_speed":
+        vc = max(0.0, float(cutting.get("surface_speed", 0.0) or 0.0))
+        dia = float((tool or {}).get("diameter", 0.0) or 0.0)
+        if vc > 0.0 and dia > 1e-9:
+            return int(round(1000.0 * vc / (math.pi * dia)))
+    return max(0, int(cutting.get("rpm", 0) or 0))
+
+
 def computed_summary(params: dict[str, Any], tool: dict[str, Any] | None = None,
                      stock_context: dict[str, float] | None = None,
                      *, setup: Any | None = None) -> dict[str, Any]:
@@ -1205,7 +1233,7 @@ def computed_summary(params: dict[str, Any], tool: dict[str, Any] | None = None,
     passes_cfg = params.get("passes", {})
     heights = resolved_heights(params, ctx, setup)
     flutes = max(0, int(tool.get("flutes", 0))) if tool else 0
-    rpm = max(0, int(cutting.get("rpm", 0)))
+    rpm = effective_rpm(params, tool)
     feed_per_tooth = max(0.0, float(cutting.get("feed_per_tooth", 0.0)))
     feed_rate = rpm * flutes * feed_per_tooth if flutes else 0.0
     total_depth = max(0.0, heights["top"] - heights["bottom"])

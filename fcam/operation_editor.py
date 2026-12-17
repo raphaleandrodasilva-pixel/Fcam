@@ -1306,6 +1306,10 @@ class OperationDialog(QtWidgets.QDialog):
         self.tool_card.setWordWrap(True)
         form.addRow("Ferramenta", self.tool_card)
 
+        self.material_combo = QtWidgets.QComboBox()
+        self.material_combo.setToolTip("Presets de corte da ferramenta por material.")
+        self.material_combo.currentIndexChanged.connect(self._on_material_preset_changed)
+        form.addRow("Material / preset", self.material_combo)
         preset_row = QtWidgets.QHBoxLayout()
         preset_row.setSpacing(8)
         self.preset_edit = QtWidgets.QLineEdit()
@@ -1319,8 +1323,18 @@ class OperationDialog(QtWidgets.QDialog):
         preset_row.addWidget(self.apply_tool_btn)
         form.addRow("Preset de corte", preset_row)
 
+        self.speed_mode_combo = QtWidgets.QComboBox()
+        self.speed_mode_combo.addItem("RPM (G97)", "rpm")
+        self.speed_mode_combo.addItem("Velocidade de corte (m/min)", "surface_speed")
+        self.speed_mode_combo.setToolTip("Usar RPM fixo ou velocidade de corte em m/min (calcula o RPM pelo diâmetro).")
+        self.speed_mode_combo.currentIndexChanged.connect(self._on_speed_mode_changed)
+        form.addRow("Modo de velocidade", self.speed_mode_combo)
         self.rpm_spin = self._int_spin(0, 100000, 100, " rpm")
-        form.addRow("Rotação", self.rpm_spin)
+        form.addRow("Rotação (RPM)", self.rpm_spin)
+        self.surface_speed_spin = self._spin(0.0, 10000.0, 1, 5.0, " m/min")
+        self.surface_speed_spin.setToolTip("Velocidade de corte Vc em m/min; RPM = 1000·Vc/(π·Ø).")
+        self.surface_speed_spin.valueChanged.connect(self._on_surface_speed_changed)
+        form.addRow("Velocidade de corte", self.surface_speed_spin)
         self.fz_spin = self._spin(0.0, 10.0, 3, 0.01, " mm/dente")
         form.addRow("Avanço por dente", self.fz_spin)
         feeds = QtWidgets.QHBoxLayout()
@@ -2002,6 +2016,9 @@ class OperationDialog(QtWidgets.QDialog):
             "(comprimento dependente do ângulo da ponta) além da profundidade da geometria."
         )
         form.addRow("", self.drill_tip_through_check)
+        self.drill_breakthrough_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
+        self.drill_breakthrough_spin.setToolTip("Profundidade extra além do fundo do furo (rompimento).")
+        form.addRow("Rompimento além do fundo", self.drill_breakthrough_spin)
         self._passes_form = form
         self.stepover_spin.setToolTip("Distância máxima entre passes laterais ao facear/cavidade (mm).")
         self.max_stepdown_spin.setToolTip("Profundidade máxima removida em cada passe axial (mm).")
@@ -2578,7 +2595,15 @@ class OperationDialog(QtWidgets.QDialog):
 
         # Preencher campos
         self.preset_edit.setText(params["cutting"]["preset"])
+        self._populate_material_presets(
+            self._get_tool_data() or {},
+            preset=str(params["cutting"].get("preset", "") or ""),
+            material=str(params["cutting"].get("material", "") or ""),
+        )
+        self._set_combo(self.speed_mode_combo, params["cutting"].get("speed_mode", "rpm"))
+        self.surface_speed_spin.setValue(float(params["cutting"].get("surface_speed", 0.0) or 0.0))
         self.rpm_spin.setValue(int(params["cutting"]["rpm"]))
+        self._apply_speed_mode_state()
         self.fz_spin.setValue(float(params["cutting"]["feed_per_tooth"]))
         self.plunge_feed_spin.setValue(float(params["cutting"]["plunge_feed"]))
         self.ramp_feed_spin.setValue(float(params["cutting"]["ramp_feed"]))
@@ -2730,6 +2755,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.peck_depth_spin.setValue(float(params["passes"].get("peck_depth", 2.0)))
         self.chip_break_retract_spin.setValue(float(params["passes"].get("chip_break_retract", 1.0)))
         self.drill_tip_through_check.setChecked(bool(params["passes"].get("drill_tip_through", False)))
+        self.drill_breakthrough_spin.setValue(float(params["passes"].get("drill_breakthrough", 0.0)))
         self.same_diameter_check.blockSignals(True)
         self.same_diameter_check.setChecked(bool(self._geometry.get("same_diameter", False)))
         self.same_diameter_check.blockSignals(False)
@@ -3006,6 +3032,9 @@ class OperationDialog(QtWidgets.QDialog):
             "cutting": {
                 "preset": self.preset_edit.text().strip() or "Padrão",
                 "rpm": int(self.rpm_spin.value()),
+                "speed_mode": str(self.speed_mode_combo.currentData() or "rpm"),
+                "surface_speed": float(self.surface_speed_spin.value()),
+                "material": str((self._selected_tool_cutting_row(self._get_tool_data() or {}) or {}).get("material", "")),
                 "feed_per_tooth": float(self.fz_spin.value()),
                 "plunge_feed": float(self.plunge_feed_spin.value()),
                 "ramp_feed": float(self.ramp_feed_spin.value()),
@@ -3113,6 +3142,7 @@ class OperationDialog(QtWidgets.QDialog):
                 "peck_depth": float(self.peck_depth_spin.value()),
                 "chip_break_retract": float(self.chip_break_retract_spin.value()),
                 "drill_tip_through": bool(self.drill_tip_through_check.isChecked()),
+                "drill_breakthrough": float(self.drill_breakthrough_spin.value()),
                 "wire_diameter": float(self.wire_diameter_spin.value()),
                 "wire_gap": float(self.wire_gap_spin.value()),
                 "wire_stock": float(self.wire_stock_spin.value()),
@@ -3337,21 +3367,122 @@ class OperationDialog(QtWidgets.QDialog):
         if self._loading:
             return
         # Trocar de ferramenta recarrega os dados de corte dela.
+        data = self._get_tool_data() or {}
+        self._populate_material_presets(data)
         self._apply_tool_data_fields()
         self._on_changed()
+
+    def _populate_material_presets(self, data: dict[str, Any], *,
+                                   preset: str | None = None, material: str | None = None) -> None:
+        rows = data.get("cutting_data") or []
+        self.material_combo.blockSignals(True)
+        self.material_combo.clear()
+        chosen = 0
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            mat_key = str(row.get("material", "") or "")
+            mat_label = MATERIALS.get(mat_key, mat_key or "Padrão")
+            row_name = str(row.get("name", "") or "").strip()
+            label = mat_label + (f" — {row_name}" if row_name and row_name != mat_label else "")
+            self.material_combo.addItem(label, idx)
+            if material and mat_key == material:
+                chosen = self.material_combo.count() - 1
+            if preset and (row_name == preset or mat_label == preset or (not row_name and mat_label == preset)):
+                chosen = self.material_combo.count() - 1
+        if self.material_combo.count() > 0:
+            self.material_combo.setCurrentIndex(min(chosen, self.material_combo.count() - 1))
+        self.material_combo.blockSignals(False)
+
+    def _selected_tool_cutting_row(self, data: dict[str, Any], *, sync_from_combo: bool = True) -> dict[str, Any] | None:
+        rows = [r for r in (data.get("cutting_data") or []) if isinstance(r, dict)]
+        if not rows:
+            return None
+        idx = self.material_combo.currentData() if sync_from_combo else None
+        try:
+            idx_int = int(idx)
+            if 0 <= idx_int < len(rows):
+                return rows[idx_int]
+        except Exception:
+            pass
+        return rows[0]
+
+    def _on_material_preset_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        if self._apply_tool_data_fields():
+            self._on_changed()
+
+    def _apply_speed_mode_state(self) -> None:
+        mode = str(self.speed_mode_combo.currentData() or "rpm")
+        self.rpm_spin.setEnabled(mode == "rpm")
+        self.surface_speed_spin.setEnabled(mode == "surface_speed")
+        if mode == "surface_speed":
+            self._sync_rpm_from_surface_speed()
+        else:
+            self._sync_surface_speed_from_rpm()
+
+    def _sync_rpm_from_surface_speed(self) -> None:
+        data = self._get_tool_data() or {}
+        try:
+            dia = float(data.get("diameter", 0.0) or 0.0)
+            vc = float(self.surface_speed_spin.value())
+            rpm = int(round(1000.0 * vc / (math.pi * dia))) if dia > 1e-9 else 0
+        except Exception:
+            rpm = 0
+        self.rpm_spin.blockSignals(True)
+        self.rpm_spin.setValue(max(0, min(100000, rpm)))
+        self.rpm_spin.blockSignals(False)
+
+    def _sync_surface_speed_from_rpm(self) -> None:
+        data = self._get_tool_data() or {}
+        try:
+            dia = float(data.get("diameter", 0.0) or 0.0)
+            rpm = float(self.rpm_spin.value())
+            vc = math.pi * dia * rpm / 1000.0 if dia > 1e-9 else 0.0
+        except Exception:
+            vc = 0.0
+        self.surface_speed_spin.blockSignals(True)
+        self.surface_speed_spin.setValue(round(vc, 3))
+        self.surface_speed_spin.blockSignals(False)
+
+    def _on_speed_mode_changed(self, *_args: Any) -> None:
+        if self._loading:
+            self._apply_speed_mode_state()
+            return
+        self._apply_speed_mode_state()
+        self._on_changed()
+
+    def _on_surface_speed_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        if str(self.speed_mode_combo.currentData() or "rpm") == "surface_speed":
+            self._sync_rpm_from_surface_speed()
 
     def _apply_tool_data_fields(self) -> bool:
         data = self._get_tool_data() or {}
         rows = data.get("cutting_data") or []
         if not rows:
             return False
-        row = rows[0]
+        row = self._selected_tool_cutting_row(data) or rows[0]
         flutes = max(1, int(data.get("flutes", 1)))
         rpm = int(row.get("rpm", 0))
         fz = float(row.get("feed_per_tooth", 0.0))
         base_feed = max(50.0, rpm * flutes * fz) if rpm and fz else 0.0
         self.preset_edit.setText(str(row.get("name") or MATERIALS.get(str(row.get("material")), "Padrão")))
         self.rpm_spin.setValue(rpm)
+        # Se o preset/material traz velocidade de corte, mantém o modo atual coerente.
+        try:
+            vc_row = float(row.get("surface_speed", 0.0) or 0.0)
+        except Exception:
+            vc_row = 0.0
+        if str(self.speed_mode_combo.currentData() or "rpm") == "surface_speed" and vc_row > 0.0:
+            self.surface_speed_spin.blockSignals(True)
+            self.surface_speed_spin.setValue(vc_row)
+            self.surface_speed_spin.blockSignals(False)
+            self._sync_rpm_from_surface_speed()
+        else:
+            self._sync_surface_speed_from_rpm()
         self.fz_spin.setValue(fz)
         if float(row.get("plunge_feed", 0.0)) > 0.0:
             self.plunge_feed_spin.setValue(float(row["plunge_feed"]))
@@ -4168,6 +4299,7 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "drill_tip_through_check", None), is_drill)
+        self._set_row_visible(pform, getattr(self, "drill_breakthrough_spin", None), is_drill)
         for attr in ("drill_template_combo", "drill_template_save_btn", "drill_template_apply_btn",
                      "drill_template_edit_btn", "drill_order_combo"):
             self._set_row_visible(pform, getattr(self, attr, None), is_drill)

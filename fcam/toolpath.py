@@ -1825,7 +1825,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         # nominal (sem o raio da ferramenta) para não haver compensação dupla
         # quando o pós emite G41/G42 com D.
         compensation_mode = str(geometry_cfg.get("compensation", "off"))
-        comp_in_machine = compensation_mode in ("in_control", "wear")
+        comp_in_machine = compensation_mode in ("in_control", "wear", "inverse_wear")
         radius_part = 0.0 if comp_in_machine else tool_radius
         if side == "outside":
             rough_offset = radius_part + stock_radial + tip_offset
@@ -3562,6 +3562,7 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
     if peck_depth <= 0.0:
         raise ToolpathError("A profundidade do ciclo de pica-pau/quebra-cavaco precisa ser maior que zero.")
     chip_retract = float(passes_cfg.get("chip_break_retract", 1.0) or 0.0)
+    breakthrough = max(0.0, float(passes_cfg.get("drill_breakthrough", 0.0) or 0.0))
     tip_through = bool(passes_cfg.get("drill_tip_through", False))
     tip_extra = _drill_tip_extra(tool) if tip_through else 0.0
     linking = params.get("linking", {})
@@ -3612,6 +3613,8 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             bottom, top = top, bottom
         if tip_through and tip_extra > 0.0:
             bottom -= tip_extra
+        if breakthrough > 0.0:
+            bottom -= breakthrough
         if top - bottom <= 1e-9:
             raise ToolpathError("Profundidade de furação nula; verifique a geometria do furo.")
         if cycle == "ream" and ream_allowance > 0.0:
@@ -4255,6 +4258,28 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
     return result
 
 
+def _apply_pattern_offset(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
+    try:
+        ox = float(getattr(operation, "PatternOffsetX", 0.0) or 0.0)
+        oy = float(getattr(operation, "PatternOffsetY", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return result
+    if abs(ox) <= 1e-12 and abs(oy) <= 1e-12:
+        return result
+    moves = []
+    for mv in result.get("moves") or []:
+        nm = dict(mv)
+        if "x" in nm:
+            nm["x"] = round(float(nm.get("x", 0.0)) + ox, 4)
+        if "y" in nm:
+            nm["y"] = round(float(nm.get("y", 0.0)) + oy, 4)
+        moves.append(nm)
+    result = dict(result)
+    result["moves"] = moves
+    result["pattern_offset"] = [round(ox, 4), round(oy, 4)]
+    return result
+
+
 def generate_operation(operation: Any) -> dict[str, Any]:
     """Gera e grava a trajetória na operação; nunca levanta exceção."""
     doc = operation.Document
@@ -4349,6 +4374,7 @@ def generate_operation(operation: Any) -> dict[str, Any]:
                 result = _apply_link_policy(operation, result, _p)
                 if kind == "mill_adaptive" or kind.startswith("mill_3d_"):
                     result = _apply_entry_exit_links(operation, result, _p)
+                result = _apply_pattern_offset(operation, result)
             result.setdefault("tolerance", float(_p.get("passes", {}).get("tolerance", 0.01) or 0.0))
             result.setdefault("smoothing", int(_p.get("passes", {}).get("smoothing", 0) or 0))
         except Exception:

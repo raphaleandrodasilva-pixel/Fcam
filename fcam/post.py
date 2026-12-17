@@ -149,7 +149,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     def n(value: Any, decimals: int = 3) -> str:
         return _num(float(value) * factor, decimals)
     tool_number = int(getattr(tool_obj, "Number", tool.get("number", 1)) or 1)
-    rpm = max(0, int(cutting.get("rpm", 0)))
+    rpm = op.effective_rpm(params, tool)
     coolant = str(cutting.get("coolant", "flood") or "off")
     coolant_on, coolant_off = {
         "flood": ("M08", "M09"),
@@ -175,7 +175,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     # Compensação no controle/desgaste: emite G41/G42 ao redor do primeiro corte.
     compensation = str(params.get("geometry", {}).get("compensation", "off"))
     comp_code = ""
-    if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_trace", "mill_engrave") and compensation in ("in_control", "wear"):
+    if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_trace", "mill_engrave") and compensation in ("in_control", "wear", "inverse_wear"):
         direction = str(params.get("geometry", {}).get("direction", "climb"))
         comp_code = "G41" if direction == "climb" else "G42"
 
@@ -368,7 +368,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
     def n(value: Any, decimals: int = 3) -> str:
         return _num(float(value) * factor, decimals)
     tool_number = int(getattr(tool_obj, "Number", tool.get("number", 1)) or 1)
-    rpm = max(0, int(cutting.get("rpm", 0)))
+    rpm = op.effective_rpm(params, tool)
     coolant = str(cutting.get("coolant", "flood") or "off")
     coolant_on, coolant_off = {
         "flood": ("M08", "M09"),
@@ -390,7 +390,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
     lines.append(wcs_name)
     compensation = str(params.get("geometry", {}).get("compensation", "off"))
     comp_code = ""
-    if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_trace", "mill_engrave") and compensation in ("in_control", "wear"):
+    if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_trace", "mill_engrave") and compensation in ("in_control", "wear", "inverse_wear"):
         direction = str(params.get("geometry", {}).get("direction", "climb"))
         comp_code = "G41" if direction == "climb" else "G42"
     if kind == "mill_drill" and isinstance(data.get("hole_list"), list) and data["hole_list"]:
