@@ -1015,10 +1015,30 @@ class OperationDialog(QtWidgets.QDialog):
         self.stock_extension_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
         self.stock_extension_spin.setToolTip("Extensão dos passes além das bordas do bruto no Facear.")
         form.addRow("Extensão além do bruto", self.stock_extension_spin)
+        self.drill_template_combo = self._combo(op.DRILL_TEMPLATES)
+        self.drill_template_combo.setToolTip("Modelo reutilizável de furação: aplica ciclo e temporização; os campos continuam editáveis.")
+        self.drill_template_combo.currentIndexChanged.connect(self._on_drill_template_changed)
+        form.addRow("Modelo de furação", self.drill_template_combo)
         self.drill_cycle_combo = self._combo(op.DRILL_CYCLES)
+        self.drill_cycle_combo.currentIndexChanged.connect(lambda _i: self._refresh_drill_cycle_widgets())
         form.addRow("Ciclo de furação", self.drill_cycle_combo)
+        self.drill_order_combo = self._combo(op.DRILL_ORDERS)
+        self.drill_order_combo.setToolTip("Ordem dos furos: seleção original ou menor caminho (vizinho mais próximo).")
+        form.addRow("Ordem dos furos", self.drill_order_combo)
+        self.dwell_spin = self._spin(0.0, 60.0, 3, 0.1, " s")
+        self.dwell_spin.setToolTip("Temporização no fundo do furo (G04/G82/G89) em segundos.")
+        form.addRow("Temporização no fundo", self.dwell_spin)
         self.peck_depth_spin = self._spin(0.1, 1000.0, 2, 0.5, " mm")
         form.addRow("Profundidade do pica-pau", self.peck_depth_spin)
+        self.ream_allowance_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
+        self.ream_allowance_spin.setToolTip("Sobremetal/avanço extra de alargamento no ciclo Alargar.")
+        form.addRow("Sobremetal de alargamento", self.ream_allowance_spin)
+        self.counterbore_diameter_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.counterbore_diameter_spin.setToolTip("Diâmetro do escareamento (validado contra o diâmetro da ferramenta).")
+        form.addRow("Ø escareamento", self.counterbore_diameter_spin)
+        self.counterbore_depth_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
+        self.counterbore_depth_spin.setToolTip("Profundidade do escareamento a partir do topo do furo.")
+        form.addRow("Profundidade do escareamento", self.counterbore_depth_spin)
         self.chip_break_retract_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
         form.addRow("Retração do quebra-cavaco", self.chip_break_retract_spin)
         self.drill_tip_through_check = QtWidgets.QCheckBox("Ponta da broca atravessa o fundo do furo")
@@ -1507,7 +1527,15 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_combo(self.pass_mode_combo, params["passes"].get("pass_mode", "zigzag"))
         self.pass_angle_spin.setValue(float(params["passes"].get("pass_angle", 0.0)))
         self.stock_extension_spin.setValue(float(params["passes"].get("stock_extension", 2.0)))
+        self.drill_template_combo.blockSignals(True)
+        self._set_combo(self.drill_template_combo, params["passes"].get("drill_template", "custom"))
+        self.drill_template_combo.blockSignals(False)
         self._set_combo(self.drill_cycle_combo, params["passes"].get("drill_cycle", "drill"))
+        self._set_combo(self.drill_order_combo, params["passes"].get("drill_order", "selection"))
+        self.dwell_spin.setValue(float(params["passes"].get("dwell_time", 0.0)))
+        self.ream_allowance_spin.setValue(float(params["passes"].get("ream_allowance", 0.0)))
+        self.counterbore_diameter_spin.setValue(float(params["passes"].get("counterbore_diameter", 0.0)))
+        self.counterbore_depth_spin.setValue(float(params["passes"].get("counterbore_depth", 0.0)))
         self.peck_depth_spin.setValue(float(params["passes"].get("peck_depth", 2.0)))
         self.chip_break_retract_spin.setValue(float(params["passes"].get("chip_break_retract", 1.0)))
         self.drill_tip_through_check.setChecked(bool(params["passes"].get("drill_tip_through", False)))
@@ -1786,7 +1814,13 @@ class OperationDialog(QtWidgets.QDialog):
                 "pass_mode": str(self.pass_mode_combo.currentData()),
                 "pass_angle": float(self.pass_angle_spin.value()),
                 "stock_extension": float(self.stock_extension_spin.value()),
+                "drill_template": str(self.drill_template_combo.currentData()),
                 "drill_cycle": str(self.drill_cycle_combo.currentData()),
+                "drill_order": str(self.drill_order_combo.currentData()),
+                "dwell_time": float(self.dwell_spin.value()),
+                "ream_allowance": float(self.ream_allowance_spin.value()),
+                "counterbore_diameter": float(self.counterbore_diameter_spin.value()),
+                "counterbore_depth": float(self.counterbore_depth_spin.value()),
                 "peck_depth": float(self.peck_depth_spin.value()),
                 "chip_break_retract": float(self.chip_break_retract_spin.value()),
                 "drill_tip_through": bool(self.drill_tip_through_check.isChecked()),
@@ -1823,6 +1857,39 @@ class OperationDialog(QtWidgets.QDialog):
     def _on_name_changed(self, *_args: Any) -> None:
         if not self._loading:
             self._on_changed()
+
+    def _on_drill_template_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        template = str(self.drill_template_combo.currentData() or "custom")
+        mapping = {
+            "spot_drill": ("drill", max(0.5, float(self.dwell_spin.value()))),
+            "drill_tap": ("tap", None),
+            "drill_peck": ("peck", None),
+            "drill_ream": ("ream", None),
+            "drill_bore": ("bore", max(0.25, float(self.dwell_spin.value()))),
+            "drill_counterbore": ("counterbore", max(0.5, float(self.dwell_spin.value()))),
+        }
+        if template in mapping:
+            cycle, dwell = mapping[template]
+            self._set_combo(self.drill_cycle_combo, cycle)
+            if dwell is not None:
+                self.dwell_spin.setValue(dwell)
+        self._refresh_drill_cycle_widgets()
+        self._on_changed()
+
+    def _refresh_drill_cycle_widgets(self) -> None:
+        if not hasattr(self, "drill_cycle_combo"):
+            return
+        cycle = str(self.drill_cycle_combo.currentData() or "drill")
+        for attr, enabled in (("peck_depth_spin", cycle in ("peck", "chip_break")),
+                              ("chip_break_retract_spin", cycle == "chip_break"),
+                              ("ream_allowance_spin", cycle == "ream"),
+                              ("counterbore_diameter_spin", cycle == "counterbore"),
+                              ("counterbore_depth_spin", cycle == "counterbore")):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.setEnabled(enabled)
 
     def _on_kind_changed(self, *_args: Any) -> None:
         if self._loading or self._op is not None:
@@ -2378,10 +2445,11 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "drill_tip_through_check", None), is_drill)
+        for attr in ("drill_template_combo", "drill_order_combo", "dwell_spin",
+                     "ream_allowance_spin", "counterbore_diameter_spin", "counterbore_depth_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_drill)
         if hasattr(self, "peck_depth_spin") and is_drill:
-            cycle = str(self.drill_cycle_combo.currentData())
-            self.peck_depth_spin.setEnabled(cycle in ("peck", "chip_break"))
-            self.chip_break_retract_spin.setEnabled(cycle == "chip_break")
+            self._refresh_drill_cycle_widgets()
             self.drill_cycle_combo.setEnabled(True)
         # Só mostra na aba Ligações os campos que afetam a trajetória da estratégia.
         lead_visible = is_contour_like

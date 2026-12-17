@@ -66,6 +66,21 @@ TAB_SHAPES: dict[str, str] = {
     "triangular": "Triangular",
 }
 
+DRILL_ORDERS: dict[str, str] = {
+    "selection": "Ordem da seleção",
+    "shortest": "Menor caminho",
+}
+
+DRILL_TEMPLATES: dict[str, str] = {
+    "custom": "Personalizado",
+    "spot_drill": "Centro + furo (spot)",
+    "drill_tap": "Furo + rosca",
+    "drill_peck": "Furo com quebra-cavaco",
+    "drill_ream": "Furar + alargar",
+    "drill_bore": "Furar + mandrilar",
+    "drill_counterbore": "Furar + escarear",
+}
+
 POCKET_PATTERNS: dict[str, str] = {
     "offset": "Deslocamento (concêntrico)",
     "spiral": "Espiral",
@@ -88,6 +103,9 @@ DRILL_CYCLES: dict[str, str] = {
     "chip_break": "Quebra-cavaco (G73)",
     "peck": "Pica-pau (G83)",
     "tap": "Roscar (G84)",
+    "ream": "Alargar (G85)",
+    "bore": "Mandrilar (G86/G89)",
+    "counterbore": "Escarear (G82)",
 }
 
 REFERENCE_LABELS: dict[str, str] = {
@@ -180,6 +198,12 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "pass_angle": 0.0,
         "stock_extension": 2.0,
         "drill_cycle": "drill",
+        "drill_order": "selection",
+        "drill_template": "custom",
+        "dwell_time": 0.0,
+        "ream_allowance": 0.0,
+        "counterbore_diameter": 0.0,
+        "counterbore_depth": 0.0,
         "peck_depth": 2.0,
         "chip_break_retract": 1.0,
         "drill_tip_through": False,
@@ -244,6 +268,10 @@ _FLOAT_FIELDS = {
     ("passes", "rest_tool_diameter"),
     ("passes", "stepover_min"),
     ("passes", "stepover_max"),
+    ("passes", "dwell_time"),
+    ("passes", "ream_allowance"),
+    ("passes", "counterbore_diameter"),
+    ("passes", "counterbore_depth"),
     ("passes", "pass_angle"),
     ("passes", "stock_extension"),
     ("geometry", "boundary_offset"),
@@ -424,7 +452,8 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     for key, options in (("pass_direction", PASS_DIRECTIONS), ("pass_mode", PASS_MODES),
                          ("depth_order", DEPTH_ORDERS), ("tab_mode", TAB_MODES),
                          ("tab_shape", TAB_SHAPES), ("pocket_pattern", POCKET_PATTERNS),
-                         ("drill_cycle", DRILL_CYCLES)):
+                         ("drill_cycle", DRILL_CYCLES), ("drill_order", DRILL_ORDERS),
+                         ("drill_template", DRILL_TEMPLATES)):
         if params["passes"].get(key) not in options:
             params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
     return params
@@ -660,6 +689,16 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A profundidade do pica-pau/quebra-cavaco precisa ser maior que zero.")
     if float(passes.get("chip_break_retract", 0.0)) < 0.0:
         errors.append("A retração do quebra-cavaco não pode ser negativa.")
+    if float(passes.get("dwell_time", 0.0)) < 0.0:
+        errors.append("O tempo de temporização no fundo não pode ser negativo.")
+    if float(passes.get("ream_allowance", 0.0)) < 0.0:
+        errors.append("A sobremetal de alargamento não pode ser negativa.")
+    if float(passes.get("counterbore_diameter", 0.0)) < 0.0:
+        errors.append("O diâmetro do escareamento não pode ser negativo.")
+    if float(passes.get("counterbore_depth", 0.0)) < 0.0:
+        errors.append("A profundidade do escareamento não pode ser negativa.")
+    if int(passes.get("tab_count", 4)) < 0:
+        errors.append("A quantidade de abas não pode ser negativa.")
 
     base_heights = heights_from_setup(setup)
     for key in _HEIGHT_KEYS:

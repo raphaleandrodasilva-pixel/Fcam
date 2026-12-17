@@ -126,14 +126,32 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
             z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
             lines.append(f"G00 X{_num(x)} Y{_num(y)} Z{_num(clearance)}")
             lines.append(f"G00 Z{_num(r_plane)}")
+            dwell_ms = int(round(max(0.0, float(passes_cfg.get("dwell_time", 0.0) or 0.0)) * 1000.0))
+            template = str(passes_cfg.get("drill_template", "custom") or "custom")
+            if template == "spot_drill":
+                dwell_ms = max(dwell_ms, 500)
+            elif template == "drill_bore":
+                dwell_ms = max(dwell_ms, 250)
+            elif template == "drill_counterbore":
+                dwell_ms = max(dwell_ms, 500)
             if cycle == "peck":
                 lines.append(f"G83 X{_num(x)} Y{_num(y)} Z{_num(z)} Q{_num(q)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
             elif cycle == "chip_break":
                 lines.append(f"G73 X{_num(x)} Y{_num(y)} Z{_num(z)} Q{_num(q)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
             elif cycle == "tap":
                 lines.append(f"G84 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(tap_feed, 1)}")
+            elif cycle == "ream":
+                lines.append(f"G85 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+            elif cycle == "bore":
+                code = "G89" if dwell_ms > 0 else "G86"
+                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
+                lines.append(f"{code} X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
+            elif cycle == "counterbore":
+                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
+                lines.append(f"G82 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
             else:
-                lines.append(f"G81 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
+                lines.append(f"G81 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
             lines.append(f"G00 Z{_num(clearance)}")
         lines.append("G80")
     else:
@@ -141,6 +159,11 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
         for mv in moves:
             mtype = str(mv.get("type", "cut"))
             x, y, z = float(mv.get("x", 0.0)), float(mv.get("y", 0.0)), float(mv.get("z", 0.0))
+            if mtype == "dwell":
+                ms = int(round(max(0.0, float(mv.get("seconds", 0.0) or 0.0)) * 1000.0))
+                if ms > 0:
+                    lines.append(f"G04 P{ms}")
+                continue
             if mtype in ("rapid", "retract"):
                 lines.append(f"G00 X{_num(x)} Y{_num(y)} Z{_num(z)}")
                 continue
@@ -271,14 +294,32 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
             z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
             lines.append(f"G00 X{_num(x)} Y{_num(y)} Z{_num(clearance)}")
             lines.append(f"G00 Z{_num(r_plane)}")
+            dwell_ms = int(round(max(0.0, float(passes_cfg.get("dwell_time", 0.0) or 0.0)) * 1000.0))
+            template = str(passes_cfg.get("drill_template", "custom") or "custom")
+            if template == "spot_drill":
+                dwell_ms = max(dwell_ms, 500)
+            elif template == "drill_bore":
+                dwell_ms = max(dwell_ms, 250)
+            elif template == "drill_counterbore":
+                dwell_ms = max(dwell_ms, 500)
             if cycle == "peck":
                 lines.append(f"G83 X{_num(x)} Y{_num(y)} Z{_num(z)} Q{_num(q)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
             elif cycle == "chip_break":
                 lines.append(f"G73 X{_num(x)} Y{_num(y)} Z{_num(z)} Q{_num(q)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
             elif cycle == "tap":
                 lines.append(f"G84 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(tap_feed, 1)}")
+            elif cycle == "ream":
+                lines.append(f"G85 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+            elif cycle == "bore":
+                code = "G89" if dwell_ms > 0 else "G86"
+                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
+                lines.append(f"{code} X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
+            elif cycle == "counterbore":
+                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
+                lines.append(f"G82 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
             else:
-                lines.append(f"G81 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
+                lines.append(f"G81 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
             lines.append(f"G00 Z{_num(clearance)}")
         lines.append("G80")
     else:
@@ -286,6 +327,11 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
         for mv in moves:
             mtype = str(mv.get("type", "cut"))
             x, y, z = float(mv.get("x", 0.0)), float(mv.get("y", 0.0)), float(mv.get("z", 0.0))
+            if mtype == "dwell":
+                ms = int(round(max(0.0, float(mv.get("seconds", 0.0) or 0.0)) * 1000.0))
+                if ms > 0:
+                    lines.append(f"G04 P{ms}")
+                continue
             if mtype in ("rapid", "retract"):
                 lines.append(f"G00 X{_num(x)} Y{_num(y)} Z{_num(z)}")
                 continue

@@ -55,6 +55,9 @@ def simulate_operation(operation: Any) -> dict[str, Any]:
     for prev, cur in zip(moves, moves[1:]):
         seg = _dist(prev, cur)
         typ = str(cur.get("type", "cut"))
+        if typ == "dwell":
+            duration += max(0.0, float(cur.get("seconds", 0.0) or 0.0))
+            continue
         if typ == "rapid":
             rapid_len += seg
             duration += seg / rapid_feed * 60.0

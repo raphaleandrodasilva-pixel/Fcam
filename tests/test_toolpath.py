@@ -1280,6 +1280,62 @@ class DrillToolpathTest(unittest.TestCase):
         self.assertAlmostEqual(tip_bottom, -11.0 - expected_extra, places=3)
 
 
+    def test_loteD_dwell_order_cycles_and_templates(self):
+        from fcam import post
+        op = self._drill_op()
+        params = op.Proxy.get_parameters(op)
+        params["passes"].update({"dwell_time": 0.5, "drill_order": "shortest"})
+        params["linking"]["entry"] = {"mode": "absolute", "x": 12.0, "y": 0.0, "z": 0.0}
+        op.Proxy.set_parameters(op, params)
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertEqual(res["holes"], 2)
+        self.assertEqual([round(h["x"], 2) for h in res["hole_list"]], [12.0, -15.0])
+        self.assertTrue(any(m["type"] == "dwell" and abs(m["z"] - (-11.0)) < 1e-3 for m in res["moves"]))
+        text = post.fanuc_gcode(op)
+        self.assertIn("P500", text)
+        # Modelo spot_drill aplica ciclo furar + temporização mesmo com dwell 0.
+        params["passes"]["dwell_time"] = 0.0
+        params["passes"]["drill_template"] = "spot_drill"
+        op.Proxy.set_parameters(op, params)
+        res_spot = tpv.generate_operation(op)
+        self.assertTrue(res_spot["ok"], res_spot.get("error"))
+        self.assertTrue(any(m["type"] == "dwell" for m in res_spot["moves"]))
+        self.assertIn("P500", post.fanuc_gcode(op))
+        # Ciclos alargar/mandrilar/escarear e seus parâmetros.
+        params["passes"]["drill_template"] = "custom"
+        for cycle, code, dwell in (("ream", "G85", 0.0), ("bore", "G86", 0.0), ("bore", "G89", 0.25),
+                                   ("counterbore", "G82", 0.25), ("tap", "G84", 0.0)):
+            params["passes"].update({"drill_cycle": cycle, "dwell_time": dwell})
+            op.Proxy.set_parameters(op, params)
+            rr = tpv.generate_operation(op)
+            self.assertTrue(rr["ok"], (cycle, rr.get("error")))
+            txt = post.fanuc_gcode(op)
+            self.assertIn(code, txt, (cycle, code))
+        # Sobremetal de alargamento altera a profundidade final.
+        params["passes"].update({"drill_cycle": "ream", "ream_allowance": 0.0, "dwell_time": 0.0})
+        op.Proxy.set_parameters(op, params)
+        r0 = tpv.generate_operation(op)
+        z0 = min(m["z"] for m in r0["moves"] if m["type"] == "plunge")
+        params["passes"]["ream_allowance"] = 1.0
+        op.Proxy.set_parameters(op, params)
+        r1 = tpv.generate_operation(op)
+        z1 = min(m["z"] for m in r1["moves"] if m["type"] == "plunge")
+        self.assertAlmostEqual(z0 - z1, 1.0, places=3)
+        # Escareamento: profundidade e diâmetro afetam trajetória/avisos.
+        params["passes"].update({"drill_cycle": "counterbore", "ream_allowance": 0.0,
+                                 "counterbore_depth": 0.0, "counterbore_diameter": 0.0, "dwell_time": 0.0})
+        op.Proxy.set_parameters(op, params)
+        rc0 = tpv.generate_operation(op)
+        zc0 = min(m["z"] for m in rc0["moves"] if m["type"] == "plunge")
+        params["passes"].update({"counterbore_depth": 2.0, "counterbore_diameter": 9.0})
+        op.Proxy.set_parameters(op, params)
+        rc1 = tpv.generate_operation(op)
+        self.assertTrue(rc1["ok"], rc1.get("error"))
+        zc1 = min(m["z"] for m in rc1["moves"] if m["type"] == "plunge")
+        self.assertGreater(zc1, zc0 + 1.0)
+        self.assertTrue(any("Escareamento" in w for w in rc1["warnings"]), rc1["warnings"])
+
     def test_drill_same_diameter_geometry_flag(self):
         # Usa uma placa com dois furos Ø6 e um Ø10; salvar uma única face Ø6 com same_diameter gera 2 furos.
         doc2 = App.newDocument("FcamDrillSameUi")

@@ -2877,6 +2877,22 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         )
     passes_cfg = params.get("passes", {})
     cycle = str(passes_cfg.get("drill_cycle", "drill") or "drill")
+    drill_order = str(passes_cfg.get("drill_order", "selection") or "selection")
+    drill_template = str(passes_cfg.get("drill_template", "custom") or "custom")
+    dwell_time = float(passes_cfg.get("dwell_time", 0.0) or 0.0)
+    ream_allowance = float(passes_cfg.get("ream_allowance", 0.0) or 0.0)
+    counterbore_diameter = float(passes_cfg.get("counterbore_diameter", 0.0) or 0.0)
+    counterbore_depth = float(passes_cfg.get("counterbore_depth", 0.0) or 0.0)
+    template_map = {
+        "spot_drill": ("drill", max(dwell_time, 0.5)),
+        "drill_tap": ("tap", dwell_time),
+        "drill_peck": ("peck", dwell_time),
+        "drill_ream": ("ream", dwell_time),
+        "drill_bore": ("bore", max(dwell_time, 0.25)),
+        "drill_counterbore": ("counterbore", max(dwell_time, 0.5)),
+    }
+    if drill_template in template_map:
+        cycle, dwell_time = template_map[drill_template]
     peck_depth = float(passes_cfg.get("peck_depth", 2.0) or 2.0)
     if peck_depth <= 0.0:
         raise ToolpathError("A profundidade do ciclo de pica-pau/quebra-cavaco precisa ser maior que zero.")
@@ -2896,7 +2912,23 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
 
     entry_xy = point_xy("entry")
     exit_xy = point_xy("exit")
+    if drill_order == "shortest" and len(selected) > 1:
+        remaining = list(selected)
+        ordered: list[tuple[float, float, float, dict[str, Any]]] = []
+        if entry_xy is not None:
+            curx, cury = entry_xy[0], entry_xy[1]
+        else:
+            curx, cury = remaining[0][0] - origin_x, remaining[0][1] - origin_y
+        while remaining:
+            best_i = min(range(len(remaining)),
+                         key=lambda i: (remaining[i][0] - origin_x - curx) ** 2
+                         + (remaining[i][1] - origin_y - cury) ** 2)
+            item = remaining.pop(best_i)
+            ordered.append(item)
+            curx, cury = item[0] - origin_x, item[1] - origin_y
+        selected = ordered
     moves: list[dict[str, Any]] = []
+    warnings: list[str] = []
     cut_length = 0.0
     if entry_xy is not None:
         _add_rapid(moves, entry_xy[0], entry_xy[1], clearance)
@@ -2917,12 +2949,30 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             bottom -= tip_extra
         if top - bottom <= 1e-9:
             raise ToolpathError("Profundidade de furação nula; verifique a geometria do furo.")
+        if cycle == "ream" and ream_allowance > 0.0:
+            bottom = min(top - 1e-6, bottom - ream_allowance)
+        if cycle == "counterbore" and counterbore_depth > 0.0:
+            bottom = max(top - counterbore_depth, top - (top - bottom))
+            if counterbore_diameter > 0.0 and counterbore_diameter > diameter + 1e-6:
+                warnings.append(
+                    f"Escareamento Ø{counterbore_diameter:.2f} mm maior que a ferramenta Ø{diameter:.2f} mm."
+                )
         _add_rapid(moves, xw, yw, clearance)
         _add_rapid(moves, xw, yw, retract)
         if cycle == "tap":
             # Roscar: desce em avanço e sobe em avanço (sem rápido dentro do furo).
             _add_move(moves, "plunge", xw, yw, top)
             _add_move(moves, "plunge", xw, yw, bottom)
+            _add_move(moves, "tap", xw, yw, top)
+            cut_length += 2.0 * (top - bottom)
+        elif cycle == "ream":
+            # Alargar: desce e sobe em avanço (G85).
+            _add_move(moves, "plunge", xw, yw, top)
+            _add_move(moves, "plunge", xw, yw, bottom)
+            if dwell_time > 0.0:
+                dm = _mv("dwell", xw, yw, bottom)
+                dm["seconds"] = dwell_time
+                moves.append(dm)
             _add_move(moves, "tap", xw, yw, top)
             cut_length += 2.0 * (top - bottom)
         elif cycle == "chip_break":
@@ -2937,6 +2987,8 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
                 z_cur = z_next
                 if z_cur > bottom + 1e-9:
                     _add_move(moves, "retract", xw, yw, z_cur + max(0.0, chip_retract))
+            if dwell_time > 0.0:
+                dm = _mv("dwell", xw, yw, bottom); dm["seconds"] = dwell_time; moves.append(dm)
         elif cycle == "peck":
             _add_move(moves, "plunge", xw, yw, top)
             z_cur = top
@@ -2949,11 +3001,17 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
                 z_cur = z_next
                 if z_cur > bottom + 1e-9:
                     _add_move(moves, "retract", xw, yw, retract)
+            if dwell_time > 0.0:
+                dm = _mv("dwell", xw, yw, bottom); dm["seconds"] = dwell_time; moves.append(dm)
         else:
-            # Furar simples (G81)
+            # Furar / mandrilar / escarear: desce em avanço até o fundo.
             _add_move(moves, "plunge", xw, yw, top)
             _add_move(moves, "plunge", xw, yw, bottom)
             cut_length += top - bottom
+            if dwell_time > 0.0:
+                dm = _mv("dwell", xw, yw, bottom)
+                dm["seconds"] = dwell_time
+                moves.append(dm)
         _add_move(moves, "retract", xw, yw, retract)
         hole_list_out.append({
             "x": round(xw, 4), "y": round(yw, 4), "diameter": round(diameter, 4),
@@ -2969,7 +3027,7 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         _add_rapid(moves, last["x"], last["y"], clearance)
     _audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
-    warnings = list(summary.get("warnings", []))
+    warnings = list(summary.get("warnings", [])) + warnings
     if cycle == "tap":
         if str(tool.get("type", "")) not in ("tap", "thread_mill"):
             warnings.append("O ciclo de roscar foi usado com uma ferramenta que não é macho/fresa de rosca.")
