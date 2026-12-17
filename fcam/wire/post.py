@@ -149,7 +149,7 @@ def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None) -> st
     program_number = max(1, min(9999, int(program_number)))
     lines = ["%"]
     lines.append(f"O{program_number:04d} ({label})")
-    lines.append(f"({_safe(operations.op_type_label(kind))} - Fcam CAM FIO)")
+    lines.append(f"({_safe(operations.op_type_label(kind))} - FCam FIO)")
     lines.append("G21 G17 G49 G80 G90 G94")
     lines.extend(wire_section_lines(operation))
     lines.append("G00 X0 Y0")
@@ -180,7 +180,7 @@ def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
         program_number = int(digits[:4]) if digits else 1
     program_number = max(1, min(9999, int(program_number)))
     label = _safe(getattr(job, "Label", "Programa Fio") or "Programa Fio")
-    lines = ["%", f"O{program_number:04d} ({label})", f"({len(ops)} OPERACAO(OES) - Fcam CAM FIO)",
+    lines = ["%", f"O{program_number:04d} ({label})", f"({len(ops)} OPERACAO(OES) - FCam FIO)",
              "G21 G17 G49 G80 G90 G94"]
     for idx, operation in enumerate(ops, start=1):
         lines.extend(wire_section_lines(operation, index=idx))

@@ -101,7 +101,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
     program_number = max(1, min(9999, int(program_number)))
     lines: list[str] = ["%"]
     lines.append(f"O{program_number:04d} ({_safe_comment(getattr(operation, 'Label', 'Fcam'))})")
-    lines.append(f"({_safe_comment(operations.op_type_label(kind))} - Fcam CAM)")
+    lines.append(f"({_safe_comment(operations.op_type_label(kind))} - FCam)")
     lines.append("G21 G17 G40 G49 G80 G90 G94")
     lines.append(f"({_safe_comment(tool.get('name', 'Ferramenta'))} D{_num(tool.get('diameter', 0.0))} mm)")
     lines.append(f"G00 Z{_num(clearance)}")
@@ -432,7 +432,7 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     lines = [
         "%",
         f"O{program_number:04d} ({_safe_comment(label)})",
-        f"({len(ops)} OPERACAO(OES) - Fcam CAM)",
+        f"({len(ops)} OPERACAO(OES) - FCam)",
         "G21 G17 G40 G49 G80 G90 G94",
     ]
     for _op, section in sections:

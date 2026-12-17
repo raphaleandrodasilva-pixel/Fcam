@@ -213,7 +213,7 @@ def _make_group(group: dict[str, Any], owner: QtWidgets.QWidget | None = None) -
 
 
 def build_ribbon(parent: Any) -> QtWidgets.QToolBar:
-    toolbar = QtWidgets.QToolBar("Fcam CAM", parent)
+    toolbar = QtWidgets.QToolBar("FCam", parent)
     toolbar.setObjectName("FcamRibbonToolbar")
     toolbar.setMovable(False)
     toolbar.setFloatable(False)
@@ -258,12 +258,12 @@ def _build_menu(main_window: Any) -> Any:
     menu_bar = main_window.menuBar()
     target = None
     for action in menu_bar.actions():
-        if action.text().replace("&", "").strip() == "Fcam CAM" and action.menu() is not None:
+        if action.text().replace("&", "").strip() == "FCam" and action.menu() is not None:
             target = action.menu()
             break
     created = False
     if target is None:
-        target = menu_bar.addMenu("Fcam CAM")
+        target = menu_bar.addMenu("FCam")
         created = True
     target.clear()
     fresh = target.addMenu("Fresamento")

@@ -10,7 +10,7 @@ Simulação + pós-processador Fanuc — com testes de núcleo, UI e GUI.
 
 ## O que já funciona
 
-- Workbench **Fcam CAM** registrada no FreeCAD, com barra de ferramentas e menu próprios.
+- Workbench **FCam** registrada no FreeCAD, com barra de ferramentas e menu próprios.
 - Árvore CAM salva no `.FCStd`:
   - `FcamJob` — trabalho CAM (grupo com setups, ferramentas e operações);
   - `FcamSetup` — máquina, tipo de operação, modelo, WCS, estoque, fixação, dados do programa e, para torno, Safe Z e plano do chuck; contém a pasta `Ferramentas`;
@@ -60,11 +60,11 @@ ln -sfn /home/rafa/My_apps/Fcam2 ~/snap/freecad/common/Mod/Fcam2
 
 Para outras instalações, use a pasta `Mod` correspondente (por exemplo
 `~/.local/share/FreeCAD/Mod/Fcam2`). Depois **reinicie o FreeCAD** e escolha
-**Fcam CAM** no seletor de workbenches.
+**FCam** no seletor de workbenches.
 
 ## Como usar
 
-1. Escolha a workbench **Fcam CAM**.
+1. Escolha a workbench **FCam**.
 2. **Novo trabalho CAM** cria o grupo `Trabalho CAM`.
 3. Selecione um corpo no modelo e clique em **Novo setup**: o painel abre com o modelo
    já escolhido e um estoque inicial um pouco maior que o corpo. Ajuste estoque, WCS e

@@ -70,10 +70,10 @@ try:
         assert calls == ["mill_face", "lathe_profile", "lathe_bore"], calls
     finally:
         fcam_commands.open_operation_for_kind = original_open
-    # Menu Fcam CAM > Fresamento > 2D/3D/Furação; > Torneamento; > Fio.
+    # Menu FCam > Fresamento > 2D/3D/Furação; > Torneamento; > Fio.
     menu_found = None
     for act in window.menuBar().actions():
-        if act.text().replace("&", "").strip() == "Fcam CAM" and act.menu() is not None:
+        if act.text().replace("&", "").strip() == "FCam" and act.menu() is not None:
             menu_found = act.menu()
             break
     assert menu_found is not None, [a.text() for a in window.menuBar().actions()]

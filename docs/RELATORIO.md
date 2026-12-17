@@ -591,6 +591,23 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   ao revisar os testes `tests/test_sim.py`. A sequência segue para a Parte 4
   (fio: W1–W4 e pós).
 
+### Ajustes visuais após feedback: nome FCam e botão Inserir no rodapé
+
+- **Nome da bancada**: exibição alterada de “Fcam CAM” para **“FCam”** em
+  `InitGui.py` (`Workbench.MenuText` e tooltip), no título da faixa
+  (`QToolBar("FCam")`), no menu do FreeCAD (`FCam > ...`), nos comentários do
+  pós Fanuc de fresamento/fio e no README; o identificador interno
+  `FcamWorkbench` foi mantido para compatibilidade com comandos/testes.
+  Capturas reais das três abas em `docs/capturas/` regeneradas mostrando
+  **FCam** no seletor de workbench.
+- **Gerenciador de ferramentas**: o botão **“Inserir no documento (N)”** saiu
+  da barra superior central (ao lado de Novo/Duplicar/Excluir) e foi para o
+  **rodapé**, à esquerda de “Salvar alterações”/“Fechar” — a ação de concluir
+  fica embaixo, perto de onde o mouse termina a seleção. Teste de UI verifica
+  que o botão fica abaixo da tabela.
+- Testes: `scripts/test_ui.sh` OK; `scripts/test_gui.sh` OK (menu `FCam` e
+  workbench `FcamWorkbench`).
+
 ### Parte 4 — Fio (W1–W4) e pós Fanuc de fio (FEITO, com parciais declarados)
 
 **Feito**

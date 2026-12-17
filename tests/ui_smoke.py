@@ -50,6 +50,8 @@ def main():
         dialog = ToolManagerDialog(catalog, freecad_gui=object())
         dialog.show()
         app.processEvents()
+        # O botão de inserir fica no rodapé, abaixo da tabela.
+        assert dialog.insert_btn.y() > dialog.table.y(), (dialog.insert_btn.y(), dialog.table.y())
 
         # 1. Estado inicial: biblioteca padrão carregada, somente leitura.
         assert dialog.table.rowCount() == 19, dialog.table.rowCount()

@@ -420,12 +420,6 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self.delete_btn.clicked.connect(self._on_delete)
         actions.addWidget(self.delete_btn)
         actions.addStretch(1)
-        self.insert_btn = QtWidgets.QPushButton("Inserir no documento")
-        self.insert_btn.setObjectName("Primary")
-        self.insert_btn.setIcon(self._icon("fcam_tool"))
-        self.insert_btn.setToolTip("Copiar a ferramenta selecionada para o trabalho CAM do documento aberto")
-        self.insert_btn.clicked.connect(self._on_insert_into_document)
-        actions.addWidget(self.insert_btn)
         center.addLayout(actions)
 
         self.table = QtWidgets.QTableWidget(0, len(TABLE_COLUMNS))
@@ -505,6 +499,14 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self.status_label.setObjectName("StatusInfo")
         self.status_label.setWordWrap(True)
         footer.addWidget(self.status_label, 1)
+        # Inserir no documento fica no rodapé, ao lado de Salvar/Fechar:
+        # é a ação de concluir a seleção, então o mouse vai naturalmente para baixo.
+        self.insert_btn = QtWidgets.QPushButton("Inserir no documento")
+        self.insert_btn.setObjectName("Primary")
+        self.insert_btn.setIcon(self._icon("fcam_tool"))
+        self.insert_btn.setToolTip("Copiar a ferramenta selecionada para o trabalho CAM do documento aberto")
+        self.insert_btn.clicked.connect(self._on_insert_into_document)
+        footer.addWidget(self.insert_btn)
         self.save_btn = QtWidgets.QPushButton("Salvar alterações")
         self.save_btn.setObjectName("Primary")
         self.save_btn.setIcon(self._icon("status_ok"))

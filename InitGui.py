@@ -44,8 +44,8 @@ import FreeCADGui as Gui  # noqa: E402
 
 
 class FcamWorkbench(Workbench):
-    MenuText = "Fcam CAM"
-    ToolTip = "Fcam CAM — bancada de fresamento, torneamento e fio com fluxo por operação"
+    MenuText = "FCam"
+    ToolTip = "FCam — bancada de fresamento, torneamento e fio com fluxo por operação"
 
     def __init__(self):
         # Caminho absoluto (como as workbenches nativas): o FreeCAD não
@@ -92,16 +92,16 @@ class FcamWorkbench(Workbench):
         else:
             # Deixa o ícone padrão do FreeCAD se o recurso não for encontrado.
             self.__class__.Icon = ":/icons/freecad.svg"
-        self.__class__.MenuText = "Fcam CAM"
+        self.__class__.MenuText = "FCam"
         self.__class__.ToolTip = (
-            "Fcam CAM — bancada de fresamento, torneamento e fio com fluxo por operação"
+            "FCam — bancada de fresamento, torneamento e fio com fluxo por operação"
         )
 
     def Initialize(self):
         from fcam import commands
 
         commands.register_commands()
-        self.appendMenu("Fcam CAM", list(commands.MENU))
+        self.appendMenu("FCam", list(commands.MENU))
 
     def Activated(self):
         from fcam import ribbon
