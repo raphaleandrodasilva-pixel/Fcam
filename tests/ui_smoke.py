@@ -942,7 +942,17 @@ def main_stage_ui():
         assert not dialog.arrow_row_widget.isVisible()
         assert not dialog._geometry_info_frame.isVisible()
         assert dialog.facear_info_label.isVisible()
-        assert dialog.facear_info_label.text().startswith("Facear usa geometria automática")
+        assert dialog.facear_info_label.text().startswith("Facear usa a fronteira do bruto")
+        assert dialog.boundary_mode_combo.isVisible()
+        assert dialog.tool_position_combo.isVisible()
+        assert dialog.boundary_offset_spin.isVisible()
+        # Fronteira = Seleção libera a escolha de faces/arestas/sketch.
+        dialog.boundary_mode_combo.setCurrentIndex(dialog.boundary_mode_combo.findData("selection"))
+        app.processEvents()
+        assert dialog._geometry_info_frame.isVisible()
+        assert dialog.select_contour_btn.isEnabled()
+        dialog.boundary_mode_combo.setCurrentIndex(dialog.boundary_mode_combo.findData("stock"))
+        app.processEvents()
 
         # Estratégia Furação: controles de ciclo e mesmo diâmetro visíveis.
         dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("mill_drill"))

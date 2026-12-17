@@ -84,9 +84,9 @@ class FcamWorkbench(Workbench):
                 root = None
         icon = None
         if root is not None:
-            icon = os.path.join(root, "resources", "icons", "Fcam.png")
+            icon = os.path.join(root, "resources", "icons", "fcam_workbench.svg")
             if not os.path.isfile(icon):
-                icon = os.path.join(root, "resources", "icons", "fcam_workbench.svg")
+                icon = os.path.join(root, "resources", "icons", "Fcam.png")
         if icon and os.path.isfile(icon):
             self.__class__.Icon = icon
         else:

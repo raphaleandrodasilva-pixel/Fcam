@@ -1372,10 +1372,16 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             if direction == "conventional":
                 oriented = list(reversed(oriented))
             orientation_sign = 1.0
+        # Compensação no controle/desgaste: o caminho programado é o contorno
+        # nominal (sem o raio da ferramenta) para não haver compensação dupla
+        # quando o pós emite G41/G42 com D.
+        compensation_mode = str(geometry_cfg.get("compensation", "off"))
+        comp_in_machine = compensation_mode in ("in_control", "wear")
+        radius_part = 0.0 if comp_in_machine else tool_radius
         if side == "outside":
-            rough_offset = tool_radius + stock_radial + tip_offset
+            rough_offset = radius_part + stock_radial + tip_offset
         elif side == "inside":
-            rough_offset = -(tool_radius + stock_radial + tip_offset)
+            rough_offset = -(radius_part + stock_radial + tip_offset)
         else:
             rough_offset = 0.0
         radial_offsets = _finish_offsets(rough_offset, side, finish_passes, finish_stepover) if closed else [rough_offset]
@@ -1436,6 +1442,81 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     }
 
 
+
+# ---------------------------------------------------------------------------
+# Lote 0 — fronteiras, intervalos e regiões
+# ---------------------------------------------------------------------------
+
+def _line_polygon_intervals(poly: list[tuple[float, float]], coord: float, horizontal: bool) -> list[tuple[float, float]]:
+    vals: list[float] = []
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        a, b = (y1, y2) if horizontal else (x1, x2)
+        c, d = (x1, x2) if horizontal else (y1, y2)
+        if abs(b - a) < 1e-15:
+            continue
+        if (a <= coord < b) or (b <= coord < a):
+            t = (coord - a) / (b - a)
+            vals.append(c + (d - c) * t)
+    vals.sort()
+    out: list[tuple[float, float]] = []
+    for i in range(0, len(vals) - 1, 2):
+        lo, hi = vals[i], vals[i + 1]
+        if hi - lo > 1e-7:
+            out.append((lo, hi))
+    return out
+
+
+def _union_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    clean = sorted((lo, hi) for lo, hi in intervals if hi - lo > 1e-7)
+    if not clean:
+        return []
+    out = [clean[0]]
+    for lo, hi in clean[1:]:
+        plo, phi = out[-1]
+        if lo <= phi + 1e-7:
+            out[-1] = (plo, max(phi, hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _subtract_intervals(base: list[tuple[float, float]], cuts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    cuts = _union_intervals(cuts)
+    out: list[tuple[float, float]] = []
+    for lo, hi in base:
+        cur = lo
+        for c0, c1 in cuts:
+            if c1 <= cur + 1e-9 or c0 >= hi - 1e-9:
+                continue
+            if c0 > cur + 1e-9:
+                out.append((cur, min(c0, hi)))
+            cur = max(cur, c1)
+            if cur >= hi - 1e-9:
+                break
+        if hi - cur > 1e-7:
+            out.append((cur, hi))
+    return out
+
+
+def _circle_polygon(cx: float, cy: float, radius: float, count: int = 96) -> list[tuple[float, float]]:
+    return [(cx + radius * math.cos(2.0 * math.pi * i / count),
+             cy + radius * math.sin(2.0 * math.pi * i / count)) for i in range(count)]
+
+
+def _loops_have_nesting(inner: list[tuple[float, float]], outer: list[tuple[float, float]]) -> bool:
+    if abs(_signed_area(inner)) >= abs(_signed_area(outer)):
+        return False
+    pts = inner[::max(1, len(inner) // 12)] or inner[:1]
+    return all(_point_in_polygon(p, outer) for p in pts)
+
+
+def _region_warnings_prefix(r_index: int) -> str:
+    return f"Cavidade {r_index + 1}"
+
+
 # ---------------------------------------------------------------------------
 # Facear (mill_face)
 # ---------------------------------------------------------------------------
@@ -1472,10 +1553,10 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
     heights = op.resolved_heights(params, ctx, setup)
     clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
-    z_model_top = float(ctx.get("model_top", 0.0))
     z_stock_top = float(ctx.get("stock_top", 0.0))
-    z_target_model = float(heights["top"])  # padrão = model_top
+    z_target_model = float(heights["top"])
     passes_cfg = params.get("passes", {})
+    geom_cfg = params.get("geometry", {})
     stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
     if stock_axial < 0.0:
         raise ToolpathError("O sobremetal axial não pode ser negativo.")
@@ -1493,11 +1574,25 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
     if stepover <= 1e-9:
         raise ToolpathError("O passo lateral precisa ser maior que zero para Facear.")
+    if stepover >= 2.0 * tool_radius - 1e-9:
+        raise ToolpathError(
+            f"O passo lateral ({stepover:.2f} mm) precisa ser menor que o diâmetro da ferramenta ({2.0 * tool_radius:.2f} mm)."
+        )
     pass_direction = str(passes_cfg.get("pass_direction", "x"))
     pass_mode = str(passes_cfg.get("pass_mode", "zigzag"))
-    xmin, xmax, ymin, ymax = _stock_xy_bounds_wcs(setup, ctx)
-    cx_lo, cx_hi = xmin + tool_radius, xmax - tool_radius
-    cy_lo, cy_hi = ymin + tool_radius, ymax - tool_radius
+    boundary_mode = str(geom_cfg.get("boundary_mode", "stock"))
+    tool_position = str(geom_cfg.get("tool_position", "inside"))
+    boundary_offset = float(geom_cfg.get("boundary_offset", 0.0) or 0.0)
+    pos_delta = {"inside": -tool_radius, "center": 0.0, "outside": tool_radius}.get(tool_position, -tool_radius)
+    delta = pos_delta + boundary_offset
+    origin_x = float(ctx.get("origin_x", 0.0))
+    origin_y = float(ctx.get("origin_y", 0.0))
+    origin_z = float(ctx.get("origin_z", 0.0))
+    warnings: list[str] = []
+    boundaries: list[list[list[float]]] = []
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    line_index = 0
 
     def axis_lines(lo: float, hi: float) -> list[float]:
         span = hi - lo
@@ -1506,60 +1601,205 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         n = max(2, int(math.ceil(span / stepover - 1e-9)) + 1)
         return [lo + span * i / (n - 1) for i in range(n)]
 
-    moves: list[dict[str, Any]] = []
-    cut_length = 0.0
-    margin = tool_radius + 2.0
-
-    def emit_line(a: tuple[float, float], b: tuple[float, float], z: float, z_from: float, first: bool) -> None:
+    def emit_line(a: tuple[float, float], b: tuple[float, float], z: float, first: bool) -> None:
         nonlocal cut_length
-        if not first:
-            _add_rapid(moves, a[0], a[1], retract)
+        if first:
+            _add_rapid(moves, a[0], a[1], clearance)
         _add_rapid(moves, a[0], a[1], retract)
         if retract > feed_z + 1e-9:
             _add_move(moves, "plunge", a[0], a[1], feed_z)
-        if feed_z > z + 1e-9:
-            _add_move(moves, "plunge", a[0], a[1], z)
-        elif retract > z + 1e-9:
+        if max(feed_z, retract) > z + 1e-9:
             _add_move(moves, "plunge", a[0], a[1], z)
         _add_move(moves, "cut", b[0], b[1], z)
         cut_length += math.hypot(b[0] - a[0], b[1] - a[1])
         _add_move(moves, "retract", b[0], b[1], retract)
 
-    first_move = True
-    line_index = 0
-    for z in levels:
+    def emit_clipped_lines(outer_polys: list[list[tuple[float, float]]],
+                           island_polys: list[list[tuple[float, float]]]) -> None:
+        nonlocal line_index
+        if not outer_polys:
+            return
+        xs = [p[0] for poly in outer_polys for p in poly]
+        ys = [p[1] for poly in outer_polys for p in poly]
+        xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
+        eps = max(1e-4, min(0.01, stepover * 0.01))
         if pass_direction == "y":
-            fixed_vals = axis_lines(cx_lo, cx_hi)
+            fixed_vals = axis_lines(xmin + eps, xmax - eps)
             for fixed in fixed_vals:
-                forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
-                start_y = (ymin - margin) if forward else (ymax + margin)
-                end_y = (ymax + margin) if forward else (ymin - margin)
-                a = (fixed, start_y)
-                b = (fixed, end_y)
-                if first_move:
-                    _add_rapid(moves, a[0], a[1], clearance)
-                    first_move = False
-                emit_line(a, b, z, feed_z, first=(line_index == 0 and abs(z - levels[0]) < 1e-9))
-                line_index += 1
+                base: list[tuple[float, float]] = []
+                for poly in outer_polys:
+                    base.extend(_line_polygon_intervals(poly, fixed, False))
+                base = _union_intervals(base)
+                cuts: list[tuple[float, float]] = []
+                for poly in island_polys:
+                    cuts.extend(_line_polygon_intervals(poly, fixed, False))
+                for lo, hi in _subtract_intervals(base, cuts):
+                    if hi - lo <= 1e-5:
+                        continue
+                    for li, z in enumerate(levels):
+                        forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
+                        a, b = ((fixed, lo), (fixed, hi)) if forward else ((fixed, hi), (fixed, lo))
+                        emit_line(a, b, z, first=(line_index == 0 and li == 0))
+                        line_index += 1
         else:
-            fixed_vals = axis_lines(cy_lo, cy_hi)
+            fixed_vals = axis_lines(ymin + eps, ymax - eps)
             for fixed in fixed_vals:
-                forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
-                start_x = (xmin - margin) if forward else (xmax + margin)
-                end_x = (xmax + margin) if forward else (xmin - margin)
-                a = (start_x, fixed)
-                b = (end_x, fixed)
-                if first_move:
-                    _add_rapid(moves, a[0], a[1], clearance)
-                    first_move = False
-                emit_line(a, b, z, feed_z, first=(line_index == 0 and abs(z - levels[0]) < 1e-9))
-                line_index += 1
+                base = []
+                for poly in outer_polys:
+                    base.extend(_line_polygon_intervals(poly, fixed, True))
+                base = _union_intervals(base)
+                cuts = []
+                for poly in island_polys:
+                    cuts.extend(_line_polygon_intervals(poly, fixed, True))
+                for lo, hi in _subtract_intervals(base, cuts):
+                    if hi - lo <= 1e-5:
+                        continue
+                    for li, z in enumerate(levels):
+                        forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
+                        a, b = ((lo, fixed), (hi, fixed)) if forward else ((hi, fixed), (lo, fixed))
+                        emit_line(a, b, z, first=(line_index == 0 and li == 0))
+                        line_index += 1
+
+    if boundary_mode == "selection":
+        geometry = operation.Proxy.get_geometry(operation)
+        contour = geometry.get("contour") if isinstance(geometry, dict) else None
+        refs = (contour or {}).get("refs") if isinstance(contour, dict) else None
+        if not refs:
+            raise ToolpathError(
+                "Fronteira = Seleção sem geometria. Na aba Geometria, selecione faces, arestas fechadas ou um sketch."
+            )
+        chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
+        loops: list[tuple[float, list[tuple[float, float]]]] = []
+        for chain in chains:
+            if not chain.get("closed"):
+                warnings.append("Contorno aberto da fronteira foi ignorado (a fronteira precisa ser fechada).")
+                continue
+            pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+            if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+                warnings.append("Contorno degenerado da fronteira foi ignorado.")
+                continue
+            loops.append((abs(_signed_area(pts)), pts))
+            for isl in chain.get("islands", []) or []:
+                ipts = [(x - origin_x, y - origin_y) for x, y in isl]
+                if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
+                    loops.append((abs(_signed_area(ipts)), ipts))
+        if not loops:
+            raise ToolpathError("Nenhum contorno fechado válido foi encontrado na fronteira selecionada.")
+        loops.sort(key=lambda item: -item[0])
+        regions: list[dict[str, Any]] = []
+        for area, pts in loops:
+            containing = None
+            for reg in regions:
+                if _loops_have_nesting(pts, reg["outer"]):
+                    if containing is None or abs(_signed_area(reg["outer"])) < abs(_signed_area(containing["outer"])):
+                        containing = reg
+            if containing is None:
+                regions.append({"outer": pts, "islands": [], "area": area})
+            else:
+                # Se está dentro de uma ilha existente, ainda é ilha da região; avisa se aninhado demais.
+                containing["islands"].append(pts)
+        outer_eff: list[list[tuple[float, float]]] = []
+        island_eff: list[list[tuple[float, float]]] = []
+        for reg in regions:
+            boundaries.append([[round(x, 4), round(y, 4)] for x, y in reg["outer"]])
+            try:
+                outer_eff.append(offset_contour(reg["outer"], delta))
+            except ToolpathError:
+                warnings.append(
+                    "Uma fronteira selecionada foi descartada: a ferramenta/offset não deixa região usinável nela."
+                )
+                continue
+            for island in reg["islands"]:
+                boundaries.append([[round(x, 4), round(y, 4)] for x, y in island])
+                try:
+                    island_eff.append(offset_contour(island, max(0.0, tool_radius - boundary_offset)))
+                except ToolpathError:
+                    warnings.append("Uma ilha da fronteira foi mantida sem expansão (offset interno falhou).")
+                    island_eff.append(island)
+        if not outer_eff:
+            raise ToolpathError("A fronteira selecionada não deixou nenhuma área usinável para Facear.")
+        emit_clipped_lines(outer_eff, island_eff)
+        region_bounds = [min(p[0] for poly in outer_eff for p in poly),
+                         max(p[0] for poly in outer_eff for p in poly),
+                         min(p[1] for poly in outer_eff for p in poly),
+                         max(p[1] for poly in outer_eff for p in poly)]
+        boundary_z = round(z_target, 4)
+    else:
+        is_cylinder = (
+            str(getattr(setup, "StockType", "Box") or "Box") == "Cylinder"
+            or str(getattr(setup, "StockMode", "FixedBox") or "FixedBox") == "Cylinder"
+        )
+        if is_cylinder:
+            model = getattr(setup, "Model", None)
+            shape = getattr(model, "Shape", None) if model is not None else None
+            if shape is not None and not shape.isNull():
+                box = shape.BoundBox
+                cx_m, cy_m = (box.XMin + box.XMax) / 2.0, (box.YMin + box.YMax) / 2.0
+            else:
+                cx_m = cy_m = 0.0
+            cx = cx_m - origin_x
+            cy = cy_m - origin_y
+            diameter = float(getattr(setup, "StockDiameter", 0.0) or 0.0)
+            if diameter <= 0.0:
+                length = float(getattr(setup, "StockLength", 0.0) or 0.0)
+                width = float(getattr(setup, "StockWidth", 0.0) or 0.0)
+                diameter = min(v for v in (length, width) if v > 0.0) if (length > 0 or width > 0) else 0.0
+            stock_radius = diameter / 2.0
+            if stock_radius <= 1e-6:
+                raise ToolpathError("Bruto cilíndrico sem diâmetro válido para Facear.")
+            boundaries.append([[round(x, 4), round(y, 4)] for x, y in _circle_polygon(cx, cy, stock_radius)])
+            eff_radius = stock_radius + delta
+            if eff_radius <= 1e-6:
+                raise ToolpathError("A ferramenta/offset não deixa área usinável no bruto cilíndrico.")
+            eff_poly = _circle_polygon(cx, cy, eff_radius)
+            emit_clipped_lines([eff_poly], [])
+            region_bounds = [cx - stock_radius, cx + stock_radius, cy - stock_radius, cy + stock_radius]
+        else:
+            xmin, xmax, ymin, ymax = _stock_xy_bounds_wcs(setup, ctx)
+            boundaries.append([[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]])
+            inset = ({"inside": tool_radius, "center": 0.0, "outside": -tool_radius}.get(tool_position, tool_radius)
+                     - boundary_offset)
+            cx_lo, cx_hi = xmin + inset, xmax - inset
+            cy_lo, cy_hi = ymin + inset, ymax - inset
+            if cx_lo > cx_hi + 1e-9 or cy_lo > cy_hi + 1e-9:
+                raise ToolpathError("A posição/offset da ferramenta não deixa área usinável no bruto.")
+            if cx_lo > cx_hi:
+                cx_lo = cx_hi = (xmin + xmax) / 2.0
+            if cy_lo > cy_hi:
+                cy_lo = cy_hi = (ymin + ymax) / 2.0
+            margin = tool_radius + 2.0
+            first_move = True
+            if pass_direction == "y":
+                for fixed in axis_lines(cx_lo, cx_hi):
+                    forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
+                    a = (fixed, ymin - margin if forward else ymax + margin)
+                    b = (fixed, ymax + margin if forward else ymin - margin)
+                    for li, z in enumerate(levels):
+                        emit_line(a, b, z, first=first_move and li == 0)
+                        if first_move and li == 0:
+                            first_move = False
+                        line_index += 1
+            else:
+                for fixed in axis_lines(cy_lo, cy_hi):
+                    forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
+                    a = (xmin - margin if forward else xmax + margin, fixed)
+                    b = (xmax + margin if forward else xmin - margin, fixed)
+                    for li, z in enumerate(levels):
+                        emit_line(a, b, z, first=first_move and li == 0)
+                        if first_move and li == 0:
+                            first_move = False
+                        line_index += 1
+            region_bounds = [xmin, xmax, ymin, ymax]
+        boundary_z = round(z_stock_top, 4)
+
     if moves:
         last = moves[-1]
         _add_rapid(moves, last["x"], last["y"], clearance)
+    else:
+        warnings.append("Nenhum passe de Facear intercetou a fronteira selecionada.")
     _audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
-    warnings = list(summary.get("warnings", []))
+    warnings = list(summary.get("warnings", [])) + warnings
     return {
         "kind": "mill_face",
         "moves": moves,
@@ -1568,7 +1808,9 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         "passes": len(levels),
         "passes_lateral": line_index // max(1, len(levels)),
         "cut_length": round(cut_length, 3),
-        "region": [round(xmin, 4), round(xmax, 4), round(ymin, 4), round(ymax, 4)],
+        "region": [round(v, 4) for v in region_bounds],
+        "boundaries": boundaries,
+        "boundary_z": boundary_z,
         "origin": _origin(ctx),
     }
 
@@ -1578,7 +1820,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
 # ---------------------------------------------------------------------------
 
 def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict[str, float],
-                     heights: dict[str, float]) -> tuple[list[tuple[float, float]], list[list[tuple[float, float]]], float]:
+                     heights: dict[str, float]) -> tuple[list[dict[str, Any]], list[str]]:
     geometry = operation.Proxy.get_geometry(operation)
     contour = geometry.get("contour") if isinstance(geometry, dict) else None
     refs = (contour or {}).get("refs") if isinstance(contour, dict) else None
@@ -1588,63 +1830,68 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
             refs = alt
     if not refs:
         raise ToolpathError(
-            "Nenhuma geometria de cavidade selecionada. Na aba Geometria, selecione a face do fundo ou o contorno da cavidade."
+            "Nenhuma geometria de cavidade selecionada. Na aba Geometria, selecione as faces do fundo ou os contornos das cavidades."
         )
     origin_x = float(ctx.get("origin_x", 0.0))
     origin_y = float(ctx.get("origin_y", 0.0))
     origin_z = float(ctx.get("origin_z", 0.0))
     chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
-    face_chains = [c for c in chains if c.get("source") == "face"]
-    closed_chains = [c for c in chains if c.get("closed")]
-    if not closed_chains:
-        raise ToolpathError("A cavidade precisa de um contorno fechado (face do fundo, sketch ou arestas fechadas).")
-    # Ordena por área: maior = contorno externo da cavidade.
-    loops = []
-    for c in closed_chains:
-        pts_wcs = [(x - origin_x, y - origin_y) for x, y in c["points"]]
-        area = abs(_signed_area(pts_wcs))
-        loops.append((area, c, pts_wcs))
-    loops.sort(key=lambda item: -item[0])
-    _area, boundary_chain, boundary = loops[0]
-    islands: list[list[tuple[float, float]]] = []
-    floor_z: float | None = None
-    if face_chains:
-        # Se a face selecionada é o fundo da cavidade, sua altura define o fundo.
-        # Furos internos da face viram ilhas.
-        try:
-            fc = face_chains[0]
-            floor_z = float(fc.get("z_global", 0.0)) - origin_z
-            for isl in fc.get("islands", []) or []:
-                islands.append([(x - origin_x, y - origin_y) for x, y in isl])
-        except Exception:
-            floor_z = None
-    # Outros laços fechados dentro do contorno externo são ilhas.
-    for idx, (_a, c, pts) in enumerate(loops[1:]):
-        if c in face_chains and idx == 0 and floor_z is not None:
-            # a própria face contém as ilhas internas já adicionadas
+    warnings: list[str] = []
+    regions: list[dict[str, Any]] = []
+
+    def add_face_region(chain: dict[str, Any]) -> None:
+        pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+        if not chain.get("closed") or len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+            warnings.append("Contorno de face aberto/degenerado foi ignorado na cavidade.")
+            return
+        islands = []
+        for isl in chain.get("islands", []) or []:
+            ipts = [(x - origin_x, y - origin_y) for x, y in isl]
+            if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
+                islands.append(ipts)
+            else:
+                warnings.append("Laço interno degenerado foi ignorado na cavidade.")
+        floor_z = float(chain.get("z_global", 0.0)) - origin_z
+        regions.append({"boundary": pts, "islands": islands, "floor_z": floor_z})
+
+    for chain in chains:
+        if chain.get("source") == "face":
+            add_face_region(chain)
+    # Cadeias de arestas/sketch: aninhamento define cavidades e ilhas.
+    loose: list[tuple[float, list[tuple[float, float]]]] = []
+    for chain in chains:
+        if chain.get("source") == "face":
             continue
-        # está contido no contorno externo?
-        if all(_point_in_polygon(p, boundary) for p in pts[:min(4, len(pts))]):
-            islands.append(pts)
-    bottom = floor_z if floor_z is not None else float(heights["bottom"])
-    top = float(heights["top"])
-    if top <= bottom + 1e-9:
-        if floor_z is not None:
-            # face selecionada pode estar acima do topo padrão? usa o fundo da face e topo = altura do modelo
-            top = max(float(ctx.get("model_top", 0.0)), bottom + 1e-6)
-        if top <= bottom + 1e-9:
-            raise ToolpathError("A altura do topo precisa ficar acima do fundo da cavidade.")
-    return boundary, islands, bottom
+        if not chain.get("closed"):
+            warnings.append("Contorno aberto foi ignorado na cavidade (selecione contornos fechados).")
+            continue
+        pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+        if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+            warnings.append("Contorno degenerado foi ignorado na cavidade.")
+            continue
+        loose.append((abs(_signed_area(pts)), pts))
+    loose.sort(key=lambda item: -item[0])
+    for _area, pts in loose:
+        containing = None
+        for reg in regions:
+            if _loops_have_nesting(pts, reg["boundary"]):
+                if containing is None or abs(_signed_area(reg["boundary"])) < abs(_signed_area(containing["boundary"])):
+                    containing = reg
+        if containing is not None:
+            # Dentro de uma ilha existente? Ainda aninhado; vira ilha da mesma cavidade.
+            containing["islands"].append(pts)
+        else:
+            regions.append({"boundary": pts, "islands": [], "floor_z": None})
+    if not regions:
+        raise ToolpathError("Nenhuma cavidade fechada válida foi encontrada na seleção.")
+    return regions, warnings
 
 
 def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
     heights = op.resolved_heights(params, ctx, setup)
     clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
-    boundary, islands, floor_z = _pocket_geometry(operation, doc, params, ctx, heights)
-    top = float(heights["top"])
-    if top <= floor_z + 1e-9:
-        top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
+    regions, geom_warnings = _pocket_geometry(operation, doc, params, ctx, heights)
     passes_cfg = params.get("passes", {})
     stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
     stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
@@ -1654,178 +1901,194 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     tool_radius = float(tool.get("diameter", 0.0)) / 2.0
     if tool_radius <= 0.0:
         raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    if stepover >= 2.0 * tool_radius - 1e-9:
+        raise ToolpathError(
+            f"O passo lateral ({stepover:.2f} mm) precisa ser menor que o diâmetro da ferramenta ({2.0 * tool_radius:.2f} mm)."
+        )
     clearance_margin = tool_radius + stock_radial
-    target_bottom = _effective_bottom(top, floor_z, stock_axial, "cavidade")
     multiple = bool(passes_cfg.get("multiple_depths", True))
     max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
-    levels = _depth_levels(top, target_bottom, multiple, max_stepdown)
     direction = str(params.get("geometry", {}).get("direction", "climb"))
-    clockwise_boundary = not (direction != "conventional")  # interno concordante = CCW; boundary pocket loop é interno: convencional -> CW? 
-    # Pela regra do documento: interno, concordante => anti-horário (CCW). Discordante => horário.
-    clockwise_boundary = direction == "conventional"
     linking = params.get("linking", {})
     ramp_type = str(linking.get("ramp_type", "none"))
     ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
     ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
-    helix_d = float(linking.get("helix_diameter", 6.0) or 6.0)
     every_pass = bool(linking.get("every_pass", True))
-    entry_cfg = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
-    exit_cfg = linking.get("exit") if isinstance(linking.get("exit"), dict) else {}
-
-    # Contorno interno seguro: afastado da parede e das ilhas por raio + sobremetal.
-    try:
-        inner_boundary = offset_contour(boundary, -clearance_margin)
-    except ToolpathError as exc:
-        raise ToolpathError(
-            f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (espaço insuficiente para o raio + sobremetal)."
-        ) from exc
-    expanded_islands: list[list[tuple[float, float]]] = []
-    for island in islands:
-        try:
-            expanded = offset_contour(island, clearance_margin)
-        except ToolpathError as exc:
-            raise ToolpathError(
-                "A ferramenta não cabe ao redor de uma ilha da cavidade (espaço insuficiente)."
-            ) from exc
-        expanded_islands.append(expanded)
-        # Verifica se sobra espaço entre ilha e parede para o centro da ferramenta.
-        try:
-            gap = _polygon_edge_distance(boundary, island)
-        except Exception:
-            gap = clearance_margin * 2.0
-        if gap < 2.0 * clearance_margin - 1e-3:
-            raise ToolpathError(
-                f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe entre a parede e a ilha "
-                f"(folga {gap:.2f} mm menor que {2.0 * clearance_margin:.2f} mm)."
-            )
-        # Ilha expandida não pode encostar na parede erodida.
-        if _polyline_edge_distance(expanded, True, inner_boundary) < 1e-3 or _polyline_edge_distance(inner_boundary, True, expanded) < 1e-3:
-            raise ToolpathError(
-                f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe entre a parede e a ilha da cavidade."
-            )
-
-    def loop_clear_of_islands(loop: list[tuple[float, float]], min_dist: float) -> bool:
-        for island, expanded in zip(islands, expanded_islands):
-            # não pode cruzar/entrar na ilha expandida
-            if _polyline_edge_distance(loop, True, expanded) < 1e-4:
-                return False
-            if any(_point_in_polygon(p, expanded) for p in loop):
-                return False
-            if _polyline_edge_distance(loop, True, island) < min_dist - 1e-4:
-                return False
-        return True
-
-    # Laços concêntricos a partir da parede erodida, recuando por passo lateral.
-    boundary_loops: list[list[tuple[float, float]]] = []
-    distance = clearance_margin
-    guard = 0
-    while guard < 500:
-        guard += 1
-        try:
-            loop = offset_contour(boundary, -distance)
-        except ToolpathError:
-            break
-        if abs(_signed_area(loop)) < max(1e-4, stepover * 0.05):
-            break
-        # Precisa caber dentro da cavidade (distância >= folga da parede) e longe das ilhas.
-        if _polyline_edge_distance(loop, True, boundary) < clearance_margin - 1e-3:
-            break
-        if loop_clear_of_islands(loop, clearance_margin + 1e-4):
-            boundary_loops.append(loop)
-        distance += stepover
-    if not boundary_loops:
-        raise ToolpathError(
-            f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (nenhum percurso seguro)."
-        )
-    # Laços ao redor das ilhas (afastados >= folga), só se couberem dentro da parede erodida.
-    island_loops: list[list[tuple[float, float]]] = []
-    for island_index, expanded in enumerate(expanded_islands):
-        island = islands[island_index]
-        try:
-            loop = offset_contour(island, clearance_margin)
-        except ToolpathError:
-            continue
-        # Loop da ilha deve ficar dentro da região erodida da parede e a >= folga da ilha.
-        if _polyline_edge_distance(loop, True, inner_boundary) < 1e-4 and False:
-            continue
-        if any(_point_in_polygon(p, boundary) is False for p in loop):
-            continue
-        if _polyline_edge_distance(loop, True, boundary) < clearance_margin - 1e-3:
-            continue
-        if _polyline_edge_distance(loop, True, island) < clearance_margin - 1e-3:
-            continue
-        if not loop_clear_of_islands(loop, clearance_margin):
-            continue
-        island_loops.append(loop)
-    # Ordena: laços da parede (de fora para dentro) + laços das ilhas.
-    loops = boundary_loops + island_loops
-    # Orientação: parede da cavidade é contorno interno; ilha é contorno externo (material dentro).
-    for idx in range(len(loops)):
-        is_island_loop = idx >= len(boundary_loops)
-        if is_island_loop:
-            # ao redor de ilha (material dentro): concordante externo => horário
-            cw = direction != "conventional"
-        else:
-            # parede da cavidade (material fora): concordante interno => anti-horário
-            cw = direction == "conventional"
-        loops[idx] = _orient_closed(loops[idx], cw)
-
+    warnings = list(geom_warnings)
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
     last_x = last_y = 0.0
-    prev_level = feed_z
-    pass_index = 0
     total_loops = 0
+    total_islands = 0
+    all_levels: list[float] = []
+    boundaries: list[list[list[float]]] = []
 
-    def emit_pocket_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
-        nonlocal cut_length, initialized, last_x, last_y
-        start = loop[0]
-        if not initialized:
-            _add_rapid(moves, start[0], start[1], clearance)
-            initialized = True
-        _add_rapid(moves, start[0], start[1], retract)
-        if retract > z_from + 1e-9:
-            _add_move(moves, "plunge", start[0], start[1], z_from)
-        if use_ramp:
-            ex, ey, _px, _py, ln, _ed = _append_path_ramp(
-                moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+    for region_index, region in enumerate(regions):
+        prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
+        boundary = list(region["boundary"])
+        islands = [list(isl) for isl in region.get("islands", [])]
+        total_islands += len(islands)
+        boundaries.append([[round(x, 4), round(y, 4)] for x, y in boundary])
+        for isl in islands:
+            boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl])
+        floor_z = float(region.get("floor_z")) if region.get("floor_z") is not None else float(heights["bottom"])
+        top = float(heights["top"])
+        if top <= floor_z + 1e-9:
+            top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
+        if top <= floor_z + 1e-9:
+            raise ToolpathError(f"{prefix}: a altura do topo precisa ficar acima do fundo da cavidade.")
+        try:
+            inner_boundary = offset_contour(boundary, -clearance_margin)
+        except ToolpathError as exc:
+            raise ToolpathError(
+                f"{prefix}: a ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada "
+                "(espaço insuficiente para o raio + sobremetal)."
+            ) from exc
+        expanded_islands: list[list[tuple[float, float]]] = []
+        for island in islands:
+            try:
+                expanded = offset_contour(island, clearance_margin)
+            except ToolpathError as exc:
+                raise ToolpathError(
+                    f"{prefix}: a ferramenta não cabe ao redor de uma ilha da cavidade (espaço insuficiente)."
+                ) from exc
+            expanded_islands.append(expanded)
+            gap = _polygon_edge_distance(boundary, island)
+            if gap < 2.0 * clearance_margin - 1e-3:
+                raise ToolpathError(
+                    f"{prefix}: a ferramenta Ø{2 * tool_radius:.2f} mm não cabe entre a parede e a ilha "
+                    f"(folga {gap:.2f} mm menor que {2.0 * clearance_margin:.2f} mm)."
+                )
+            if (_polyline_edge_distance(expanded, True, inner_boundary) < 1e-3
+                    or _polyline_edge_distance(inner_boundary, True, expanded) < 1e-3):
+                raise ToolpathError(f"{prefix}: a ferramenta não cabe entre a parede e a ilha da cavidade.")
+
+        def loop_clear(loop: list[tuple[float, float]]) -> bool:
+            for island, expanded in zip(islands, expanded_islands):
+                if _polyline_edge_distance(loop, True, expanded) < 1e-4:
+                    return False
+                if any(_point_in_polygon(p, expanded) for p in loop):
+                    return False
+                if _polyline_edge_distance(loop, True, island) < clearance_margin - 1e-4:
+                    return False
+            return True
+
+        boundary_loops: list[list[tuple[float, float]]] = []
+        distance = clearance_margin
+        guard = 0
+        while guard < 500:
+            guard += 1
+            try:
+                loop = offset_contour(boundary, -distance)
+            except ToolpathError:
+                break
+            area = abs(_signed_area(loop))
+            if area <= 1e-8:
+                break
+            if _polyline_edge_distance(loop, True, boundary) >= clearance_margin - 1e-3 and loop_clear(loop):
+                boundary_loops.append(loop)
+            distance += stepover
+        island_loops: list[list[tuple[float, float]]] = []
+        for idx, island in enumerate(islands):
+            distance = clearance_margin
+            guard = 0
+            while guard < 500:
+                guard += 1
+                try:
+                    loop = offset_contour(island, distance)
+                except ToolpathError:
+                    break
+                if abs(_signed_area(loop)) <= 1e-8:
+                    break
+                if any(not _point_in_polygon(p, boundary) for p in loop):
+                    break
+                if _polyline_edge_distance(loop, True, boundary) < clearance_margin - 1e-3:
+                    break
+                if _polyline_edge_distance(loop, True, island) < clearance_margin - 1e-3:
+                    break
+                other_ok = True
+                for j, other in enumerate(islands):
+                    if j == idx:
+                        continue
+                    if _polyline_edge_distance(loop, True, expanded_islands[j]) < 1e-4:
+                        other_ok = False
+                        break
+                    if any(_point_in_polygon(p, expanded_islands[j]) for p in loop):
+                        other_ok = False
+                        break
+                if other_ok:
+                    island_loops.append(loop)
+                distance += stepover
+        loops = boundary_loops + island_loops
+        if not loops:
+            raise ToolpathError(
+                f"{prefix}: a ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (nenhum percurso seguro)."
             )
-            cut_length += ln
-        else:
-            if z_from > z + 1e-9:
-                _add_move(moves, "plunge", start[0], start[1], z)
-            ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, True, z, 0.0)
-            cut_length += ln
-        _add_move(moves, "retract", ex, ey, retract)
-        last_x, last_y = ex, ey
+        for idx in range(len(loops)):
+            is_island_loop = idx >= len(boundary_loops)
+            cw = (direction != "conventional") if is_island_loop else (direction == "conventional")
+            loops[idx] = _orient_closed(loops[idx], cw)
+        target_bottom = _effective_bottom(top, floor_z, stock_axial, "cavidade")
+        levels = _depth_levels(top, target_bottom, multiple, max_stepdown)
+        all_levels.extend(levels)
+        prev_level = feed_z
+        pass_index = 0
 
-    for li, z in enumerate(levels):
-        for loop in loops:
-            z_from = feed_z if (pass_index == 0 and li == 0) else prev_level
-            if z_from > z + 1e-9:
-                z_from = min(z_from, retract)
-            first_loop_of_level = (loop is loops[0])
-            use_ramp = (ramp_type != "none") and (every_pass or li == 0) and first_loop_of_level
-            emit_pocket_loop(loop, z, z_from, use_ramp)
-            prev_level = z
-            pass_index += 1
-            total_loops += 1
+        def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
+            nonlocal cut_length, initialized, last_x, last_y
+            start = loop[0]
+            if not initialized:
+                _add_rapid(moves, start[0], start[1], clearance)
+                initialized = True
+            _add_rapid(moves, start[0], start[1], retract)
+            if retract > z_from + 1e-9:
+                _add_move(moves, "plunge", start[0], start[1], z_from)
+            if use_ramp:
+                ex, ey, _px, _py, ln, _ed = _append_path_ramp(
+                    moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+                )
+                cut_length += ln
+            else:
+                if z_from > z + 1e-9:
+                    _add_move(moves, "plunge", start[0], start[1], z)
+                ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, True, z, 0.0)
+                cut_length += ln
+            _add_move(moves, "retract", ex, ey, retract)
+            last_x, last_y = ex, ey
+
+        prev_level = feed_z
+        pass_index = 0
+        for li, z in enumerate(levels):
+            for loop in loops:
+                z_from = feed_z if (pass_index == 0 and li == 0) else prev_level
+                if z_from > z + 1e-9:
+                    z_from = min(z_from, retract)
+                first_loop_of_level = (loop is loops[0])
+                use_ramp = (ramp_type != "none") and (every_pass or li == 0) and first_loop_of_level
+                emit_loop(loop, z, z_from, use_ramp)
+                prev_level = z
+                pass_index += 1
+                total_loops += 1
     if not initialized:
         raise ToolpathError("Nenhum percurso de cavidade foi gerado.")
     _add_rapid(moves, last_x, last_y, clearance)
     _audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
-    warnings = list(summary.get("warnings", []))
+    warnings = list(summary.get("warnings", [])) + warnings
+    unique_levels = sorted({round(float(z), 4) for z in all_levels}, reverse=True)
     return {
         "kind": "mill_pocket_2d",
         "moves": moves,
         "warnings": warnings,
-        "levels": [round(float(z), 4) for z in levels],
-        "passes": len(levels),
+        "levels": unique_levels,
+        "passes": len(unique_levels),
         "loops": total_loops,
-        "islands": len(islands),
+        "cavities": len(regions),
+        "islands": total_islands,
         "cut_length": round(cut_length, 3),
+        "boundaries": boundaries,
+        "boundary_z": round(float(heights["top"]), 4),
         "origin": _origin(ctx),
     }
 

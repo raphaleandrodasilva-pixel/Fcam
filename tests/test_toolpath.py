@@ -40,6 +40,31 @@ def point_in_rect(x: float, y: float, xmin: float, xmax: float, ymin: float, yma
     return xmin <= x <= xmax and ymin <= y <= ymax
 
 
+
+def min_dist_to_segments(px: float, py: float, segments):
+    best = float("inf")
+    for (x1, y1), (x2, y2) in segments:
+        dx, dy = x2 - x1, y2 - y1
+        L2 = dx * dx + dy * dy
+        if L2 <= 1e-18:
+            t = 0.0
+        else:
+            t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / L2))
+        qx, qy = x1 + t * dx, y1 + t * dy
+        best = min(best, math.hypot(px - qx, py - qy))
+    return best
+
+
+def cut_segments(moves):
+    segs = []
+    prev = None
+    for mv in moves:
+        if prev is not None and mv.get("type") in ("cut", "ramp"):
+            if abs(float(prev["z"]) - float(mv["z"])) < 1e-4:
+                segs.append(((float(prev["x"]), float(prev["y"])), (float(mv["x"]), float(mv["y"]))))
+        prev = mv
+    return segs
+
 class ToolpathTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -630,9 +655,98 @@ class ToolpathTest(unittest.TestCase):
         self.assertGreater(len(data["moves"]), 10)
         self.assertEqual(data["passes"], 1)
 
+    def test_lote0_two_cavities_and_area_coverage(self):
+        base = Part.makeBox(60.0, 40.0, 10.0)
+        p1 = Part.makeBox(20.0, 20.0, 5.0, App.Vector(5.0, 10.0, 5.0))
+        p2 = Part.makeBox(20.0, 20.0, 5.0, App.Vector(35.0, 10.0, 5.0))
+        shape = base.cut(p1).cut(p2)
+        self.box.Shape = shape
+        self.doc.recompute()
+        floors = []
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if (abs(c.z - 5.0) < 1e-6 and abs(face.normalAt(0, 0).z - 1.0) < 1e-6
+                    and abs(face.Area - 400.0) < 1e-3):
+                floors.append(["Bloco", f"Face{i + 1}"])
+        self.assertEqual(len(floors), 2, floors)
+        tool6 = self._make_tool(6.0, "EM-0600 duas", 21)
+        params = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({"multiple_depths": True, "max_stepdown": 2.0, "stepover": 4.0})
+        op = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup, tool=tool6,
+                                  parameters=params)
+        op.Proxy.set_geometry(op, {"contour": {"refs": floors}})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertEqual(res["cavities"], 2)
+        self.assertEqual(len(res["boundaries"]), 2)
+        self.assertAlmostEqual(res["levels"][-1], -6.0, places=3)
+        segs = cut_segments(res["moves"])
+        # Cobertura: amostras no interior das duas cavidades ficam sob o raio da ferramenta.
+        for (xmin, xmax) in ((-25.0, -5.0), (5.0, 25.0)):
+            for ix in range(6):
+                for iy in range(6):
+                    x = xmin + (xmax - xmin) * (ix + 0.5) / 6.0
+                    y = -10.0 + 20.0 * (iy + 0.5) / 6.0
+                    self.assertLessEqual(min_dist_to_segments(x, y, segs), 3.0 + 0.08,
+                                         f"sobra em ({x}, {y})")
+        # Nada do centro da ferramenta cruza a parede entre as cavidades (x=0).
+        for (a, b) in segs:
+            self.assertFalse(a[0] < 0.0 < b[0] or b[0] < 0.0 < a[0], (a, b))
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_lote0_facear_selection_boundary_and_coverage(self):
+        area = self.doc.addObject("Part::Feature", "RegiaoFacear")
+        area.Shape = Part.makePlane(20.0, 10.0, App.Vector(20.0, 15.0, 10.0))
+        self.doc.recompute()
+        tool6 = self._make_tool(6.0, "EM-0600 face", 22)
+        ctx = tpv.stock_context_for_setup(self.setup)
+        params = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), ctx)
+        params["passes"].update({"stepover": 4.0, "multiple_depths": True, "max_stepdown": 2.0})
+        params["geometry"].update({"boundary_mode": "selection", "tool_position": "inside", "boundary_offset": 0.0})
+        op = camdoc.add_operation(self.doc, "mill_face", job=self.job, setup=self.setup, tool=tool6,
+                                  parameters=params)
+        op.Proxy.set_geometry(op, {"contour": {"refs": [["RegiaoFacear", "Face1"]]}})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertTrue(res.get("boundaries"))
+        # Região no WCS: x -10..10, y -5..5, topo do bruto WCS 0 -> modelo -1.
+        self.assertAlmostEqual(res["levels"][-1], -1.0, places=3)
+        segs = cut_segments(res["moves"])
+        self.assertTrue(segs)
+        cut_moves = [m for m in res["moves"] if m["type"] in ("cut", "ramp")]
+        for m in cut_moves:
+            self.assertGreaterEqual(m["x"], -10.0 - 1e-3)
+            self.assertLessEqual(m["x"], 10.0 + 1e-3)
+            self.assertGreaterEqual(m["y"], -5.0 - 1e-3)
+            self.assertLessEqual(m["y"], 5.0 + 1e-3)
+        # Cobertura da área selecionada pela ferramenta Ø6.
+        for ix in range(8):
+            for iy in range(4):
+                x = -10.0 + 20.0 * (ix + 0.5) / 8.0
+                y = -5.0 + 10.0 * (iy + 0.5) / 4.0
+                self.assertLessEqual(min_dist_to_segments(x, y, segs), 3.0 + 0.08,
+                                     f"sobra no facear em ({x}, {y})")
+
+    def test_lote0_facear_cylindrical_stock_respected(self):
+        # Bruto cilíndrico: passes do Facear não saem do círculo do bruto.
+        self.setup.StockType = "Cylinder"
+        self.setup.StockMode = "Cylinder"
+        self.setup.StockDiameter = 40.0
+        self.setup.StockHeight = 12.0
+        self.doc.recompute()
+        tool6 = self._make_tool(6.0, "EM-0600 cyl", 23)
+        ctx = tpv.stock_context_for_setup(self.setup)
+        params = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), ctx)
+        params["passes"].update({"stepover": 4.0})
+        params["geometry"].update({"boundary_mode": "stock", "tool_position": "inside"})
+        op = camdoc.add_operation(self.doc, "mill_face", job=self.job, setup=self.setup, tool=tool6,
+                                  parameters=params)
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        segs = cut_segments(res["moves"])
+        self.assertTrue(segs)
+        for (a, b) in segs:
+            self.assertLessEqual(math.hypot(*a), 20.0 + 1e-3, a)
+            self.assertLessEqual(math.hypot(*b), 20.0 + 1e-3, b)
 
 
 class DrillToolpathTest(unittest.TestCase):
@@ -847,6 +961,7 @@ class DrillToolpathTest(unittest.TestCase):
         tip_bottom = min(m["z"] for m in tip_plunges)
         expected_extra = 3.0 / math.tan(math.radians(118.0 / 2.0))
         self.assertAlmostEqual(tip_bottom, -11.0 - expected_extra, places=3)
+
 
     def test_drill_same_diameter_geometry_flag(self):
         # Usa uma placa com dois furos Ø6 e um Ø10; salvar uma única face Ø6 com same_diameter gera 2 furos.

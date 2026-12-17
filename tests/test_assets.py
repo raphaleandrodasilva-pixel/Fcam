@@ -50,7 +50,7 @@ class AssetsTest(unittest.TestCase):
         path = icons.icon_path("nao_existe")
         self.assertTrue(path.endswith("Fcam.png"))
         self.assertTrue(os.path.isfile(path))
-        self.assertTrue(icons.icon_path("fcam_workbench").endswith("Fcam.png"))
+        self.assertTrue(icons.icon_path("fcam_workbench").endswith("fcam_workbench.svg"))
 
     def test_starter_library_is_consistent(self):
         payload = json.loads(STARTER_LIBRARY.read_text(encoding="utf-8"))

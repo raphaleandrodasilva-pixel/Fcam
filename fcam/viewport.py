@@ -149,8 +149,36 @@ def _job_of(operation: Any) -> Any | None:
     return None
 
 
+def set_preview_visibility(operation: Any, visible: bool) -> None:
+    """Mostra/oculta o grupo Trajetória e seus objetos conforme a visibilidade da operação."""
+    try:
+        group = getattr(operation, "PreviewGroup", None)
+    except Exception:
+        group = None
+    if group is None:
+        return
+    visible = bool(visible)
+    children = list(getattr(group, "Group", []) or [])
+    # Aplica no grupo e nos filhos (a árvore/os views do FreeCAD propagam,
+    # mas garantir aqui evita depender do tipo de ViewProvider do grupo).
+    try:
+        gvo = getattr(group, "ViewObject", None)
+        if gvo is not None:
+            gvo.Visibility = visible
+    except Exception:
+        pass
+    for child in children:
+        try:
+            cvo = getattr(child, "ViewObject", None)
+            if cvo is not None:
+                cvo.Visibility = visible
+        except Exception:
+            pass
+
+
 def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
-                  origin: Any | None = None) -> bool:
+                  origin: Any | None = None, boundaries: Any | None = None,
+                  boundary_z: float | None = None) -> bool:
     """Cria/substitui a prévia nativa da trajetória, aninhada na operação."""
     try:
         import FreeCAD as App  # type: ignore
@@ -168,6 +196,10 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
             moves = data.get("moves", [])
             if origin is None:
                 origin = data.get("origin")
+            if boundaries is None:
+                boundaries = data.get("boundaries")
+            if boundary_z is None:
+                boundary_z = data.get("boundary_z")
         except Exception:
             moves = []
     if origin is None:
@@ -199,7 +231,7 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
         except Exception:
             pass
         previous = move
-    if not grouped:
+    if not grouped and not boundaries:
         return False
 
     from . import document as camdoc  # import tardio para evitar ciclo
@@ -231,6 +263,37 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
             _set_view_style(obj, color, width)
             group.addObject(obj)
             created.append(obj)
+        # Fronteira de usinagem selecionada/bruta: contorno próprio no viewport,
+        # em cor distinta dos movimentos, na altura da fronteira.
+        boundary_edges: list[Any] = []
+        try:
+            bz = float(boundary_z) if boundary_z is not None else 0.0
+            if isinstance(boundaries, (list, tuple)):
+                for loop in boundaries:
+                    pts = []
+                    for pt in loop or []:
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                            pts.append(App.Vector(float(pt[0]) + ox, float(pt[1]) + oy, bz + oz))
+                    if len(pts) < 2:
+                        continue
+                    if len(pts) >= 3 and (pts[0] - pts[-1]).Length > 1e-6:
+                        pts.append(pts[0])
+                    for i in range(len(pts) - 1):
+                        if (pts[i + 1] - pts[i]).Length > 1e-7:
+                            boundary_edges.append(Part.makeLine(pts[i], pts[i + 1]))
+        except Exception:
+            boundary_edges = []
+        if boundary_edges:
+            try:
+                bshape = Part.makeCompound(boundary_edges)
+            except Exception:
+                bshape = Part.Compound(boundary_edges)
+            bobj = doc.addObject("Part::Feature", "FcamPreviewBoundary")
+            bobj.Label = camdoc._unique_plain_label(doc, "Fronteira")
+            bobj.Shape = bshape
+            _set_view_style(bobj, (0.85, 0.12, 0.62), 2.2)
+            group.addObject(bobj)
+            created.append(bobj)
         try:
             if App.GuiUp and getattr(group, "ViewObject", None) is not None:
                 group.ViewObject.Visibility = True
@@ -240,6 +303,13 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
         _OVERLAYS[(doc.Name, operation.Name)] = {
             "doc": doc, "group": group, "objects": created, "operation": operation,
         }
+        # O olho da operação na árvore controla esta pasta Trajetória.
+        try:
+            if App.GuiUp and getattr(operation, "ViewObject", None) is not None:
+                operation.ViewObject.Visibility = True
+        except Exception:
+            pass
+        set_preview_visibility(operation, True)
         return True
     except Exception:
         try:
@@ -258,7 +328,9 @@ def show_operation_toolpath(operation: Any) -> bool:
         return False
     origin = data.get("origin") if isinstance(data, dict) else None
     return show_toolpath(
-        operation, data.get("moves", []) if isinstance(data, dict) else [], origin=origin
+        operation, data.get("moves", []) if isinstance(data, dict) else [], origin=origin,
+        boundaries=data.get("boundaries") if isinstance(data, dict) else None,
+        boundary_z=data.get("boundary_z") if isinstance(data, dict) else None,
     )
 
 

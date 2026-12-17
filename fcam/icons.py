@@ -14,9 +14,9 @@ def icon_path(name: str) -> str:
         if clean.endswith(suffix):
             clean = clean[: -len(suffix)]
     if clean == "fcam_workbench":
-        png = ICONS_DIR / "Fcam.png"
-        if png.exists():
-            return str(png)
+        svg = ICONS_DIR / "fcam_workbench.svg"
+        if svg.exists():
+            return str(svg)
     path = ICONS_DIR / f"{clean}.svg"
     if path.exists():
         return str(path)

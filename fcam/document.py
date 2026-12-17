@@ -456,6 +456,21 @@ class _BaseViewProvider:
     def getIcon(self) -> str:
         return icon_path(self._icon)
 
+    def isShow(self) -> bool:
+        """Controla o estado do ícone/olho na árvore: colorido quando visível, apagado quando oculto."""
+        try:
+            if self.ViewObject is not None:
+                return bool(self.ViewObject.Visibility)
+        except Exception:
+            pass
+        try:
+            vo = getattr(self.Object, "ViewObject", None) if self.Object is not None else None
+            if vo is not None:
+                return bool(vo.Visibility)
+        except Exception:
+            pass
+        return True
+
     def claimChildren(self) -> list[Any]:
         group = getattr(self.Object, "Group", None)
         return list(group) if group is not None else []
@@ -504,6 +519,83 @@ class FcamJobViewProvider(_BaseViewProvider):
             if preview_group is not None:
                 owned.add(preview_group.Name)
         return [o for o in group if o.Name not in owned]
+
+    # Menu de contexto do trabalho: pós-processar programa inteiro ou operações selecionadas.
+    def setupContextMenu(self, vobj: Any, menu: Any) -> bool:  # noqa: N802
+        try:
+            for action in list(menu.actions()):
+                menu.removeAction(action)
+        except Exception:
+            pass
+        post_all = menu.addAction("Pós-processar programa inteiro (Fanuc)…")
+        post_all.triggered.connect(lambda _checked=False: self._post_operations(False))
+        post_sel = menu.addAction("Pós-processar operações selecionadas (Fanuc)…")
+        post_sel.triggered.connect(lambda _checked=False: self._post_operations(True))
+        # True impede que o menu padrão do FreeCAD seja acrescentado por cima.
+        return True
+
+    def _post_operations(self, selected_only: bool) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            from PySide6 import QtWidgets
+            from .post import PostError, fanuc_program, write_program
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtWidgets  # type: ignore
+            from .post import PostError, fanuc_program, write_program
+        job = self.Object
+        if selected_only:
+            ops = selected_job_operations(job)
+            if not ops:
+                QtWidgets.QMessageBox.information(
+                    None,
+                    "Pós-processar operações selecionadas",
+                    "Selecione uma ou mais operações na árvore (Ctrl+clique) e use novamente "
+                    "Trabalho CAM → Pós-processar operações selecionadas (Fanuc)…",
+                )
+                return False
+            default_name = "operacoes_selecionadas.nc"
+        else:
+            ops = job_operations(job)
+            if not ops:
+                QtWidgets.QMessageBox.information(
+                    None, "Pós-processar programa inteiro",
+                    "O trabalho CAM ainda não tem operações para pós-processar.",
+                )
+                return False
+            base = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(job.Label or "programa"))
+            default_name = f"{base}.nc"
+        try:
+            # Valida todas as operações antes de pedir o caminho do arquivo.
+            fanuc_program(ops, job=job)
+        except PostError as exc:
+            QtWidgets.QMessageBox.warning(None, "Não foi possível pós-processar", str(exc))
+            return False
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(None, "Não foi possível pós-processar", str(exc))
+            return False
+        path, _filt = QtWidgets.QFileDialog.getSaveFileName(
+            None, "Salvar programa G-code Fanuc", default_name,
+            "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)",
+        )
+        if not path:
+            return False
+        try:
+            write_program(ops, path, job=job)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(None, "Não foi possível salvar o G-code", str(exc))
+            return False
+        try:
+            import FreeCADGui as Gui
+
+            window = Gui.getMainWindow()
+            if window is not None and window.statusBar() is not None:
+                window.statusBar().showMessage(
+                    f"{len(ops)} operação(ões) pós-processada(s) em {path}.", 8000
+                )
+        except Exception:
+            pass
+        return True
 
 
 class FcamToolsGroupViewProvider(_BaseViewProvider):
@@ -644,14 +736,26 @@ class FcamOperationViewProvider(_BaseViewProvider):
         return None
 
     def onChanged(self, vobj: Any, prop: str) -> None:
-        return None
+        # O olho da operação na árvore mostra/oculta diretamente a Trajetória.
+        if prop == "Visibility" and self.Object is not None:
+            try:
+                from . import viewport as viewport_preview
+
+                viewport_preview.set_preview_visibility(self.Object, bool(getattr(vobj, "Visibility", True)))
+            except Exception:
+                pass
 
     # Menu de contexto na árvore: editar, duplicar (Ctrl+D), regenerar, excluir.
-    def setupContextMenu(self, vobj: Any, menu: Any) -> None:  # noqa: N802
+    def setupContextMenu(self, vobj: Any, menu: Any) -> bool:  # noqa: N802
         try:
             from PySide6 import QtGui, QtWidgets
         except ImportError:  # pragma: no cover
             from PySide2 import QtGui, QtWidgets  # type: ignore
+        try:
+            for action in list(menu.actions()):
+                menu.removeAction(action)
+        except Exception:
+            pass
         edit_action = menu.addAction("Editar operação")
         edit_action.setShortcut(QtGui.QKeySequence("Ctrl+E"))
         edit_action.triggered.connect(lambda _checked=False: self._open_editor())
@@ -663,6 +767,7 @@ class FcamOperationViewProvider(_BaseViewProvider):
         delete_action = menu.addAction("Excluir operação")
         delete_action.setShortcut(QtGui.QKeySequence("Delete"))
         delete_action.triggered.connect(lambda _checked=False: self._delete_operation())
+        return True
 
     def _duplicate_operation(self) -> bool:
         if self.Object is None:
@@ -919,6 +1024,20 @@ def job_operations(job: Any) -> list[Any]:
     return [o for o in getattr(job, "Group", []) if _is_operation(o)]
 
 
+def selected_job_operations(job: Any) -> list[Any]:
+    """Operações do trabalho atualmente selecionadas na árvore, na ordem do trabalho."""
+    try:
+        import FreeCADGui as Gui
+
+        selection = list(Gui.Selection.getSelection())
+    except Exception:
+        return []
+    chosen = {o.Name for o in selection if _is_operation(o)}
+    if not chosen:
+        return []
+    return [o for o in job_operations(job) if o.Name in chosen]
+
+
 def job_summary(job: Any) -> dict[str, Any]:
     """Resumo simples para testes, relatórios e depuração."""
     return {
@@ -973,7 +1092,8 @@ def regenerate_operation(operation: Any) -> dict[str, Any]:
 
         if result.get("ok"):
             viewport_preview.show_toolpath(
-                operation, result.get("moves", []), origin=result.get("origin")
+                operation, result.get("moves", []), origin=result.get("origin"),
+                boundaries=result.get("boundaries"), boundary_z=result.get("boundary_z"),
             )
         else:
             viewport_preview.clear_toolpath(operation)

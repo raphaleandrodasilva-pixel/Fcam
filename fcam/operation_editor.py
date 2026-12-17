@@ -349,6 +349,12 @@ class OperationDialog(QtWidgets.QDialog):
 
     def _selection_bar_texts(self) -> tuple[str, str]:
         kind = self._kind()
+        if kind == "mill_face":
+            return (
+                "Selecionar fronteira",
+                "Clique em faces, arestas de contornos fechados ou em um sketch fechado que limitem a área a facear. "
+                "Use Ctrl para várias; depois clique em “Concluir seleção”.",
+            )
         if kind == "mill_drill":
             return (
                 "Selecionar furos",
@@ -695,6 +701,16 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Sentido de corte", self.direction_combo)
         self.compensation_combo = self._combo(op.COMPENSATION_TYPES)
         form.addRow("Compensação", self.compensation_combo)
+        self.boundary_mode_combo = self._combo(op.BOUNDARY_MODES)
+        self.boundary_mode_combo.setToolTip("Fronteira do Facear: retângulo/cilindro do bruto ou geometria selecionada (faces, arestas, sketch).")
+        form.addRow("Fronteira", self.boundary_mode_combo)
+        self.tool_position_combo = self._combo(op.TOOL_POSITIONS)
+        self.tool_position_combo.setToolTip("Posição da ferramenta em relação à fronteira: dentro, centro ou fora.")
+        form.addRow("Posição da ferramenta", self.tool_position_combo)
+        self.boundary_offset_spin = self._spin(-1000.0, 1000.0, 2, 0.5, " mm")
+        self.boundary_offset_spin.setToolTip("Offset adicional da fronteira (positivo expande a região permitida).")
+        form.addRow("Offset adicional", self.boundary_offset_spin)
+        self.boundary_mode_combo.currentIndexChanged.connect(self._on_boundary_mode_changed)
         self.side_combo.setToolTip("Define se a ferramenta corta por fora, por dentro ou sobre o contorno selecionado.")
         self.direction_combo.setToolTip("Concordante (M3): externo horário, interno anti-horário; discordante inverte.")
         self.compensation_combo.setToolTip("Compensação radial: no CAM, no controle (G41/G42) ou desgaste.")
@@ -1304,6 +1320,9 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_combo(self.side_combo, params["geometry"]["side"])
         self._set_combo(self.direction_combo, params["geometry"]["direction"])
         self._set_combo(self.compensation_combo, params["geometry"]["compensation"])
+        self._set_combo(self.boundary_mode_combo, params["geometry"].get("boundary_mode", "stock"))
+        self._set_combo(self.tool_position_combo, params["geometry"].get("tool_position", "inside"))
+        self.boundary_offset_spin.setValue(float(params["geometry"].get("boundary_offset", 0.0) or 0.0))
         for key in self._height_widgets:
             spec = params["heights"].get(key, {})
             self._height_overrides[key] = bool(spec.get("override", True)) if isinstance(spec, dict) else True
@@ -1542,6 +1561,9 @@ class OperationDialog(QtWidgets.QDialog):
                 "side": str(self.side_combo.currentData()),
                 "direction": str(self.direction_combo.currentData()),
                 "compensation": str(self.compensation_combo.currentData()),
+                "boundary_mode": str(self.boundary_mode_combo.currentData()),
+                "tool_position": str(self.tool_position_combo.currentData()),
+                "boundary_offset": float(self.boundary_offset_spin.value()),
             },
             "cutting": {
                 "preset": self.preset_edit.text().strip() or "Padrão",
@@ -1603,6 +1625,12 @@ class OperationDialog(QtWidgets.QDialog):
             self.name_edit.blockSignals(True)
             self.name_edit.setText(self._auto_name)
             self.name_edit.blockSignals(False)
+        self._on_changed()
+
+    def _on_boundary_mode_changed(self, *_args: Any) -> None:
+        if self._loading:
+            return
+        self._update_geometry_info()
         self._on_changed()
 
     def _on_tool_changed(self, *_args: Any) -> None:
@@ -2074,7 +2102,10 @@ class OperationDialog(QtWidgets.QDialog):
         gform = getattr(self, "_geometry_form", None)
         for attr, visible in (("side_combo", is_contour_like),
                               ("direction_combo", is_contour_like or is_pocket),
-                              ("compensation_combo", is_contour_like)):
+                              ("compensation_combo", is_contour_like),
+                              ("boundary_mode_combo", is_face),
+                              ("tool_position_combo", is_face),
+                              ("boundary_offset_spin", is_face)):
             field = getattr(self, attr, None)
             self._set_row_visible(gform, field, visible)
             if field is not None:
@@ -2123,12 +2154,24 @@ class OperationDialog(QtWidgets.QDialog):
         has_geometry = bool(self._selection_refs()) or (is_drill and bool(self._geometry.get("holes")))
         if hasattr(self, "geometry_info"):
             self.geometry_info.setText(self._geometry_info_text())
+        facear_selection = kind == "mill_face" and str(self.boundary_mode_combo.currentData()) == "selection"
         if hasattr(self, "_geometry_info_frame"):
-            self._geometry_info_frame.setVisible(kind != "mill_face")
+            self._geometry_info_frame.setVisible(kind != "mill_face" or facear_selection)
         if hasattr(self, "facear_info_label"):
-            self.facear_info_label.setVisible(kind == "mill_face")
+            self.facear_info_label.setVisible(kind == "mill_face" and not facear_selection)
+            if kind == "mill_face" and facear_selection:
+                self.facear_info_label.setVisible(True)
+                self.facear_info_label.setText(
+                    "Fronteira = Seleção: selecione faces, arestas fechadas ou sketch que limitam a área a facear. "
+                    "Os passes serão recortados por essa fronteira; posição da ferramenta e offset ajustam a contenção."
+                )
+            elif kind == "mill_face":
+                self.facear_info_label.setText(
+                    "Facear usa a fronteira do bruto (caixa ou cilindro): o corte vai do topo do bruto até o topo do modelo. "
+                    "Para limitar a uma região, escolha Fronteira = Seleção."
+                )
         if hasattr(self, "select_contour_btn"):
-            self.select_contour_btn.setEnabled(kind in MILLING_KINDS and kind != "mill_face")
+            self.select_contour_btn.setEnabled(kind in MILLING_KINDS and (kind != "mill_face" or facear_selection))
             if is_drill:
                 self.select_contour_btn.setText("Selecionar faces / furos…")
             elif kind == "mill_pocket_2d":
@@ -2317,8 +2360,8 @@ class OperationDialog(QtWidgets.QDialog):
             self._set_status("A seleção no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
             return
         kind = self._kind()
-        if kind == "mill_face":
-            self._set_status("Facear usa geometria automática (topo do bruto até o topo do modelo); não precisa selecionar faces.", "info")
+        if kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
+            self._set_status("Facear com Fronteira = Bruto usa a geometria automática; mude a Fronteira para Seleção para escolher faces.", "info")
             return
         if self.isModal():
             self._pending_select = True
@@ -2376,6 +2419,8 @@ class OperationDialog(QtWidgets.QDialog):
         kind = str(self.kind_combo.currentData())
         if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot") and not self._contour_refs():
             errors.insert(0, "Selecione o contorno no modelo (aba Geometria) antes de salvar.")
+        if kind == "mill_face" and str(self.boundary_mode_combo.currentData()) == "selection" and not self._contour_refs():
+            errors.insert(0, "Com Fronteira = Seleção, selecione faces, arestas ou sketch da fronteira (aba Geometria).")
         if kind == "mill_pocket_2d" and not self._contour_refs():
             errors.insert(0, "Selecione a face do fundo ou o contorno da cavidade (aba Geometria) antes de salvar.")
         if kind == "mill_drill":
@@ -2422,7 +2467,9 @@ class OperationDialog(QtWidgets.QDialog):
                 gen_result = generate_operation(operation)
                 if gen_result.get("ok"):
                     viewport_preview.show_toolpath(
-                        operation, gen_result.get("moves", []), origin=gen_result.get("origin")
+                        operation, gen_result.get("moves", []), origin=gen_result.get("origin"),
+                        boundaries=gen_result.get("boundaries"),
+                        boundary_z=gen_result.get("boundary_z"),
                     )
                 else:
                     viewport_preview.clear_toolpath(operation)

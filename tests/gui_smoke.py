@@ -132,11 +132,17 @@ try:
 
     # Menu de contexto da operação: editar, duplicar, regenerar e excluir.
     menu = QtWidgets.QMenu()
-    ops[0].ViewObject.Proxy.setupContextMenu(ops[0].ViewObject, menu)
+    assert ops[0].ViewObject.Proxy.setupContextMenu(ops[0].ViewObject, menu) is True
     assert "Rascunho" in ops[0].ViewObject.Proxy.getToolTip()
     menu_texts = [action.text() for action in menu.actions()]
     for expected in ("Editar operação", "Duplicar operação", "Regenerar trajetória", "Excluir operação"):
         assert expected in menu_texts, menu_texts
+    # Menu de contexto do Trabalho CAM: pós-processar programa inteiro ou operações selecionadas.
+    job_menu = QtWidgets.QMenu()
+    assert job.ViewObject.Proxy.setupContextMenu(job.ViewObject, job_menu) is True
+    job_menu_texts = [action.text() for action in job_menu.actions()]
+    for expected in ("Pós-processar programa inteiro (Fanuc)…", "Pós-processar operações selecionadas (Fanuc)…"):
+        assert expected in job_menu_texts, job_menu_texts
 
     # Popup de combo no tema real do FreeCAD: fundo escuro e itens legíveis.
     from fcam.setup_editor import SetupDialog
@@ -223,6 +229,14 @@ try:
     assert doc.getObject(preview_group.Name) is preview_group
     assert ops[0].ViewObject.Proxy.claimChildren() == [preview_group]
     assert preview_group not in job.ViewObject.Proxy.claimChildren()
+    # O olho da operação controla a Trajetória sem precisar expandir a operação.
+    assert bool(ops[0].ViewObject.Visibility) is True
+    ops[0].ViewObject.Visibility = False
+    assert bool(preview_group.ViewObject.Visibility) is False
+    assert all(not bool(o.ViewObject.Visibility) for o in entry["objects"])
+    ops[0].ViewObject.Visibility = True
+    assert bool(preview_group.ViewObject.Visibility) is True
+    assert all(bool(o.ViewObject.Visibility) for o in entry["objects"])
     # Em offscreen sem contexto GL, processar eventos com geometria visível no
     # viewport trava a renderização 3D; os eventos são processados após limpar.
     # Mostrar de novo (como ao reabrir/editar/salvar) substitui a prévia: nunca acumula pastas.
@@ -286,6 +300,21 @@ try:
     assert abs(box.XMin - 100.0) < 1e-6 and abs(box.XMax - 110.0) < 1e-6, (box.XMin, box.XMax)
     assert abs(box.YMin - 200.0) < 1e-6 and abs(box.YMax - 205.0) < 1e-6
     assert abs(box.ZMin - 298.0) < 1e-6 and abs(box.ZMax - 300.0) < 1e-6
+    # Fronteira de usinagem desenhada com objeto e cor próprios no viewport.
+    assert viewport_preview.show_toolpath(
+        ops[0], offset_moves, origin=[100.0, 200.0, 300.0],
+        boundaries=[[[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]]], boundary_z=0.0,
+    ) is True
+    entry = viewport_preview._OVERLAYS[(doc.Name, ops[0].Name)]
+    boundary_objs = [o for o in entry["objects"] if str(o.Label).startswith("Fronteira")]
+    assert len(boundary_objs) == 1, [o.Label for o in entry["objects"]]
+    bobj = boundary_objs[0]
+    bbox = bobj.Shape.BoundBox
+    assert abs(bbox.XMin - 100.0) < 1e-6 and abs(bbox.XMax - 110.0) < 1e-6
+    assert abs(bbox.YMin - 200.0) < 1e-6 and abs(bbox.YMax - 205.0) < 1e-6
+    assert abs(bbox.ZMin - 300.0) < 1e-6 and abs(bbox.ZMax - 300.0) < 1e-6
+    bcolor = tuple(round(float(v), 3) for v in bobj.ViewObject.LineColor)[:3]
+    assert bcolor == (0.85, 0.12, 0.62), bcolor
     viewport_preview.clear_toolpath(ops[0])
 
     if os.environ.get("FCAM_GUI_SHOT"):

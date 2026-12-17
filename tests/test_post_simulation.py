@@ -58,6 +58,7 @@ class PostSimulationTest(unittest.TestCase):
         self.assertIn("G21", text)
         self.assertIn("G54", text)
         self.assertIn("M06", text)
+        self.assertIn("G43 H02", text)
         self.assertIn("M03", text)
         self.assertIn("M30", text)
         self.assertIn("G01", text)
@@ -96,6 +97,23 @@ class PostSimulationTest(unittest.TestCase):
         text = post.fanuc_gcode(self.op)
         self.assertIn("G41", text)
         self.assertIn("G40", text)
+        # Sem compensação dupla: com G41 no controle o caminho programado é o
+        # contorno nominal (x ±30), não o centro da ferramenta (x ±35).
+        data = tpv.operation_toolpath(self.op)
+        cuts = [m for m in data["moves"] if m["type"] == "cut"]
+        self.assertAlmostEqual(max(abs(m["x"]) for m in cuts), 30.0, places=3)
+        self.assertAlmostEqual(max(abs(m["y"]) for m in cuts), 20.0, places=3)
+        self.assertIn("G43 H02", text)
+        # Em compensação no CAM (off/padrão), o caminho é o centro da ferramenta (x ±35).
+        params["geometry"]["compensation"] = "off"
+        self.op.Proxy.set_parameters(self.op, params)
+        tpv.generate_operation(self.op)
+        data_off = tpv.operation_toolpath(self.op)
+        cuts_off = [m for m in data_off["moves"] if m["type"] == "cut"]
+        self.assertAlmostEqual(max(abs(m["x"]) for m in cuts_off), 35.0, places=3)
+        text_off = post.fanuc_gcode(self.op)
+        self.assertNotIn("G41", text_off)
+        self.assertIn("G43 H02", text_off)
         # Furação com ciclo G81/G83.
         plate_shape = Part.makeBox(60.0, 40.0, 10.0).cut(
             Part.makeCylinder(3.0, 12.0, App.Vector(15.0, 20.0, -1.0))
@@ -127,6 +145,45 @@ class PostSimulationTest(unittest.TestCase):
         self.assertIn("G83", g)
         self.assertIn("G80", g)
         self.assertIn("Q2", g)
+
+    def test_fanuc_program_whole_and_multiple_operations(self):
+        # Segunda operação (Facear) no mesmo trabalho.
+        params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool), tpv.stock_context_for_setup(self.setup))
+        face = camdoc.add_operation(self.doc, "mill_face", job=self.job, setup=self.setup,
+                                    tool=self.tool, parameters=params, label="Facear teste")
+        res = tpv.generate_operation(face)
+        self.assertTrue(res["ok"], res.get("error"))
+        program = post.fanuc_program([self.op, face], job=self.job, program_number=1234)
+        self.assertTrue(program.startswith("%\n"))
+        self.assertTrue(program.rstrip().endswith("%"))
+        self.assertEqual(program.count("\n%\n") + (1 if program.endswith("%\n") else 0), 2)
+        self.assertIn("O1234 (Trabalho CAM)", program)
+        self.assertIn("2 OPERACAO(OES)", program)
+        self.assertIn("Contorno teste", program)
+        self.assertIn("Facear teste", program)
+        self.assertIn("G21 G17 G40 G49 G80 G90 G94", program)
+        self.assertIn("G54", program)
+        self.assertIn("M30", program)
+        self.assertGreaterEqual(program.count("M06"), 2)
+        self.assertGreaterEqual(program.count("M03"), 2)
+        self.assertTrue(program.count("G01") > 5)
+        path = str(Path(self.tmp.name) / "programa.nc")
+        written = post.write_program([self.op, face], path, job=self.job)
+        self.assertEqual(Path(path).read_text(encoding="utf-8"), written)
+
+        # Qualquer operação desatualizada/erro/rascunho impede o programa inteiro.
+        face.Status = "Desatualizada"
+        with self.assertRaises(post.PostError) as ctx:
+            post.fanuc_program([self.op, face], job=self.job)
+        self.assertIn("Facear teste", str(ctx.exception))
+        self.assertIn("desatualizada", str(ctx.exception).lower())
+        face.Status = "Erro"
+        face.StatusMessage = "Falha de teste"
+        with self.assertRaises(post.PostError) as ctx2:
+            post.fanuc_program([self.op, face], job=self.job)
+        self.assertIn("erro", str(ctx2.exception).lower())
+        with self.assertRaises(post.PostError):
+            post.fanuc_program([], job=self.job)
 
     def test_simulation_stats_and_progress(self):
         stats = simulation.simulate_operation(self.op)

@@ -50,6 +50,17 @@ PASS_MODES: dict[str, str] = {
     "one_way": "Mão única",
 }
 
+BOUNDARY_MODES: dict[str, str] = {
+    "stock": "Bruto",
+    "selection": "Seleção",
+}
+
+TOOL_POSITIONS: dict[str, str] = {
+    "inside": "Dentro",
+    "center": "Centro",
+    "outside": "Fora",
+}
+
 DRILL_CYCLES: dict[str, str] = {
     "drill": "Furar (G81)",
     "chip_break": "Quebra-cavaco (G73)",
@@ -91,6 +102,9 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "side": "outside",
         "direction": "climb",
         "compensation": "off",
+    "boundary_mode": "stock",
+    "tool_position": "inside",
+    "boundary_offset": 0.0,
     },
     "cutting": {
         "preset": "Padrão",
@@ -162,6 +176,7 @@ _FLOAT_FIELDS = {
     ("passes", "stock_to_leave_radial"),
     ("passes", "stock_to_leave_axial"),
     ("passes", "finish_stepover"),
+    ("geometry", "boundary_offset"),
     ("passes", "peck_depth"),
     ("passes", "chip_break_retract"),
     ("linking", "lead_in_size"),
@@ -320,6 +335,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     params["linking"]["every_pass"] = bool(params["linking"].get("every_pass", True))
     params["linking"]["lead_out_same_as_in"] = bool(params["linking"].get("lead_out_same_as_in", False))
     for group, key in (("geometry", "side"), ("geometry", "direction"), ("geometry", "compensation"),
+                       ("geometry", "boundary_mode"), ("geometry", "tool_position"),
                        ("linking", "lead_in_type"), ("linking", "lead_out_type"), ("linking", "ramp_type")):
         params[group][key] = str(params[group][key] or "none")
     # Quando "saída igual à entrada" está marcada, o tipo de saída espelha o da entrada.
@@ -468,6 +484,15 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("Sentido de corte inválido.")
     if geometry.get("compensation") not in COMPENSATION_TYPES:
         errors.append("Tipo de compensação inválido.")
+    if geometry.get("boundary_mode", "stock") not in BOUNDARY_MODES:
+        errors.append("Fronteira inválida.")
+    if geometry.get("tool_position", "inside") not in TOOL_POSITIONS:
+        errors.append("Posição da ferramenta na fronteira inválida.")
+    try:
+        if not math.isfinite(float(geometry.get("boundary_offset", 0.0))):
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("O offset adicional da fronteira precisa ser um número válido.")
 
     if int(cutting.get("rpm", 0)) < 0:
         errors.append("A rotação não pode ser negativa.")
