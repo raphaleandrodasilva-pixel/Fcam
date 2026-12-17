@@ -301,8 +301,11 @@ def primitives_points(prims: list[dict[str, Any]], arc_step: float = 0.25) -> li
 
 
 def extract_profile(shape: Any, ctx: dict[str, Any],
-                    refs: list[Any] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
-    """Extrai o perfil ordenado (retas/arcos em r,z) do sólido de revolução."""
+                    refs: list[Any] | None = None, *, inner: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
+    """Extrai o perfil ordenado (retas/arcos em r,z) do sólido de revolução.
+
+    inner=False: contorno externo; inner=True: parede interna (furo axial).
+    """
     warnings: list[str] = []
     # Aviso de peça não revoluta: faces planas laterais (normais radiais).
     try:
@@ -331,20 +334,51 @@ def extract_profile(shape: Any, ctx: dict[str, Any],
         prims.extend(_edge_primitive(edge, ctx))
     if not prims:
         raise LatheError("Não foi possível extrair o perfil de revolução do modelo.")
-    chains = _order_chains(prims)
-    # Escolhe a cadeia externa mais longa/abrangente.
-    def chain_score(ch: list[dict[str, Any]]) -> tuple[float, float]:
+    # Remove radiais de topo/fundo (faces) para separar paredes externa/interna,
+    # preservando ombros internos do perfil.
+    zmax_all = max(max(p["z0"], p["z1"]) for p in prims)
+    zmin_all = min(min(p["z0"], p["z1"]) for p in prims)
+
+    def is_end_radial(p: dict[str, Any]) -> bool:
+        if p["type"] != "line" or abs(p["z0"] - p["z1"]) > 1e-4:
+            return False
+        return abs(p["z0"] - zmax_all) <= 2e-3 or abs(p["z0"] - zmin_all) <= 2e-3
+
+    wall_prims = [p for p in prims if not is_end_radial(p)]
+    if not wall_prims:
+        wall_prims = list(prims)
+    chains = _order_chains(wall_prims)
+    if not chains:
+        raise LatheError("Não foi possível ordenar as paredes do perfil.")
+
+    def chain_avg_r(ch: list[dict[str, Any]]) -> float:
         pts = primitives_points(ch)
         if not pts:
-            return (0.0, 0.0)
-        zspan = max(p[1] for p in pts) - min(p[1] for p in pts)
-        rmax = max(p[0] for p in pts)
-        return (zspan + rmax, rmax)
-    chains.sort(key=chain_score, reverse=True)
-    chain = list(chains[0])
-    if len(chains) > 1:
+            return 0.0
+        return sum(p[0] for p in pts) / len(pts)
+
+    def chain_span(ch: list[dict[str, Any]]) -> float:
+        pts = primitives_points(ch)
+        if not pts:
+            return 0.0
+        return max(p[1] for p in pts) - min(p[1] for p in pts)
+
+    if inner:
+        candidates = [ch for ch in chains if min(p[0] for p in primitives_points(ch) or [(0, 0)]) < max(p[0] for p in primitives_points(ch) or [(0, 0)]) - 1e-3 or len(chains) == 1]
+        # entre as paredes, o furo é a de menor raio médio
+        pools = [ch for ch in chains if min(q[0] for q in primitives_points(ch)) > 1e-4]
+        if not pools:
+            raise LatheError("O modelo não tem furo/parede interna axial para mandrilar.")
+        chain = list(min(pools, key=chain_avg_r))
+    else:
+        chain = list(max(chains, key=lambda ch: (chain_avg_r(ch), chain_span(ch))))
+    if len(chains) > 1 and not inner:
         warnings.append("Há mais de um contorno no perfil; foi usado o contorno externo principal.")
-    # Remove trechos radiais na face/topo e no fundo ligados ao eixo (r=0).
+    # Ordena do topo (maior Z) para a placa (menor Z).
+    pts0 = primitives_points(chain)
+    if pts0 and pts0[0][1] < pts0[-1][1] - 1e-6:
+        chain = [_reverse_prim(p) for p in reversed(chain)]
+    # Remove trechos radiais ligados ao eixo nas pontas quando restarem.
     def is_axis_radial(p: dict[str, Any]) -> bool:
         if p["type"] != "line":
             return False
@@ -437,7 +471,8 @@ def offset_primitives(prims: list[dict[str, Any]], distance: float, internal: bo
                 mat_nr, mat_nz = -tz, tr  # esquerda
             else:
                 mat_nr, mat_nz = tz, -tr  # direita
-            dot_center = p0dx * mat_nr + p0dz * mat_nz
+            # vetor do início do arco para o centro = -(início - centro)
+            dot_center = -(p0dx * mat_nr + p0dz * mat_nz)
             new_rad = rad + (distance if dot_center >= 0.0 else -distance)
             if new_rad <= 1e-6:
                 raise LatheError("O raio de ponta/sobremetal consumiu o arco do perfil.")

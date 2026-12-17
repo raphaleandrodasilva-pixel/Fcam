@@ -73,7 +73,8 @@ def _add_rapid(moves: list[dict[str, Any]], x: float, z: float) -> None:
     _add(moves, "rapid", x, z)
 
 
-def _audit_lathe(moves: list[dict[str, Any]], ctx: dict[str, Any], heights: dict[str, float]) -> None:
+def _audit_lathe(moves: list[dict[str, Any]], ctx: dict[str, Any], heights: dict[str, float],
+                 allow_axis_radius: float = 0.0) -> None:
     chuck = float(ctx["chuck_z"])
     stock_r = float(ctx["stock_radius"])
     stock_top = float(ctx["stock_top"])
@@ -86,7 +87,8 @@ def _audit_lathe(moves: list[dict[str, Any]], ctx: dict[str, Any], heights: dict
                 f"Movimento abaixo do plano seguro da placa (Z={z:.2f} < {min_z:.2f}); operação cancelada."
             )
         if mv.get("type") in ("rapid", "retract"):
-            if stock_bottom - 1e-6 <= z <= stock_top + 1e-6 and -1e-6 <= x < stock_r - 1e-4:
+            if (stock_bottom - 1e-6 <= z <= stock_top + 1e-6 and -1e-6 <= x < stock_r - 1e-4
+                    and x > allow_axis_radius + 1e-4):
                 raise ToolpathError(
                     "Rápido dentro do bruto detectado na trajetória de torneamento; operação cancelada."
                 )
@@ -314,10 +316,10 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
     doc, setup, tool, params, ctx, heights, kind = _prepare(operation, doc)
     kind = kind_override or kind
     shape = geo._shape_of(setup, doc)
-    prims, warnings = geo.extract_profile(shape, ctx)
+    prims, warnings = geo.extract_profile(shape, ctx, inner=internal)
     passes_cfg = params.get("passes", {})
-    ext0 = max(0.0, _fnum(passes_cfg.get("profile_start_ext", 0.0), 0.0))
-    ext1 = max(0.0, _fnum(passes_cfg.get("profile_end_ext", 0.0), 0.0))
+    ext0 = max(0.0, _fnum(passes_cfg.get("lathe_profile_start_ext", passes_cfg.get("profile_start_ext", 0.0)), 0.0))
+    ext1 = max(0.0, _fnum(passes_cfg.get("lathe_profile_end_ext", passes_cfg.get("profile_end_ext", 0.0)), 0.0))
     prims = geo.apply_profile_extensions(prims, ext0, ext1)
     stock_radial = max(0.0, _fnum(passes_cfg.get("stock_to_leave_radial"), 0.0))
     stock_axial = max(0.0, _fnum(passes_cfg.get("stock_to_leave_axial"), 0.0))
@@ -336,6 +338,28 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
     pts_limit = _subdivide_profile(limit_prims)
     poly = pts_limit
     intervals_z = [p[1] for p in poly]
+    profile_pts0 = _subdivide_profile(prims)
+    profile_min_r = min(p[0] for p in profile_pts0) if profile_pts0 else 0.0
+    profile_max_z = max(p[1] for p in profile_pts0) if profile_pts0 else 0.0
+    profile_min_z = min(p[1] for p in profile_pts0) if profile_pts0 else 0.0
+    if internal:
+        min_bore = max(0.0, _fnum(tool.get("min_bore_diameter"), 0.0))
+        if profile_min_r <= 1e-6:
+            raise ToolpathError("O perfil interno não tem furo axial válido para mandrilar.")
+        existing_dia = 2.0 * profile_min_r
+        if min_bore > existing_dia + 1e-6:
+            raise ToolpathError(
+                f"A barra interna tem diâmetro mínimo Ø{min_bore:.2f} mm, maior que o furo existente Ø{existing_dia:.2f} mm."
+            )
+        depth_internal = profile_max_z - profile_min_z
+        flute = float(tool.get("flute_length", 0.0) or 0.0)
+        if flute > 0.0 and depth_internal > flute + 1e-6:
+            raise ToolpathError(
+                f"A barra interna tem comprimento de corte {flute:.2f} mm, insuficiente para o furo de {depth_internal:.2f} mm."
+            )
+        warnings.append(
+            "Mandrilar (interno): o perfil interno é seguido com a ponta orientada para dentro; confira o balanço da barra."
+        )
     if any(poly[i + 1][1] > poly[i][1] + 0.05 for i in range(len(poly) - 1)):
         warnings.append("Perfil com rebaixo (Z volta a subir): rebaixos não são usinados no torneamento v1.")
     r_values = [p[0] for p in poly]
@@ -343,13 +367,13 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
     stock_r = float(ctx["stock_radius"])
     step = max(0.05, _fnum(passes_cfg.get("max_stepdown", 0.0), 0.0) or cd["depth_of_cut"])
     # Níveis radiais de desbaste: do bruto até o menor raio do perfil limite.
-    levels = _levels_by_depth(stock_r + stock_radial, min_r, step)
+    levels = _levels_by_depth(stock_r + stock_radial, min_r, step) if not internal else []
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     _add_rapid(moves, safe_x, clearance)
     z_initial = max(intervals_z)
     # Desbaste por níveis radiais com intervalos em Z onde o limite fica abaixo do nível.
-    for level in levels:
+    for level in ([] if internal else levels):
         if level <= min_r + 1e-5:
             continue
         intervals = _level_intervals(poly, level)
@@ -362,7 +386,6 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
             _add(moves, "cut", level, z_hi, feed=feed)
             _add(moves, "cut", level, z_lo, feed=feed)
             cut_length += abs(safe_x - level) + abs(z_hi - z_lo)
-            # Saída a 45° (afastando em X e para fora em Z), depois recuo seguro.
             delta = max(0.25, min(step * 0.5, 2.0))
             r_exit = level + delta
             z_exit = z_lo - delta
@@ -407,7 +430,7 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
         last = moves[-1]
         _add(moves, "lead_out", safe_x, float(last["z"]), feed=feed)
         _add_rapid(moves, safe_x, clearance)
-    _audit_lathe(moves, ctx, heights)
+    _audit_lathe(moves, ctx, heights, allow_axis_radius=(profile_min_r if internal else 0.0))
     summary = op.computed_summary(params, tool, tpv.stock_context_for_setup(setup), setup=setup)
     warnings = list(summary.get("warnings", [])) + warnings
     return {
@@ -418,6 +441,51 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
         "profile": path_prims, "limit_profile": limit_prims,
         "stock_diameter": round(float(ctx["stock_diameter"]), 4),
         "stock_length": round(float(ctx["stock_length"]), 4),
+        "feed_per_rev": feed, "surface_speed": cd["surface_speed"], "max_rpm": cd["max_rpm"],
+    }
+
+
+def generate_lathe_drill(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, kind = _prepare(operation, doc)
+    clearance = float(heights["clearance"])
+    retract = float(heights["retract"])
+    passes_cfg = params.get("passes", {})
+    cd = _cutting_data(tool)
+    feed = cd["feed_per_rev"]
+    top = max(float(ctx["stock_top"]), float(heights["top"]))
+    depth_param = max(0.0, _fnum(passes_cfg.get("lathe_hole_depth"), 0.0))
+    bottom = top - depth_param if depth_param > 0.0 else float(heights["bottom"])
+    if top - bottom <= 1e-9:
+        if depth_param <= 0.0:
+            raise ToolpathError("Profundidade de furo nula: informe a profundidade ou ajuste a altura do fundo.")
+        bottom = top - 1.0
+    depth = top - bottom
+    flute = float(tool.get("flute_length", 0.0) or 0.0)
+    warnings: list[str] = []
+    if flute > 0.0 and depth > flute + 1e-6:
+        warnings.append(
+            f"A profundidade do furo ({depth:.2f} mm) passa do comprimento de corte da ferramenta ({flute:.2f} mm)."
+        )
+    moves: list[dict[str, Any]] = []
+    _add_rapid(moves, 0.0, clearance)
+    _add_rapid(moves, 0.0, max(retract, top + 0.5))
+    _add(moves, "plunge", 0.0, top, feed=feed)
+    _add(moves, "plunge", 0.0, top, feed=feed)
+    dwell = max(0.0, _fnum(passes_cfg.get("dwell_time"), 0.0))
+    _add(moves, "plunge", 0.0, bottom, feed=feed)
+    if dwell > 0.0:
+        _add(moves, "dwell", 0.0, bottom, seconds=dwell)
+    _add(moves, "tap", 0.0, top, feed=feed)
+    _add(moves, "tap", 0.0, max(retract, top + 0.5), feed=feed)
+    _add_rapid(moves, 0.0, clearance)
+    _audit_lathe(moves, ctx, heights)
+    summary = op.computed_summary(params, tool, tpv.stock_context_for_setup(setup), setup=setup)
+    return {
+        "kind": "lathe_drill", "moves": moves,
+        "warnings": list(summary.get("warnings", [])) + warnings,
+        "levels": [round(bottom, 4)], "passes": 1, "cut_length": round(2.0 * depth, 3),
+        "origin": _origin(ctx), "hole_diameter": round(_fnum(tool.get("diameter"), 0.0), 4),
+        "hole_depth": round(depth, 4),
         "feed_per_rev": feed, "surface_speed": cd["surface_speed"], "max_rpm": cd["max_rpm"],
     }
 

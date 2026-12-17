@@ -174,6 +174,74 @@ class LatheBaseTest(unittest.TestCase):
         self.assertIn(f"X{linear['x'] * 2:.3f}".rstrip("0").rstrip("."), text)
         self.assertIn(f"Z{linear['z']:.3f}".rstrip("0").rstrip("."), text)
 
+    def test_t3_internal_bore_and_center_drill(self):
+        # Tubo com furo axial Ø16 (raio 8) e parede externa Ø40, z=-40..0.
+        outer = Part.makeCylinder(20.0, 40.0, App.Vector(0, 0, -40.0))
+        inner = Part.makeCylinder(8.0, 40.0, App.Vector(0, 0, -40.0))
+        self.model.Shape = outer.cut(inner)
+        self.doc.recompute()
+        # Perfil interno extraído separa a parede do furo.
+        ctx = lgeo.setup_context(self.setup, self.doc)
+        prims, _w = lgeo.extract_profile(self.model.Shape, ctx, inner=True)
+        pts = lgeo.primitives_points(prims)
+        self.assertTrue(pts)
+        self.assertTrue(all(abs(p[0] - 8.0) < 1e-2 for p in pts), pts)
+        self.assertAlmostEqual(pts[0][1], 0.0, places=2)
+        self.assertAlmostEqual(pts[-1][1], -40.0, places=2)
+        bar = camdoc.add_tool(self.doc, lathe_tool_data("lathe_internal", 3, nose=0.0,
+                              diameter=8.0, min_bore_diameter=14.0, flute_length=60.0), self.job, setup=self.setup)
+        op = self._op("lathe_bore", tool=bar, passes={
+            "stock_to_leave_radial": 0.0, "stock_to_leave_axial": 0.0, "finish_passes": 1,
+        }, linking={"lead_in_type": "none", "lead_out_type": "none"})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        moves = res["moves"]
+        cuts = [m for m in moves if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        self.assertTrue(all(m["x"] <= 8.0 + 1e-2 for m in cuts))
+        self.assertTrue(any(abs(m["z"] + 40.0) < 1e-2 for m in cuts))
+        text = lpost.fanuc_lathe_gcode(op)
+        self.assertIn("X16.0", text)
+        # Valida diâmetro mínimo da barra contra o furo existente.
+        bad_bar = camdoc.add_tool(self.doc, lathe_tool_data("lathe_internal", 4, nose=0.0,
+                                  diameter=8.0, min_bore_diameter=18.0, flute_length=60.0), self.job, setup=self.setup)
+        bad_op = self._op("lathe_bore", tool=bad_bar, passes={"stock_to_leave_radial": 0.0, "stock_to_leave_axial": 0.0})
+        rbad = tpv.generate_operation(bad_op)
+        self.assertFalse(rbad["ok"])
+        self.assertIn("maior que o furo existente", rbad["error"])
+        # Valida balanço/comprimento de corte da barra contra a profundidade do furo.
+        short_bar = camdoc.add_tool(self.doc, lathe_tool_data("lathe_internal", 5, nose=0.0,
+                                    diameter=8.0, min_bore_diameter=14.0, flute_length=30.0), self.job, setup=self.setup)
+        short_op = self._op("lathe_bore", tool=short_bar, passes={"stock_to_leave_radial": 0.0, "stock_to_leave_axial": 0.0})
+        rshort = tpv.generate_operation(short_op)
+        self.assertFalse(rshort["ok"])
+        self.assertIn("insuficiente", rshort["error"])
+
+        # Furação no centro do eixo (lathe_drill): furo cego com temporização.
+        self.model.Shape = Part.makeCylinder(20.0, 40.0, App.Vector(0, 0, -40.0))
+        self.doc.recompute()
+        cd = camdoc.add_tool(self.doc, lathe_tool_data("lathe_center_drill", 6, nose=0.0,
+                              diameter=4.0, flute_length=25.0), self.job, setup=self.setup)
+        opd = self._op("lathe_drill", tool=cd, passes={"lathe_hole_depth": 15.0, "dwell_time": 0.5},
+                       linking={"lead_in_type": "none", "lead_out_type": "none"})
+        rd = tpv.generate_operation(opd)
+        self.assertTrue(rd["ok"], rd.get("error"))
+        md = rd["moves"]
+        self.assertTrue(all(abs(m["x"]) < 1e-9 for m in md))
+        plunges = [m for m in md if m["type"] == "plunge"]
+        self.assertTrue(plunges)
+        # topo do bruto = 2.0; profundidade 15 => fundo -13.0.
+        self.assertAlmostEqual(min(m["z"] for m in plunges), -13.0, places=2)
+        self.assertTrue(any(m["type"] == "dwell" and abs(m["seconds"] - 0.5) < 1e-9 for m in md))
+        txtd = lpost.fanuc_lathe_gcode(opd)
+        self.assertIn("G04 P500", txtd)
+        # Sem profundidade explícita usa a altura do fundo do setup.
+        opd2 = self._op("lathe_drill", tool=cd, passes={"lathe_hole_depth": 0.0},
+                        linking={"lead_in_type": "none", "lead_out_type": "none"})
+        rd2 = tpv.generate_operation(opd2)
+        self.assertTrue(rd2["ok"], rd2.get("error"))
+        self.assertLess(min(m["z"] for m in rd2["moves"] if m["type"] == "plunge"), -30.0)
+
     def test_t2_nose_radius_cone_arc_manual_and_program(self):
         # Cone: perfil (20,0) -> (10,-30). Nose 0.4, orientação 3 externa.
         cone = self.doc.addObject("Part::Feature", "Cone")

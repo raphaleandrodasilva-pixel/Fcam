@@ -236,6 +236,9 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "waterline_min_slope": 0.0,
         "waterline_max_slope": 90.0,
         "rough_stepover": 50.0,
+        "lathe_hole_depth": 0.0,
+        "lathe_profile_start_ext": 0.0,
+        "lathe_profile_end_ext": 0.0,
     },
     "linking": {
         "lead_in_type": "arc",
@@ -320,6 +323,9 @@ _FLOAT_FIELDS = {
     ("passes", "waterline_min_slope"),
     ("passes", "waterline_max_slope"),
     ("passes", "rough_stepover"),
+    ("passes", "lathe_hole_depth"),
+    ("passes", "lathe_profile_start_ext"),
+    ("passes", "lathe_profile_end_ext"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -733,6 +739,10 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A faixa de inclinação do waterline precisa estar entre 0° e 90° (mín <= máx).")
     if not (1.0 <= float(passes.get("rough_stepover", 50.0)) <= 90.0):
         errors.append("O passo do desbaste 3D precisa estar entre 1% e 90% do diâmetro.")
+    if float(passes.get("lathe_hole_depth", 0.0)) < 0.0:
+        errors.append("A profundidade do furo no torno não pode ser negativa.")
+    if float(passes.get("lathe_profile_start_ext", 0.0)) < 0.0 or float(passes.get("lathe_profile_end_ext", 0.0)) < 0.0:
+        errors.append("As extensões do perfil do torno não podem ser negativas.")
     if float(passes.get("tab_width", 4.0)) < 0.0:
         errors.append("A largura das abas não pode ser negativa.")
     if float(passes.get("tab_height", 2.0)) < 0.0:
