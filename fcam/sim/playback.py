@@ -15,6 +15,7 @@ import FreeCADGui as Gui
 
 from .. import document as camdoc
 from . import collision as simcol
+from . import material as simmat
 from . import path as simpath
 from . import scene as simscene
 from . import verify as simverify
@@ -88,17 +89,39 @@ class SimControlPanel(QtWidgets.QWidget):
         self.stock_hidden_radio = QtWidgets.QRadioButton("Oculto")
         self.stock_transparent_radio.setChecked(True)
         row = QtWidgets.QHBoxLayout()
+        self.stock_mode_group_qt = QtWidgets.QButtonGroup(self)
+        self.stock_mode_group_qt.setExclusive(True)
         for rb in (self.stock_solid_radio, self.stock_transparent_radio, self.stock_hidden_radio):
+            self.stock_mode_group_qt.addButton(rb)
             rb.toggled.connect(self._on_option_changed)
             row.addWidget(rb)
         layout.addLayout(row)
+        res_row = QtWidgets.QHBoxLayout()
+        res_row.addWidget(QtWidgets.QLabel("Resolução"))
+        self.resolution_spin = QtWidgets.QDoubleSpinBox()
+        self.resolution_spin.setRange(0.25, 20.0)
+        self.resolution_spin.setDecimals(2)
+        self.resolution_spin.setSingleStep(0.25)
+        self.resolution_spin.setValue(1.0)
+        self.resolution_spin.setSuffix(" mm")
+        self.resolution_spin.setToolTip("Resolução do mapa de alturas (3 eixos) / perfil do torno.")
+        self.resolution_spin.valueChanged.connect(self._on_resolution_changed)
+        res_row.addWidget(self.resolution_spin)
+        layout.addLayout(res_row)
+        self.material_warning_label = QtWidgets.QLabel("")
+        self.material_warning_label.setWordWrap(True)
+        self.material_warning_label.setStyleSheet("color:#8A5A00; font-size:11px;")
+        layout.addWidget(self.material_warning_label)
 
         section("TRAJETÓRIA")
         self.path_all_radio = QtWidgets.QRadioButton("Toda")
         self.path_current_radio = QtWidgets.QRadioButton("Até a posição atual")
         self.path_hidden_radio = QtWidgets.QRadioButton("Oculta")
         self.path_all_radio.setChecked(True)
+        self.path_mode_group_qt = QtWidgets.QButtonGroup(self)
+        self.path_mode_group_qt.setExclusive(True)
         for rb in (self.path_all_radio, self.path_current_radio, self.path_hidden_radio):
+            self.path_mode_group_qt.addButton(rb)
             rb.toggled.connect(self._on_option_changed)
             layout.addWidget(rb)
         self.show_rapids_check = QtWidgets.QCheckBox("Mostrar rápidos")
@@ -121,6 +144,9 @@ class SimControlPanel(QtWidgets.QWidget):
 
     def _on_scope_changed(self, *_args: Any) -> None:
         self.session.set_scope(str(self.scope_combo.currentData() or "selected"))
+
+    def _on_resolution_changed(self, value: float) -> None:
+        self.session.set_material_resolution(float(value))
 
 
 class SimPlaybackBar(QtWidgets.QWidget):
@@ -231,9 +257,12 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self._show_rapids = True
         self._v3_cut_tracker = None
         self._v4_issues: list[dict[str, Any]] = []
+        self.material: Any = None
+        self.material_resolution = 1.0
         super().__init__(operation, parent=parent, view=view, ask_holder=ask_holder, holder=holder,
                          install_ui=False, install_events=install_events)
         self._build_simulation_ui(parent)
+        self._init_material()
         if install_ui:
             self._layout_overlays()
         if self.points:
@@ -322,7 +351,11 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                 self.scene.set_visible("part", True)
             else:
                 self.scene.set_visible("part", False)
-            if self._show_stock and self._stock_mode != "hidden" and self.stock_shape is not None:
+            if self.material is not None:
+                # O bruto restante é desenhado pela malha de remoção de material.
+                self.scene.set_visible("stock", False)
+                self._refresh_material_scene()
+            elif self._show_stock and self._stock_mode != "hidden" and self.stock_shape is not None:
                 trans = 0.0 if self._stock_mode == "solid" else 0.72
                 self.scene.set_shape("stock", self.stock_shape, (0.92, 0.86, 0.66),
                                      transparency=trans, tolerance=0.8, visible=True)
@@ -339,6 +372,93 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self.scene.set_visible("part", bool(self._show_part))
         if not self._show_stock or self._stock_mode == "hidden":
             self.scene.set_visible("stock", False)
+
+    # --------------------------------------------------------- V3 material
+    def _init_material(self) -> None:
+        self.material = None
+        if self.stock_shape is None and self.family != "turning":
+            return
+        res = float(self.material_resolution)
+        try:
+            if self.family == "turning":
+                setup = getattr(self.operation, "Setup", None)
+                if setup is None:
+                    return
+                from ..lathe import geo as lgeo
+
+                ctx = lgeo.setup_context(setup, None)
+                self.material = simmat.LatheRemoval(
+                    ctx["cx"], ctx["cy"], ctx["face_z"], ctx["stock_radius"],
+                    ctx["stock_top"], ctx["stock_bottom"], resolution=res,
+                )
+            else:
+                self.material = simmat.HeightmapRemoval(self.stock_shape, resolution=res)
+        except Exception:
+            self.material = None
+        if self.panel is not None:
+            warn = self.material.warnings[0] if self.material is not None and self.material.warnings else ""
+            self.panel.material_warning_label.setText(warn)
+            self.panel.resolution_spin.blockSignals(True)
+            self.panel.resolution_spin.setValue(float(self.material_resolution))
+            self.panel.resolution_spin.blockSignals(False)
+
+    def _material_context(self, point_index: int) -> dict[str, Any]:
+        if self._combined and self._scope_contexts:
+            oi = int(self.points[point_index].get("source_op", 0)) if self.points else 0
+            return self._scope_contexts[max(0, min(len(self._scope_contexts) - 1, oi))]
+        mode = ""
+        try:
+            mode = str(self.operation.Proxy.get_parameters(self.operation).get("passes", {}).get("thread_mode", "") or "")
+        except Exception:
+            mode = ""
+        return {
+            "operation": self.operation, "setup": self.setup, "tool": self.tool,
+            "part_shape": self.part_shape, "stock_shape": self.stock_shape, "family": self.family,
+            "mode": mode,
+        }
+
+    def _apply_material_range(self, start: int, end: int, mat: Any) -> None:
+        if not self.points:
+            return
+        start = max(0, int(start)); end = min(len(self.points) - 1, int(end))
+        for i in range(start, end + 1):
+            p = dict(self.points[i])
+            if i > 0 and self.points[i - 1].get("source_op") == p.get("source_op"):
+                prev = self.points[i - 1]
+                p["prev"] = {"x": prev.get("x", 0.0), "y": prev.get("y", 0.0), "z": prev.get("z", 0.0)}
+                p["prev_global"] = tuple(prev.get("global", (0.0, 0.0, 0.0)))
+            ctx = self._material_context(i)
+            op_idx = int(p.get("source_op", 0) or 0)
+            mat.apply_point(p, ctx, op_index=op_idx)
+
+    def _update_material(self, index: int) -> None:
+        mat = getattr(self, "material", None)
+        if mat is None:
+            return
+        mat.step_to(int(index), self._apply_material_range)
+
+    def _refresh_material_scene(self) -> None:
+        mat = getattr(self, "material", None)
+        if mat is None or self.scene is None or not self.scene.available():
+            return
+        verts, tris, colors = mat.mesh()
+        visible = bool(self._show_stock and self._stock_mode != "hidden")
+        trans = 0.0 if self._stock_mode == "solid" else 0.55
+        self.scene.set_colored_mesh("stock_material", verts, tris, colors,
+                                    transparency=trans, visible=visible)
+
+    def set_material_resolution(self, resolution: float) -> None:
+        resolution = max(0.25, min(20.0, float(resolution)))
+        if abs(resolution - self.material_resolution) < 1e-9:
+            return
+        self.material_resolution = resolution
+        idx = int(self.current_index)
+        self._init_material()
+        if self.material is not None and self.points:
+            self.material.applied_index = 0
+            self.material.snapshots.clear()
+            self._update_material(idx)
+            self._refresh_material_scene()
 
     def _refresh_path_scene(self) -> None:
         if self.scene is None or not self.scene.available():
@@ -526,9 +646,13 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             if self.info_bar is not None:
                 info = simpath.move_info(self.operation, src_move, idx, max(1, len(self.points)))
                 self.info_bar.set_info(info, (float(p["x"]), float(p["y"]), float(p["z"])), self.last_collision)
+            self._update_material(idx)
+            self._refresh_material_scene()
             self._update_playback()
         else:
             super().set_point(idx)
+            self._update_material(idx)
+            self._refresh_material_scene()
 
     def pick_at_screen(self, sx: float, sy: float) -> bool:
         if self._combined:

@@ -140,6 +140,46 @@ class CoinScene:
         self.nodes[name] = sep
         return True
 
+    def set_colored_mesh(self, name: str, vertices: list[tuple[float, float, float]],
+                         triangles: list[tuple[int, int, int]],
+                         face_colors: list[tuple[float, float, float]],
+                         transparency: float = 0.25, visible: bool = True) -> bool:
+        """Malha temporária com cor por face (material usinado / operações)."""
+        sw = self._switch(name)
+        if sw is None:
+            return False
+        sep = sw.getChild(0)
+        self._clear_sep(sep)
+        if not vertices or not triangles:
+            sw.whichChild.setValue(-1)
+            return False
+        mat = coin.SoMaterial()
+        cols = []
+        for i in range(len(triangles)):
+            c = face_colors[i] if i < len(face_colors) else (0.8, 0.8, 0.8)
+            cols.append((float(c[0]), float(c[1]), float(c[2])))
+        mat.diffuseColor.setValues(0, len(cols), cols)
+        mat.transparency.setValue(float(max(0.0, min(1.0, transparency))))
+        sep.addChild(mat)
+        binding = coin.SoMaterialBinding()
+        binding.value.setValue(coin.SoMaterialBinding.PER_FACE)
+        sep.addChild(binding)
+        coords = coin.SoCoordinate3()
+        coords.point.setValues(0, len(vertices), vertices)
+        sep.addChild(coords)
+        face = coin.SoIndexedFaceSet()
+        idx: list[int] = []
+        for a, b, c in triangles:
+            idx.extend((int(a), int(b), int(c), -1))
+        face.coordIndex.setValues(0, len(idx), idx)
+        if hasattr(face, "materialIndex"):
+            mids = list(range(len(triangles)))
+            face.materialIndex.setValues(0, len(mids), mids)
+        sep.addChild(face)
+        sw.whichChild.setValue(0 if visible else -1)
+        self.nodes[name] = sep
+        return True
+
     def set_empty(self, name: str, visible: bool = False) -> None:
         sw = self._switch(name)
         if sw is None:

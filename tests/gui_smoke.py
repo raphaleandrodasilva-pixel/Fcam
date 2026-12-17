@@ -380,9 +380,17 @@ try:
     assert [o.Name for o in doc.Objects] == objects_before, "Verificar posição não pode criar objetos no documento"
     assert verify_session.closed is True
 
-    # V2 — simulação 3D com painel (mostrar/bruto/trajetória/controles/alcance).
+    # V2/V3 — simulação 3D com painel + remoção de material (mapa de alturas).
+    import Part as _Part
+    sim_box = doc.addObject("Part::Feature", "SimBox")
+    sim_box.Shape = _Part.makeBox(20.0, 20.0, 10.0)
+    doc.recompute()
+    ops[0].Setup.Model = sim_box
     from fcam.sim.playback import Simulation3DSession
     sim = Simulation3DSession(ops[0], parent=window, ask_holder=False, install_events=False, scope="selected")
+    assert sim.material is not None and sim.material.kind == "heightmap"
+    assert "rebaixos" in sim.panel.material_warning_label.text(), sim.panel.material_warning_label.text()
+    assert sim.material.snapshots
     assert sim.panel is not None and sim.playback_bar is not None
     assert sim.panel.show_tool_check.isChecked() and sim.panel.stock_transparent_radio.isChecked()
     assert sim.playback_bar.slider.maximum() == len(sim.points) - 1
@@ -396,7 +404,7 @@ try:
     if sim.scene is not None and sim.scene.entry is not None:
         for key in ("tool_shank", "tool_holder", "tool_cut", "part", "stock"):
             if key in sim.scene.switches:
-                assert sim.scene.switches[key].whichChild.getValue() == -1, key
+                assert sim.scene.switches[key].whichChild.getValue() == -1, (key, sim._stock_mode, sim._show_stock, sim.scene.switches[key].whichChild.getValue(), sim.material is None)
     sim.panel.show_tool_check.setChecked(True)
     sim.panel.show_stock_check.setChecked(True)
     sim.panel.stock_solid_radio.setChecked(True)
@@ -404,20 +412,32 @@ try:
     sim.panel.path_hidden_radio.setChecked(True)
     process_events()
     if sim.scene is not None and sim.scene.entry is not None:
-        for key in ("stock", "path_cut"):
+        for key in ("stock_material", "path_cut"):
             if key in sim.scene.switches:
-                assert sim.scene.switches[key].whichChild.getValue() == -1, key
+                assert sim.scene.switches[key].whichChild.getValue() == -1, (key, sim._stock_mode, sim._show_stock, sim.scene.switches[key].whichChild.getValue(), sim.material is None)
     sim.panel.path_all_radio.setChecked(True)
     sim.panel.path_current_radio.setChecked(True)
     sim.panel.show_rapids_check.setChecked(False)
     process_events()
     sim.panel.path_all_radio.setChecked(True)
     sim.panel.show_rapids_check.setChecked(True)
+    sim.panel.show_stock_check.setChecked(True)
+    sim.panel.stock_transparent_radio.setChecked(True)
+    # V3: resolução ajustável e estados intermediários ao voltar/avançar.
+    old_nx = sim.material.nx
+    sim.panel.resolution_spin.setValue(2.0)
+    process_events()
+    assert sim.material.resolution == 2.0 and sim.material.nx < old_nx
     # Controles: início, anterior, próximo, fim, play/pausa, slider e velocidade.
     sim.goto_end()
     assert sim.current_index == len(sim.points) - 1
     sim.goto_start()
     assert sim.current_index == 0
+    if sim.material is not None:
+        sim.goto_end()
+        sim.goto_start()
+        assert sim.material.rewinds > 0
+        assert sim.material.snapshots
     sim.playback_bar.next_btn.click()
     assert sim.current_index >= 1
     sim.playback_bar.prev_btn.click()

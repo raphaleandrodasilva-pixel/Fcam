@@ -26,7 +26,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 1 — Abas/faixa | FEITO | `fcam/ribbon.py`, comandos por estratégia, filtros por família, setup compatível, ícones próprios, menu em submenus; testes atualizados. |
 | Parte 2 — V1 | FEITO (núcleo + integração GUI) | `fcam/sim/`: interpolação de retas/arcos/hélices, projeção/clique no percurso, barra de informação, colisão na posição (corte por volume; haste/suporte por toque), sessão temporária Coin3D, sem criar objetos no documento. |
 | Parte 2 — V2 | FEITO (núcleo + GUI) | Simulação 3D na vista com painel Mostrar/Bruto/Trajetória/Alcance, controles de reprodução, velocidade, slider, barra de informação, múltiplas operações do setup. |
-| Parte 2 — V3 | NÃO FEITO | — |
+| Parte 2 — V3 | FEITO (núcleo + GUI) | Remoção de material: mapa de alturas 3 eixos com numpy (resolução ajustável, aviso de rebaixos, cores por operação, snapshots/rewind) e perfil de torno externo/interno girado; integrado ao painel e à vista. |
 | Parte 2 — V4 | NÃO FEITO | — |
 | Parte 3 — P1 | NÃO FEITO | — |
 | Parte 3 — P2 | NÃO FEITO | — |
@@ -175,6 +175,47 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 - Mantida a classe `SimulationDialog` e `PathCanvas` antigos para não
   quebrar chamadas/testes existentes; o comando de simulação e o fluxo novo
   usam `simulate_3d`.
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
+
+### Parte 2 — V3: remoção de material (FEITO)
+
+**Feito**
+- `fcam/sim/material.py`:
+  - `HeightmapRemoval` (3 eixos) com numpy (fallback puro Python): grade
+    XY na resolução escolhida, altura inicial do bruto, remoção pela
+    geometria da ferramenta (reta, esférica, toroidal, broca), cores por
+    operação (`OP_COLORS`), `color_ids`, snapshots e rewind sem recalcular
+    o início; aviso explícito de que o mapa não representa rebaixos.
+  - `LatheRemoval`: perfil de raio externo/interno ao longo de Z; corpo de
+    revolução temporário (36 segmentos) em coordenadas globais; cores por
+    operação; snapshots/rewind.
+  - Pontos lineares são interpolados ao longo do movimento (mapa de alturas
+    não deixa buracos entre amostras).
+- Integração em `Simulation3DSession`/`SimControlPanel`:
+  - novo campo **Resolução (mm)** (0,25–20 mm) que recria a grade/perfil e
+    reaplica o estado até a posição atual;
+  - aviso do mapa de alturas no painel;
+  - bruto restante desenhado pela malha colorida (`set_colored_mesh` no
+    `CoinScene`, cor por face) respeitando Sólido/Transparente/Oculto;
+  - snapshots intermediários a cada 8 pontos; voltar/avançar restaura estado.
+- Testes: `tests/test_sim.py` (altura após corte, áreas intocadas, cores por
+  operação na malha, snapshots/rewind, aviso de rebaixos, resolução maior
+  reduz células, perfil externo/interno do torno e malha girada) e
+  `tests/gui_smoke.py` (material ativo, aviso, resolução, snapshots/rewind,
+  ocultar bruto desliga a malha colorida).
+
+**Parcial / não feito**
+- Mapa de alturas 3 eixos não representa rebaixos (limitação declarada e
+  avisada na tela, conforme o documento).
+- A malha do torno usa 36 segmentos angulares (visual; não altera cálculo).
+- A remoção do torno trata operações externas/internas por heurística de
+  tipo de operação; rosqueamento é representado como perfil simplificado.
+
+**Decisões**
+- Snapshots a cada 8 pontos + no índice atual equilibram memória e rewind.
+- Cores por operação usam paleta fixa de 8 cores cíclicas.
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.

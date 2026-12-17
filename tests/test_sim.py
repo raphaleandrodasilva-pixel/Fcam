@@ -16,6 +16,7 @@ from fcam import post  # noqa: E402
 from fcam import toolpath as tpv  # noqa: E402
 from fcam.sim import path as simpath  # noqa: E402
 from fcam.sim import collision as simcol  # noqa: E402
+from fcam.sim import material as simmat  # noqa: E402
 
 
 class SimPathTest(unittest.TestCase):
@@ -99,6 +100,81 @@ class SimCollisionTest(unittest.TestCase):
         self.assertIn("cut", ls)
         self.assertIn("holder", ls)
 
+
+class SimMaterialTest(unittest.TestCase):
+    def test_v3_heightmap_removal_snapshots_colors_and_warnings(self):
+        stock = Part.makeBox(20.0, 10.0, 10.0, App.Vector(0.0, 0.0, 0.0))
+        hm = simmat.HeightmapRemoval(stock, resolution=1.0)
+        self.assertTrue(any("rebaixos" in w for w in hm.warnings), hm.warnings)
+        tool = {"type": "flat_end_mill", "diameter": 6.0, "corner_radius": 0.0}
+        ctx = {"tool": tool}
+        p1 = {"index": 1, "type": "cut", "x": 0.0, "y": 5.0, "z": 5.0, "global": (0.0, 5.0, 5.0)}
+        p2 = {"index": 2, "type": "cut", "x": 20.0, "y": 5.0, "z": 5.0, "global": (20.0, 5.0, 5.0),
+              "prev_global": (0.0, 5.0, 5.0)}
+        p3 = {"index": 3, "type": "cut", "x": 0.0, "y": 2.0, "z": 3.0, "global": (0.0, 2.0, 3.0)}
+        p4 = {"index": 4, "type": "cut", "x": 20.0, "y": 2.0, "z": 3.0, "global": (20.0, 2.0, 3.0),
+              "prev_global": (0.0, 2.0, 3.0)}
+        points = [p1, p2, p3, p4]
+
+        def apply(start, end, mat):
+            for i in range(start, end + 1):
+                pp = dict(points[i])
+                op_idx = 0 if i < 2 else 1
+                mat.apply_point(pp, ctx, op_index=op_idx)
+
+        hm.step_to(2, apply)
+        iy5 = int(round((5.0 - hm.ymin) / hm.resolution))
+        ix10 = int(round((10.0 - hm.xmin) / hm.resolution))
+        iy2 = int(round((2.0 - hm.ymin) / hm.resolution))
+        iy8 = int(round((9.0 - hm.ymin) / hm.resolution))
+        self.assertAlmostEqual(float(hm.heights[iy5][ix10]), 5.0, places=2)
+        self.assertAlmostEqual(float(hm.heights[iy2][ix10]), 10.0, places=2)
+        self.assertAlmostEqual(float(hm.heights[iy8][ix10]), 10.0, places=2)
+        self.assertEqual(int(hm.color_ids[iy5][ix10]), 0)
+        hm.step_to(3, apply)
+        self.assertAlmostEqual(float(hm.heights[iy2][ix10]), 3.0, places=2)
+        self.assertEqual(int(hm.color_ids[iy2][ix10]), 1)
+        # Cores por operação na malha e aviso de undercut.
+        verts, tris, colors = hm.mesh()
+        self.assertTrue(verts and tris and len(colors) == len(tris))
+        self.assertIn(simmat.op_color(0), colors)
+        self.assertIn(simmat.op_color(1), colors)
+        # Voltar (rewind) restaura estado intermediário sem recalcular tudo.
+        rewinds_before = hm.rewinds
+        hm.step_to(2, apply)
+        self.assertGreater(hm.rewinds, rewinds_before)
+        self.assertAlmostEqual(float(hm.heights[iy2][ix10]), 10.0, places=2)
+        self.assertTrue(hm.snapshots)
+        # Resolução maior reduz o número de células.
+        hm2 = simmat.HeightmapRemoval(stock, resolution=2.0)
+        self.assertLess(hm2.nx, hm.nx)
+
+    def test_v3_lathe_profile_removal_inner_outer_and_mesh(self):
+        lm = simmat.LatheRemoval(0.0, 0.0, 0.0, 20.0, 0.0, -20.0, resolution=1.0)
+        tool = {"type": "lathe_external", "diameter": 12.0}
+        # Perfil externo de z=0 até z=-10 reduzindo raio para 12.
+        p1 = {"index": 1, "type": "cut", "x": 20.0, "y": 0.0, "z": 0.0, "global": (20.0, 0.0, 0.0)}
+        p2 = {"index": 2, "type": "cut", "x": 12.0, "y": 0.0, "z": -10.0, "global": (12.0, 0.0, -10.0)}
+        p2["prev"] = {"x": 20.0, "y": 0.0, "z": 0.0}
+        ctx = {"tool": tool, "operation": type("Op", (), {"Kind": "lathe_profile"})()}
+        lm.step_to(2, lambda a, b, m: [m.apply_point(p1, ctx, 0), m.apply_point(p2, ctx, 0)])
+        zi_half = lm._zi(-5.0)
+        self.assertLess(float(lm.outer[zi_half]), 16.5)
+        self.assertGreater(float(lm.outer[zi_half]), 11.0)
+        self.assertAlmostEqual(float(lm.outer[lm._zi(-10.0)]), 12.0, places=2)
+        self.assertEqual(int(lm.color_ids[zi_half]), 0)
+        # Interno aumenta o raio interno.
+        ctx_internal = {"tool": {"type": "lathe_internal"}, "operation": type("Op", (), {"Kind": "lathe_bore"})()}
+        p3 = {"index": 3, "type": "cut", "x": 6.0, "y": 0.0, "z": -5.0, "global": (6.0, 0.0, -5.0)}
+        lm.step_to(3, lambda a, b, m: [m.apply_point(p3, ctx_internal, 1)])
+        self.assertAlmostEqual(float(lm.inner[zi_half]), 6.0, places=2)
+        self.assertGreater(float(lm.inner[zi_half]), 0.0)
+        verts, tris, colors = lm.mesh()
+        self.assertTrue(verts and tris and len(colors) == len(tris))
+        # Voltar restaura o perfil.
+        lm.step_to(1, lambda a, b, m: None)
+        self.assertAlmostEqual(float(lm.outer[zi_half]), 20.0, places=2)
+        self.assertGreater(lm.rewinds, 0)
 
 if __name__ == "__main__":
     unittest.main()
