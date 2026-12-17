@@ -358,3 +358,331 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
 
 
 # D4/D5 entram nas etapas seguintes.
+
+
+def _flat_z_levels(mesh: base.Mesh, allowance: float) -> list[float]:
+    levels: set[float] = set()
+    for tri in mesh.triangles:
+        a, b, c = tri
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nz = ux * vy - uy * vx
+        nl = math.sqrt((uy * vz - uz * vy) ** 2 + (uz * vx - ux * vz) ** 2 + nz * nz)
+        if nl > 1e-14 and abs(nz) / nl > 0.9:
+            for p in tri:
+                levels.add(round(p[2] + allowance, 3))
+    return sorted(levels, reverse=True)
+
+
+def _clip_loop_valid(points: list[tuple[float, float]], valid_fn, step: float) -> list[list[tuple[float, float]]]:
+    """Recorta um laço fechado em trechos contínuos válidos (sem atravessar material)."""
+    if len(points) < 2:
+        return []
+    # amostra o perímetro em passos pequenos
+    samples: list[tuple[float, float]] = []
+    names: list[bool] = []
+    pts = list(points)
+    if math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) > 1e-7:
+        pts.append(pts[0])
+    for i in range(len(pts) - 1):
+        ax, ay = pts[i]
+        bx, by = pts[i + 1]
+        L = math.hypot(bx - ax, by - ay)
+        n = max(1, int(math.ceil(L / max(0.05, step))))
+        for j in range(n):
+            t = j / n
+            q = (ax + (bx - ax) * t, ay + (by - ay) * t)
+            samples.append(q)
+            names.append(bool(valid_fn(q[0], q[1])))
+    if not samples:
+        return []
+    # encontra transições válido/inválido e refina por bisseção nas arestas amostradas
+    refined: list[tuple[float, float, bool]] = []
+    n = len(samples)
+    for i in range(n):
+        p = samples[i]
+        q = samples[(i + 1) % n]
+        vp = names[i]
+        vq = names[(i + 1) % n]
+        refined.append((p[0], p[1], vp))
+        if vp != vq:
+            lo, hi = 0.0, 1.0
+            for _ in range(7):
+                mid = (lo + hi) / 2
+                mx = p[0] + (q[0] - p[0]) * mid
+                my = p[1] + (q[1] - p[1]) * mid
+                vm = bool(valid_fn(mx, my))
+                if vm == vp:
+                    lo = mid
+                else:
+                    hi = mid
+            b = (p[0] + (q[0] - p[0]) * hi, p[1] + (q[1] - p[1]) * hi)
+            refined.append((b[0], b[1], vq))
+    # junta runs válidos circulares
+    runs: list[list[tuple[float, float]]] = []
+    cur: list[tuple[float, float]] = []
+    for x, y, ok in refined:
+        if ok:
+            cur.append((x, y))
+        else:
+            if len(cur) >= 2:
+                runs.append(cur)
+            cur = []
+    if len(cur) >= 2:
+        runs.append(cur)
+    # se o laço começa e termina válidos, une o primeiro e o último trecho
+    if refined and refined[0][2] and refined[-1][2] and len(runs) >= 2:
+        first = runs[0]
+        last = runs[-1]
+        if math.hypot(first[0][0] - refined[0][0], first[0][1] - refined[0][1]) < 1e-6 and \
+           math.hypot(last[-1][0] - refined[-1][0], last[-1][1] - refined[-1][1]) < 1e-6:
+            runs = [last + first] + runs[1:-1]
+    return [r for r in runs if len(r) >= 2]
+
+
+def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    """D4: desbaste 3D por níveis Z — região = fronteira/bruto menos seção da peça com sobremetal."""
+    doc, setup, tool, params, ctx, heights, mesh, origin = ws.prepare(operation, doc)
+    passes_cfg = params.get("passes", {})
+    geom_cfg = params.get("geometry", {})
+    linking = params.get("linking", {})
+    stock_s = max(0.0, float(passes_cfg.get("stock_3d", 0.0) or 0.0))
+    cutter = base.cutter_from_tool(tool, stock_s)
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta do desbaste 3D tem diâmetro zero.")
+    pct = float(passes_cfg.get("rough_stepover", 50.0) or 50.0)
+    if not (1.0 <= pct <= 90.0):
+        raise ToolpathError("O passo do desbaste 3D precisa estar entre 1% e 90% do diâmetro da ferramenta.")
+    stepover = max(0.2, 2.0 * tool_radius * pct / 100.0)
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    top = float(heights["top"])
+    bottom_param = float(heights["bottom"])
+    bottom_safe = max(mesh.zmin + stock_s, bottom_param + stock_s) if bottom_param <= mesh.zmin + 1e-6 else min(bottom_param, mesh.zmax)
+    if top - bottom_safe <= 1e-9:
+        bottom_safe = mesh.zmin + stock_s
+    if top <= bottom_safe + 1e-9:
+        top = mesh.zmax
+    levels_main = tpv._depth_levels(top, bottom_safe, multiple, max_stepdown)
+    levels_all = set(round(float(z), 4) for z in levels_main)
+    for zf in _flat_z_levels(mesh, stock_s):
+        if bottom_safe - 1e-3 <= zf <= top + 1e-3:
+            levels_all.add(round(zf, 4))
+    levels = sorted(levels_all, reverse=True)
+    clearance = float(heights["clearance"])
+    retract = float(heights["retract"])
+    direction = str(geom_cfg.get("direction", "climb") or "climb")
+    boundary_regs = ws.boundary_regions(operation, setup, ctx, params, tool_radius, doc)
+    min_x, max_x, min_y, max_y = ws.regions_bounds(boundary_regs)
+    helix_d = max(1.0, float(linking.get("helix_diameter", 6.0) or 6.0))
+    helix_r = max(0.3, min(tool_radius * 0.5, helix_d / 2.0, stepover * 0.45))
+    ramp_height = max(0.5, min(max_stepdown if max_stepdown > 0 else 2.0, 3.0))
+    moves: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    cut_length = 0.0
+    total_loops = 0
+    passes_count = 0
+    initialized = False
+
+    def drop_real(x: float, y: float) -> float:
+        return base.effective_to_real(base.drop_cutter(mesh, cutter, x, y), stock_s)
+
+    def valid_at(z: float, x: float, y: float) -> bool:
+        if not ws.point_in_regions(x, y, boundary_regs):
+            return False
+        return z >= drop_real(x, y) - 1e-3
+
+    cache_loops: dict[float, tuple[list[list[tuple[float, float]]], list[int]]] = {}
+
+    def void_and_island_loops(z: float):
+        key = round(z, 4)
+        if key in cache_loops:
+            return cache_loops[key]
+        loops, _w = _mesh_section_loops(mesh, z, 0.0, 90.0)
+        if not loops:
+            cache_loops[key] = ([], [])
+            return ([], [])
+        areas = [abs(tpv._signed_area(lp)) for lp in loops]
+        info = []
+        for i, lp in enumerate(loops):
+            cx = sum(p[0] for p in lp) / len(lp)
+            cy = sum(p[1] for p in lp) / len(lp)
+            depth = 0
+            for j, other in enumerate(loops):
+                if i == j or areas[j] <= areas[i] + 1e-6:
+                    continue
+                if tpv._point_in_polygon((cx, cy), other):
+                    depth += 1
+            info.append((areas[i], depth))
+        cache_loops[key] = (loops, [d for _a, d in info])
+        return cache_loops[key]
+
+    def add_rapid(x: float, z: float, y: float = 0.0) -> None:
+        moves.append({"type": "rapid", "x": round(float(x), 4), "y": round(float(y), 4), "z": round(float(z), 4)})
+
+    for z in levels:
+        candidates: list[list[tuple[float, float]]] = []
+        # Seções da peça no nível: paredes de vazios (ímpares) e ilhas (pares >= 2).
+        loops_z, depths_z = void_and_island_loops(z)
+        has_void = any((depth % 2) == 1 for depth in depths_z)
+        outer_extra = (min_x < mesh.xmin - 1e-3 or max_x > mesh.xmax + 1e-3
+                       or min_y < mesh.ymin - 1e-3 or max_y > mesh.ymax + 1e-3)
+        # Sem vazios nem bruto sobrando, verifica rapidamente se há alguma região válida
+        # no nível (ex.: abaixo do fundo de uma cavidade o bloco é sólido).
+        if not has_void and not outer_extra:
+            coarse_ok = False
+            for i in range(11):
+                gx = min_x + (max_x - min_x) * i / 10.0
+                for j in range(11):
+                    gy = min_y + (max_y - min_y) * j / 10.0
+                    if valid_at(z, gx, gy):
+                        coarse_ok = True
+                        break
+                if coarse_ok:
+                    break
+            if not coarse_ok:
+                continue
+        # Offsets a partir da fronteira/bruto (Lote 0): usados para desbaste externo
+        # ou quando o bruto é maior que a peça; em cavidades fechadas os offsets dos
+        # vazios já cobrem a região.
+        if not has_void or outer_extra:
+            for reg in boundary_regs:
+                for outer in [reg["outer_eff"]] + list(reg.get("islands_eff", [])):
+                    d = 0.0
+                    for _k in range(500):
+                        try:
+                            lp = tpv.offset_contour(outer, -d) if d > 0.0 else list(outer)
+                        except ToolpathError:
+                            break
+                        if len(lp) < 3 or abs(tpv._signed_area(lp)) <= 1e-6:
+                            break
+                        candidates.append(lp)
+                        d += stepover
+        for lp, depth in zip(loops_z, depths_z):
+            if depth % 2 == 1:
+                try:
+                    base_lp = tpv.offset_contour(lp, -(tool_radius + stock_s + 0.05))
+                except ToolpathError:
+                    continue
+                d = 0.0
+                for _k in range(500):
+                    try:
+                        cand = tpv.offset_contour(base_lp, -d) if d > 0.0 else base_lp
+                    except ToolpathError:
+                        break
+                    if len(cand) < 3 or abs(tpv._signed_area(cand)) <= 1e-6:
+                        break
+                    candidates.append(cand)
+                    d += stepover
+            elif depth >= 2:
+                try:
+                    base_lp = tpv.offset_contour(lp, tool_radius + stock_s + 0.05)
+                except ToolpathError:
+                    continue
+                # Limita a expansão ao contorno pai (vazio que contém a ilha).
+                cx = sum(p[0] for p in lp) / len(lp)
+                cy = sum(p[1] for p in lp) / len(lp)
+                parent = None
+                parent_area = float("inf")
+                for lp2, d2 in zip(loops_z, depths_z):
+                    if d2 != depth - 1:
+                        continue
+                    try:
+                        a2 = abs(tpv._signed_area(lp2))
+                    except Exception:
+                        continue
+                    if a2 < parent_area and tpv._point_in_polygon((cx, cy), lp2):
+                        parent = lp2
+                        parent_area = a2
+                if parent is not None:
+                    pxs = [q[0] for q in parent]
+                    pys = [q[1] for q in parent]
+                    pxmin, pxmax, pymin, pymax = min(pxs), max(pxs), min(pys), max(pys)
+                else:
+                    pxmin, pxmax, pymin, pymax = min_x, max_x, min_y, max_y
+                d = 0.0
+                for _k in range(200):
+                    try:
+                        cand = tpv.offset_contour(base_lp, d) if d > 0.0 else base_lp
+                    except ToolpathError:
+                        break
+                    if len(cand) < 3:
+                        break
+                    xs = [p[0] for p in cand]
+                    ys = [p[1] for p in cand]
+                    if (min(xs) < pxmin - 0.5 or max(xs) > pxmax + 0.5
+                            or min(ys) < pymin - 0.5 or max(ys) > pymax + 0.5):
+                        break
+                    candidates.append(cand)
+                    d += stepover
+        runs_this_level: list[list[tuple[float, float]]] = []
+        for lp in candidates:
+            runs = _clip_loop_valid(lp, lambda x, y, zz=z: valid_at(zz, x, y),
+                                    step=max(0.1, min(0.8, stepover / 3.0)))
+            for run in runs:
+                if len(run) >= 2:
+                    runs_this_level.append(run)
+        if not runs_this_level:
+            continue
+        passes_count += 1
+        first_run_level = True
+        for run in runs_this_level:
+            sx, sy = run[0]
+            if not initialized:
+                add_rapid(sx, clearance, sy)
+                initialized = True
+            add_rapid(sx, retract, sy)
+            # Entrada helicoidal no primeiro trecho do nível.
+            if first_run_level:
+                first_run_level = False
+                cx, cy = run[len(run) // 2][0], run[len(run) // 2][1]
+                if not valid_at(z, cx, cy):
+                    cx, cy = sx, sy
+                # começa na borda da hélice
+                z_entry = min(retract, z + ramp_height)
+                hx, hy = cx + helix_r, cy
+                add_rapid(hx, retract, hy)
+                if retract > z_entry + 1e-9:
+                    moves.append({"type": "plunge", "x": round(hx, 4), "y": round(hy, 4), "z": round(z_entry, 4)})
+                turns = 1.5
+                steps = 24
+                for i in range(1, steps + 1):
+                    frac = i / steps
+                    ang = 2.0 * math.pi * turns * frac
+                    px, py = cx + helix_r * math.cos(ang), cy + helix_r * math.sin(ang)
+                    pz = z_entry + (z - z_entry) * frac
+                    moves.append({"type": "ramp", "x": round(px, 4), "y": round(py, 4), "z": round(pz, 4)})
+                    cut_length += math.hypot(px - hx, py - hy)
+                    hx, hy = px, py
+                # liga ao início do trecho (já no nível z, em avanço)
+                moves.append({"type": "cut", "x": round(sx, 4), "y": round(sy, 4), "z": round(z, 4)})
+                cut_length += math.hypot(sx - hx, sy - hy)
+            else:
+                moves.append({"type": "plunge", "x": round(sx, 4), "y": round(sy, 4), "z": round(z, 4)})
+            prev = (sx, sy)
+            for qx, qy in run[1:]:
+                moves.append({"type": "cut", "x": round(qx, 4), "y": round(qy, 4), "z": round(z, 4)})
+                cut_length += math.hypot(qx - prev[0], qy - prev[1])
+                prev = (qx, qy)
+            moves.append({"type": "retract", "x": round(prev[0], 4), "y": round(prev[1], 4), "z": round(retract, 4)})
+            total_loops += 1
+    if not initialized:
+        raise ToolpathError("Nenhum percurso de desbaste 3D foi gerado (região vazia ou altura inválida).")
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", [])) + warnings
+    flute = float(tool.get("flute_length", 0.0) or 0.0)
+    depth = max(0.0, top - bottom_safe)
+    if flute > 0.0 and depth > flute + 1e-9:
+        warnings.append(
+            f"A profundidade do desbaste 3D ({depth:.2f} mm) passa do comprimento de corte da ferramenta ({flute:.2f} mm)."
+        )
+    return {
+        "kind": "mill_3d_roughing", "moves": moves, "warnings": warnings,
+        "levels": [round(z, 4) for z in levels], "passes": passes_count, "loops": total_loops,
+        "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
+        "cutter_kind": cutter.kind, "stock_allowance": stock_s,
+    }

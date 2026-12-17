@@ -240,5 +240,83 @@ class Mill3DBaseTest(unittest.TestCase):
         self.assertTrue(r_conv["ok"], r_conv.get("error"))
         self.assertNotEqual(r_conv["moves"][:8], res["moves"][:8])
 
+    def test_d4_level_roughing_cavity_with_island(self):
+        # Bloco 40x30x20 com cavidade 30x20x10 (fundo z=-10) e ilha central 6x6.
+        base = Part.makeBox(40.0, 30.0, 20.0, App.Vector(-20.0, -15.0, -20.0))
+        pocket = Part.makeBox(30.0, 22.0, 10.0, App.Vector(-15.0, -11.0, -10.0))
+        island = Part.makeBox(6.0, 6.0, 10.1, App.Vector(-3.0, -3.0, -10.1))
+        shape = base.cut(pocket).fuse(island)
+        self.box.Shape = shape
+        self.setup.StockMode = "FixedBox"
+        self.setup.StockLength = 40.0
+        self.setup.StockWidth = 30.0
+        self.setup.StockHeight = 20.0
+        self.doc.recompute()
+        tool_d = {"type": "flat_end_mill", "diameter": 6.0, "corner_radius": 0.0, "flute_length": 30.0,
+                  "overall_length": 80.0, "shank_diameter": 6.0, "flutes": 4, "number": 2, "name": "EM-6 3D"}
+        tool_data = models.normalize_tool(tool_d)
+        tool3 = camdoc.add_tool(self.doc, tool_data, self.job, setup=self.setup)
+        params = opp.default_parameters(tool3.Proxy.get_tool_data(tool3), tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({"rough_stepover": 40.0, "max_stepdown": 4.0, "multiple_depths": True,
+                                 "stock_3d": 0.5, "tolerance": 0.05})
+        params["geometry"].update({"boundary_mode": "stock", "tool_position": "inside"})
+        op = camdoc.add_operation(self.doc, "mill_3d_roughing", job=self.job, setup=self.setup,
+                                  tool=tool3, parameters=params)
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        moves = res["moves"]
+        cuts = [m for m in moves if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        self.assertTrue(any(m["type"] == "ramp" for m in moves), moves[:30])
+        # Rampa helicoidal desce até o nível de corte.
+        ramp = [m for m in moves if m["type"] == "ramp"]
+        self.assertLess(min(m["z"] for m in ramp), max(m["z"] for m in ramp) - 0.5)
+        # Sem invasão: usando a ferramenta efetiva com sobremetal, z >= contato real.
+        ctx = tpv.stock_context_for_setup(self.setup)
+        origin = [ctx["origin_x"], ctx["origin_y"], ctx["origin_z"]]
+        mesh = m3base.tessellate_shape(self.box.Shape, origin=origin, tolerance=0.25)
+        cutter = m3base.cutter_from_tool(tool3.Proxy.get_tool_data(tool3), 0.5)
+        for m in cuts[:400]:
+            z_touch = m3base.effective_to_real(m3base.drop_cutter(mesh, cutter, m["x"], m["y"]), 0.5)
+            self.assertGreaterEqual(m["z"], z_touch - 0.02, (m, z_touch))
+        # Sem sobra acima do sobremetal: pontos válidos no interior da cavidade (longe de
+        # paredes e da ilha) cobertos por algum corte em nível <= z, com passo radial.
+        cut_xy = [(m["x"], m["y"], m["z"]) for m in cuts]
+        # amostra no plano médio da cavidade em z=-2 (deve ser removido pelo nível -3.9 ou abaixo)
+        # e verifica cobertura XY por cortes com z <= -1.0.
+        low_xy = [(x, y) for x, y, z in cut_xy if z <= -1.0]
+        self.assertTrue(low_xy)
+        for ix in range(-5, 6):
+            for iy in range(-3, 4):
+                x = ix * 2.2
+                y = iy * 2.2
+                if abs(x) <= 6.5 and abs(y) <= 6.5:
+                    continue  # ilha expandida (raio 3 + sobremetal 0.5)
+                if not (-11.0 <= x <= 11.0 and -7.0 <= y <= 7.0):
+                    continue  # dentro da região segura da cavidade (parede em ±15/±11)
+                d = min(math.hypot(x - px, y - py) for px, py in low_xy)
+                self.assertLessEqual(d, 3.2, (x, y, d))
+        # O fundo não é cortado abaixo de fundo + sobremetal (-9.5).
+        self.assertGreaterEqual(min(m["z"] for m in cuts), -9.5 - 0.05)
+        # Parâmetros afetam a trajetória: stepover (%) e sobremetal mudam níveis/percursos.
+        p2 = opp.merge_parameters(params)
+        p2["passes"]["rough_stepover"] = 20.0
+        op.Proxy.set_parameters(op, p2)
+        r2 = tpv.generate_operation(op)
+        self.assertTrue(r2["ok"], r2.get("error"))
+        self.assertNotEqual(len(r2["moves"]), len(moves))
+        p2 = opp.merge_parameters(params)
+        p2["passes"]["stock_3d"] = 0.0
+        op.Proxy.set_parameters(op, p2)
+        r0 = tpv.generate_operation(op)
+        self.assertTrue(r0["ok"], r0.get("error"))
+        self.assertLess(min(m["z"] for m in r0["moves"] if m["type"] == "cut"), -9.5)
+        p2 = opp.merge_parameters(params)
+        p2["passes"]["max_stepdown"] = 2.0
+        op.Proxy.set_parameters(op, p2)
+        r3 = tpv.generate_operation(op)
+        self.assertTrue(r3["ok"], r3.get("error"))
+        self.assertGreater(r3["passes"], res["passes"])
+
 if __name__ == "__main__":
     unittest.main()
