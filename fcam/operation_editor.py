@@ -2618,7 +2618,7 @@ class OperationDialog(QtWidgets.QDialog):
         pform = getattr(self, "_passes_form", None)
         self._set_row_visible(pform, getattr(self, "pass_direction_combo", None), is_face)
         self._set_row_visible(pform, getattr(self, "pass_mode_combo", None), is_face or is_3d_parallel or is_3d_scallop or is_3d_horizontal or is_3d_rest)
-        self._set_row_visible(pform, getattr(self, "stepover_spin", None), is_face or is_pocket or is_3d_parallel or is_3d_scallop or is_3d_horizontal or is_3d_rest)
+        self._set_row_visible(pform, getattr(self, "stepover_spin", None), is_face or is_pocket or is_3d_parallel or is_3d_horizontal or is_3d_rest)
         self._set_row_visible(pform, getattr(self, "stepover_min_spin", None), is_pocket)
         self._set_row_visible(pform, getattr(self, "stepover_max_spin", None), is_pocket)
         self._set_row_visible(pform, getattr(self, "pocket_pattern_combo", None), is_pocket)

@@ -220,12 +220,59 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
 
     # divide os segmentos por finalidade visual, já em coordenadas globais
     grouped: dict[str, list[Any]] = {}
+    import math as _math
+
     previous = moves[0]
     for move in moves[1:]:
         group_name = _GROUP_LABELS.get(str(move.get("type", "cut")), "Corte")
         try:
             start = App.Vector(float(previous["x"]) + ox, float(previous["y"]) + oy, float(previous["z"]) + oz)
             end = App.Vector(float(move["x"]) + ox, float(move["y"]) + oy, float(move["z"]) + oz)
+            arc = str(move.get("arc", "")) or str(move.get("type", "")) if str(move.get("type", "")) in ("arc_cw", "arc_ccw") else str(move.get("arc", ""))
+            if arc and ("i" in move or "j" in move or "k" in move):
+                # Prévia de arco: lathe usa I (X/raio) e K (Z); fresamento usa I,J (X,Y).
+                i_off = float(move.get("i", 0.0) or 0.0)
+                j_off = float(move.get("j", 0.0) or 0.0)
+                k_off = float(move.get("k", 0.0) or 0.0)
+                if abs(k_off) > 1e-12:
+                    cvec = App.Vector(start.x + i_off, start.y, start.z + k_off)
+                    v0 = (start - cvec)
+                    v1 = (end - cvec)
+                    p0 = (v0.x, v0.z)
+                    p1 = (v1.x, v1.z)
+                    def mkpt(a, b):
+                        return App.Vector(cvec.x + a, start.y, cvec.z + b)
+                else:
+                    cvec = App.Vector(start.x + i_off, start.y + j_off, start.z)
+                    v0 = (start - cvec)
+                    v1 = (end - cvec)
+                    p0 = (v0.x, v0.y)
+                    p1 = (v1.x, v1.y)
+                    def mkpt(a, b):
+                        return App.Vector(cvec.x + a, cvec.y + b, start.z)
+                a0 = _math.atan2(p0[1], p0[0])
+                a1 = _math.atan2(p1[1], p1[0])
+                radius = _math.hypot(p0[0], p0[1])
+                ccw = arc in ("arc_ccw", "ccw", "G03")
+                if radius > 1e-9:
+                    if ccw:
+                        while a1 <= a0 + 1e-9:
+                            a1 += 2.0 * _math.pi
+                    else:
+                        while a1 >= a0 - 1e-9:
+                            a1 -= 2.0 * _math.pi
+                    n = max(6, int(_math.ceil(abs(a1 - a0) / (2.0 * _math.pi) * 48)))
+                    prev_pt = start
+                    for k in range(1, n + 1):
+                        ang = a0 + (a1 - a0) * k / n
+                        pt = mkpt(radius * _math.cos(ang), radius * _math.sin(ang))
+                        if k == n:
+                            pt = end
+                        if (pt - prev_pt).Length > 1e-7:
+                            grouped.setdefault(group_name, []).append(Part.makeLine(prev_pt, pt))
+                        prev_pt = pt
+                    previous = move
+                    continue
             if (end - start).Length > 1e-7:
                 grouped.setdefault(group_name, []).append(Part.makeLine(start, end))
         except Exception:

@@ -516,7 +516,6 @@ class ToolEditorDialog(QtWidgets.QDialog):
                 except ValueError:
                     return default
 
-            existing = rows[row] if False else None
             rows.append({
                 "material": str(material.currentData()),
                 "rpm": int(round(number(1))),
