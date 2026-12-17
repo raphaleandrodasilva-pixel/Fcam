@@ -237,6 +237,11 @@ _OCL_PROBE: bool | None = None
 _OCL_PROBE_DETAIL = ""
 
 
+def ocl_probe_state() -> bool | None:
+    """Resultado já conhecido do teste da OpenCamLib (None = ainda não testado)."""
+    return _OCL_PROBE
+
+
 def missing_ocl_warning() -> str:
     if _OCL_PROBE is False:
         return ("OpenCamLib instalada mas instável/indisponível neste ambiente: usando cálculo próprio "

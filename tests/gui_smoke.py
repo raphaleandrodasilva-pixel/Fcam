@@ -44,6 +44,9 @@ try:
 
     toolbar = ribbon_mod.ribbon_toolbar()
     assert toolbar is not None, "Faixa Fcam não montada ao ativar a bancada"
+    tasks_dock = window.findChild(QtWidgets.QDockWidget, "Tasks")
+    if tasks_dock is not None:
+        assert not tasks_dock.isVisible(), "painel Tasks nativo deve ficar oculto na bancada FCam"
     tabs = toolbar.findChild(QtWidgets.QTabWidget, "FcamRibbonTabs")
     assert tabs is not None and tabs.count() == 3, tabs.count() if tabs else None
     assert [tabs.tabText(i) for i in range(3)] == ["Fresamento", "Torneamento", "Fio (erosão)"]
@@ -373,8 +376,15 @@ try:
     })
     ops[0].Status = "Gerada"
     objects_before = [o.Name for o in doc.Objects]
-    verify_session = sim_verify.verify_position(ops[0], parent=window, ask_holder=False, install_events=False)
+    verify_session = sim_verify.verify_position(ops[0], parent=window, ask_holder=False, install_events=True)
     assert verify_session.info_bar is not None
+    assert verify_session._widget is not None and verify_session._event_installed
+    mid = verify_session.project((5.0, 0.0, 5.0))
+    assert mid is not None, "projeção do percurso deveria funcionar no viewport"
+    assert 0 <= mid[0] <= verify_session._widget.width()
+    assert 0 <= mid[1] <= verify_session._widget.height()
+    assert verify_session.pick_at_screen(mid[0], mid[1])
+    assert abs(verify_session.current_world[0] - 5.0) < 0.5 and abs(verify_session.current_world[2] - 5.0) < 0.5
     verify_session.set_point(2)
     txt = verify_session.info_text()
     for expected in (ops[0].Label, "Ponto 3/", "Corte", "X", "Y", "Z", "F", "S", "Sem colisão"):

@@ -146,6 +146,7 @@ class PathCollisionScanner:
                         res = simcol.check_tool_collision(
                             part, ctx.get("tool") or {}, tuple(pt["global"]),
                             family=str(ctx.get("family", "milling")), holder=ctx.get("holder"),
+                            check_cut=False, measure_distances=False,
                         )
                         for name in res.get("colliding", []):
                             if name in ("shank", "holder"):
@@ -192,117 +193,87 @@ def scan_session_path(session: Any) -> list[dict[str, Any]]:
         ctx["holder"] = session.holder
         return ctx
 
-    # material próprio para varredura (não interfere no material exibido)
+    base_mat = getattr(session, "material", None)
     scan_mat = None
     try:
-        if getattr(session, "material", None) is not None:
-            mat = session.material
-            if isinstance(mat, simmat.HeightmapRemoval):
-                stock_shape = session.stock_shape
-                if stock_shape is not None:
-                    scan_mat = simmat.HeightmapRemoval(stock_shape, resolution=getattr(mat, "resolution", 1.0))
-            elif isinstance(mat, simmat.LatheRemoval):
-                scan_mat = simmat.LatheRemoval(mat.cx, mat.cy, mat.face_z, mat.stock_radius,
-                                               mat.zmax, mat.zmin, resolution=getattr(mat, "resolution", 1.0))
+        if isinstance(base_mat, simmat.HeightmapRemoval):
+            stock_shape = getattr(session, "stock_shape", None)
+            if stock_shape is not None:
+                scan_mat = simmat.HeightmapRemoval(stock_shape, resolution=getattr(base_mat, "resolution", 1.0))
+        elif isinstance(base_mat, simmat.LatheRemoval):
+            mat = base_mat
+            scan_mat = simmat.LatheRemoval(mat.cx, mat.cy, mat.face_z, mat.stock_radius,
+                                           mat.zmax, mat.zmin, resolution=getattr(mat, "resolution", 1.0))
     except Exception:
         scan_mat = None
-    # aplica os mesmos pontos no material de varredura enquanto avança
     scanner = PathCollisionScanner(
         session.points, context_fn,
         part_shape=getattr(session, "part_shape", None), material=scan_mat,
         stride=max(1, len(getattr(session, "points", [])) // 220),
     )
-    if scan_mat is not None:
-        orig_scan = scanner.scan
+    if not isinstance(scan_mat, simmat.HeightmapRemoval) or not hasattr(scan_mat, "height_at"):
+        return scanner.scan()
 
-        def scan_with_material():
-            issues: list[dict[str, Any]] = []
-            # varredura sequencial para manter o bruto restante no ponto
-            prev = None
-            for i, pt in enumerate(scanner.points):
-                # aplica ponto ao material antes de checar colisões do próximo rápido
-                ctx = scanner.context_fn(i)
-                if isinstance(scan_mat, simmat.HeightmapRemoval):
-                    p = dict(pt)
-                    if prev is not None:
-                        p["prev_global"] = tuple(prev["global"])
-                    if str(pt.get("type", "cut")) not in ("rapid", "retract", "dwell"):
-                        scan_mat.apply_point(p, ctx, op_index=int(pt.get("source_op", 0) or 0))
-                # usa a lógica pontual com um scanner de 1 ponto para não repetir material
-                prev = pt
-            # Agora usa o scanner normal (o material já está no estado final; para
-            # o teste de rápido usa os pontos e o scanner padrão com material inicial).
-            return orig_scan()
-
-        # Para manter o bruto restante correto no rápido, refaz o scan com material
-        # aplicado até o ponto atual.
-    if scan_mat is not None and isinstance(scan_mat, simmat.HeightmapRemoval):
-        issues: list[dict[str, Any]] = []
-        scan_mat2 = simmat.HeightmapRemoval(session.stock_shape, resolution=getattr(session.material, "resolution", 1.0))
-        prev = None
-        for i, pt in enumerate(scanner.points):
-            ctx = scanner.context_fn(i)
-            # 1) rápido atravessando bruto restante (antes de remover o corte)
-            if prev is not None and scanner._rapid_crosses_stock(prev, pt, ctx):
-                # troca temporariamente material para o estado atual
-                old_mat = scanner.material
-                scanner.material = scan_mat2
-                cross = scanner._rapid_crosses_stock(prev, pt, ctx)
-                scanner.material = old_mat
-                if cross:
-                    issues.append({
-                        "point_index": i, "move_index": int(pt.get("move", 0)), "kind": "rapid",
-                        "label": "Rápido atravessa o bruto restante",
-                        "point": tuple(pt["global"]),
-                        "wcs": (pt.get("x", 0.0), pt.get("y", 0.0), pt.get("z", 0.0)),
-                        "source_op": int(pt.get("source_op", 0) or 0),
-                    })
-            # 2) colisão de haste/suporte no ponto
-            if i % scanner.stride == 0 or str(pt.get("type", "cut")) in ("rapid", "retract"):
-                colliding: list[str] = []
-                part = ctx.get("part_shape")
-                if part is not None:
-                    try:
-                        res = simcol.check_tool_collision(
-                            part, ctx.get("tool") or {}, tuple(pt["global"]),
-                            family=str(ctx.get("family", "milling")), holder=ctx.get("holder"),
-                        )
-                        colliding.extend([n for n in res.get("colliding", []) if n in ("shank", "holder")])
-                    except Exception:
-                        pass
-                old_mat = scanner.material
-                scanner.material = scan_mat2
+    # Percurso em mapa de alturas: aplica o material restante ponto a ponto
+    # (vetorizado) e verifica rápidos/haste/suporte. Evita recalcular a colisão
+    # de corte e o distanceToShape (desnecessários aqui).
+    issues: list[dict[str, Any]] = []
+    seen: set[tuple[int, str]] = set()
+    prev = None
+    scanner.material = scan_mat
+    for i, pt in enumerate(scanner.points):
+        if len(issues) >= scanner.max_issues:
+            break
+        ctx = scanner.context_fn(i)
+        mtype = str(pt.get("type", "cut"))
+        if prev is not None and scanner._rapid_crosses_stock(prev, pt, ctx):
+            key = (i, "rapid")
+            if key not in seen:
+                seen.add(key)
+                issues.append({
+                    "point_index": i, "move_index": int(pt.get("move", 0)), "kind": "rapid",
+                    "label": "Rápido atravessa o bruto restante",
+                    "point": tuple(pt["global"]),
+                    "wcs": (pt.get("x", 0.0), pt.get("y", 0.0), pt.get("z", 0.0)),
+                    "source_op": int(pt.get("source_op", 0) or 0),
+                })
+        if i % scanner.stride == 0 or mtype in ("rapid", "retract"):
+            colliding: list[str] = []
+            part = ctx.get("part_shape")
+            if part is not None:
                 try:
-                    for name in scanner._stock_collision_for_pose(ctx, pt):
-                        if name not in colliding:
+                    res = simcol.check_tool_collision(
+                        part, ctx.get("tool") or {}, tuple(pt["global"]),
+                        family=str(ctx.get("family", "milling")), holder=ctx.get("holder"),
+                        check_cut=False, measure_distances=False,
+                    )
+                    for name in res.get("colliding", []):
+                        if name in ("shank", "holder"):
                             colliding.append(name)
-                finally:
-                    scanner.material = old_mat
-                for name in colliding:
-                    issues.append({
-                        "point_index": i, "move_index": int(pt.get("move", 0)), "kind": name,
-                        "label": ("Haste colide com " if name == "shank" else "Suporte colide com ") + "bruto restante",
-                        "point": tuple(pt["global"]),
-                        "wcs": (pt.get("x", 0.0), pt.get("y", 0.0), pt.get("z", 0.0)),
-                        "source_op": int(pt.get("source_op", 0) or 0),
-                    })
-            # aplica o corte ao material restante
-            if str(pt.get("type", "cut")) not in ("rapid", "retract", "dwell"):
-                p = dict(pt)
-                if prev is not None:
-                    p["prev_global"] = tuple(prev["global"])
-                scan_mat2.apply_point(p, ctx, op_index=int(pt.get("source_op", 0) or 0))
-            prev = pt
-        # deduplica por (ponto, kind) e limita
-        out = []
-        seen = set()
-        for item in issues:
-            key = (item["point_index"], item["kind"])
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(item)
-            if len(out) >= 80:
-                break
-        return out
-    return scanner.scan()
+                except Exception:
+                    pass
+            for name in scanner._stock_collision_for_pose(ctx, pt):
+                if name not in colliding:
+                    colliding.append(name)
+            for name in colliding:
+                key = (i, name)
+                if key in seen:
+                    continue
+                seen.add(key)
+                target = "peça" if part is not None else "bruto restante"
+                issues.append({
+                    "point_index": i, "move_index": int(pt.get("move", 0)), "kind": name,
+                    "label": ("Haste colide com " if name == "shank" else "Suporte colide com ") + target,
+                    "point": tuple(pt["global"]),
+                    "wcs": (pt.get("x", 0.0), pt.get("y", 0.0), pt.get("z", 0.0)),
+                    "source_op": int(pt.get("source_op", 0) or 0),
+                })
+                if len(issues) >= scanner.max_issues:
+                    break
+        if mtype not in ("rapid", "retract", "dwell"):
+            p = dict(pt)
+            if prev is not None:
+                p["prev_global"] = tuple(prev["global"])
+            scan_mat.apply_point(p, ctx, op_index=int(pt.get("source_op", 0) or 0))
+        prev = pt
+    return issues

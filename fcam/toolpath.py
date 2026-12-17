@@ -445,6 +445,12 @@ def _edge_index_ref(shape: Any, obj_name: str, edge_list: list[Any], edge: Any) 
     return None
 
 
+def is_open_chain(contour: Any) -> bool:
+    """True quando a seleção foi feita explicitamente como cadeia aberta."""
+    return bool(isinstance(contour, dict) and (
+        str(contour.get("chain_mode", "") or "") == "open" or bool(contour.get("open_chain"))))
+
+
 def expand_chain_refs(doc: Any, refs: list[Any]) -> list[list[str]]:
     """Expande uma aresta clicada sozinha no laço planar completo da face.
 
@@ -1437,7 +1443,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     origin_x = float(ctx.get("origin_x", 0.0))
     origin_y = float(ctx.get("origin_y", 0.0))
     origin_z = float(ctx.get("origin_z", 0.0))
-    chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
+    chains = resolve_chains(doc, refs, origin_z=origin_z, expand=not is_open_chain(contour))
     heights = op.resolved_heights(params, ctx, setup)
     clearance = float(heights["clearance"])
     retract = float(heights["retract"])
@@ -2341,7 +2347,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 raise ToolpathError(
                     "Fronteira = Seleção sem geometria. Na aba Geometria, selecione faces, arestas fechadas ou um sketch."
                 )
-            chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
+            chains = resolve_chains(doc, refs, origin_z=origin_z, expand=not is_open_chain(contour))
             for chain in chains:
                 if not chain.get("closed"):
                     warnings.append("Contorno aberto da fronteira foi ignorado (a fronteira precisa ser fechada).")
@@ -2546,9 +2552,71 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
     origin_x = float(ctx.get("origin_x", 0.0))
     origin_y = float(ctx.get("origin_y", 0.0))
     origin_z = float(ctx.get("origin_z", 0.0))
-    chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
+    chains = resolve_chains(doc, refs, origin_z=origin_z, expand=not is_open_chain(contour))
     warnings: list[str] = []
     regions: list[dict[str, Any]] = []
+    boundary_side = str((geometry or {}).get("boundary_side", "inside") or "inside") if isinstance(geometry, dict) else "inside"
+
+    if boundary_side == "outside":
+        # Bolsão/Adaptive "Fora da área": a seleção vira ilha protegida e a
+        # usinagem ocorre ao redor dela, dentro da fronteira do bruto.
+        islands_out: list[list[tuple[float, float]]] = []
+        floor_z_out: float | None = None
+        for chain in chains:
+            if not chain.get("closed"):
+                warnings.append("Fora da área: contorno aberto foi ignorado (selecione contornos fechados).")
+                continue
+            pts_is = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+            if len(pts_is) < 3 or abs(_signed_area(pts_is)) < 1e-6:
+                warnings.append("Fora da área: contorno degenerado foi ignorado.")
+                continue
+            islands_out.append(pts_is)
+            if floor_z_out is None and chain.get("source") == "face":
+                try:
+                    floor_z_out = float(chain.get("z_global", 0.0)) - origin_z
+                except Exception:
+                    pass
+        if not islands_out:
+            raise ToolpathError("Fora da área: selecione uma face ou contorno fechado que será a ilha protegida.")
+        outer_poly: list[tuple[float, float]] | None = None
+        stock_boundary = geometry.get("stock_boundary") if isinstance(geometry, dict) else None
+        sb_refs = stock_boundary.get("refs") if isinstance(stock_boundary, dict) else None
+        if sb_refs:
+            try:
+                sb_chains = resolve_chains(doc, sb_refs, origin_z=origin_z, expand=True)
+                candidates: list[list[tuple[float, float]]] = []
+                for ch in sb_chains:
+                    if not ch.get("closed"):
+                        continue
+                    poly_sb = [(px - origin_x, py - origin_y) for px, py in ch.get("points", [])]
+                    if len(poly_sb) >= 3 and abs(_signed_area(poly_sb)) > 1e-6:
+                        candidates.append(poly_sb)
+                if candidates:
+                    outer_poly = max(candidates, key=lambda p: abs(_signed_area(p)))
+            except ToolpathError as exc:
+                warnings.append(f"Fronteira do bruto selecionada não pôde ser lida: {exc}")
+        if outer_poly is None:
+            setup = getattr(operation, "Setup", None)
+            if setup is not None:
+                xmin, xmax, ymin, ymax = _stock_xy_bounds_wcs(setup, ctx)
+                outer_poly = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+            else:
+                xs = [p[0] for lp in islands_out for p in lp]
+                ys = [p[1] for lp in islands_out for p in lp]
+                margin = 10.0
+                outer_poly = [(min(xs) - margin, min(ys) - margin), (max(xs) + margin, min(ys) - margin),
+                              (max(xs) + margin, max(ys) + margin), (min(xs) - margin, max(ys) + margin)]
+        # Remove ilhas totalmente fora do contorno externo.
+        kept = []
+        for isl in islands_out:
+            if all(_point_in_polygon(pt, outer_poly) for pt in isl):
+                kept.append(isl)
+            else:
+                warnings.append("Fora da área: ilha fora da fronteira do bruto foi ignorada.")
+        if not kept:
+            raise ToolpathError("Fora da área: nenhuma ilha ficou dentro da fronteira do bruto.")
+        regions.append({"boundary": outer_poly, "islands": kept, "floor_z": floor_z_out})
+        return regions, warnings
 
     def add_face_region(chain: dict[str, Any]) -> None:
         pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
@@ -2682,6 +2750,8 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     plans: list[dict[str, Any]] = []
 
     for region_index, region in enumerate(regions):
+        report_progress(18 + int(55 * region_index / max(1, len(regions))),
+                        f"Calculando cavidade {region_index + 1}/{len(regions)}…")
         prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
         boundary = _apply_smoothing(list(region["boundary"]), tolerance, smoothing, True)
         islands = [_apply_smoothing(list(isl), tolerance, smoothing, True) for isl in region.get("islands", [])]
@@ -2912,6 +2982,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                     total_loops += 1
                     z_from = z
 
+    report_progress(84, "Emitindo movimentos da cavidade…")
     if not initialized:
         raise ToolpathError("Nenhum percurso de cavidade foi gerado.")
     if last_z < retract - 1e-9:
@@ -3461,11 +3532,35 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     return result
 
 
+_PROGRESS_CB: Any = None
+
+
+def set_progress_callback(callback: Any) -> None:
+    """Registra callback opcional ``fn(percentual: int, mensagem: str)`` da geração."""
+    global _PROGRESS_CB
+    _PROGRESS_CB = callback
+
+
+def report_progress(percent: int, message: str = "") -> None:
+    cb = _PROGRESS_CB
+    if cb is None:
+        return
+    try:
+        cb(max(0, min(100, int(percent))), str(message))
+    except Exception:
+        pass
+
+
 def generate_operation(operation: Any) -> dict[str, Any]:
     """Gera e grava a trajetória na operação; nunca levanta exceção."""
     doc = operation.Document
     try:
         kind = str(getattr(operation, "Kind", ""))
+        report_progress(4, "Preparando operação…")
+        try:
+            report_progress(8, "Resolvendo geometria e parâmetros…")
+        except Exception:
+            pass
         if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot"):
             result = generate_contour_toolpath(operation, doc)
         elif kind == "mill_face":
@@ -3530,6 +3625,7 @@ def generate_operation(operation: Any) -> dict[str, Any]:
                     result["backend"] = "opencamlib"
             except Exception:
                 pass
+        report_progress(92, "Gravando trajetória na operação…")
         operation.ToolpathJson = json.dumps(result, ensure_ascii=False)
         operation.Status = "Gerada"
         if kind == "mill_drill":
@@ -3550,6 +3646,7 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             msg += " — aviso: " + result["warnings"][0]
         operation.StatusMessage = msg
         doc.recompute()
+        report_progress(100, "Trajetória gerada.")
         return {"ok": True, **result}
     except ToolpathError as exc:
         operation.ToolpathJson = "[]"

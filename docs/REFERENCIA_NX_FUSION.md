@@ -39,15 +39,32 @@ para os conceitos de geometria/limite das operações.
   boundary**, **tool center on boundary** ou **tool outside boundary**.
 - **Geometry Selections**: Open Chain, Closed Chain, Silhouette, Hole Faces,
   Faces etc.; cada item aparece como seleção editável (com X para limpar).
+- **Pockets/roughing**: o lado escolhido define onde a região é recortada:
+  dentro da área (o contorno/face vira cavidade) ou fora da área (a
+  face/contorno vira ilha protegida e a usinagem fica ao redor, no bruto).
+
+## Tolerâncias (`pdf/nx_cam_apostila_completa.pdf`, seção de métodos)
+
+- O material cita **Intol/Outtol = Tolerância Cordal** (precisão das
+  interpolações/raios) e `sobre-metal + tolerâncias` por método de usinagem.
+- Menciona ainda **tolerância de 0,03 mm** em usinagem aeronáutica e valores
+  menores para acabamento; no FCam o Setup guarda **tolerância de acabamento
+  (0,01 mm)** e **de desbaste (0,03 mm)**, e cada operação pode sobrescrever
+  o valor (Bolsão, Adaptive e Desbaste 3D herdam a de desbaste; contorno,
+  Facear e demais usam a de acabamento).
 
 ## Correspondência no FCam
 
 - Janela de seleção (`ContourSelectionBar`): lista **Conjunto | Tipo |
-  Seleção | Itens** com contorno fechado, cadeia aberta, face, sketch e furos;
-  filtro por tipo; lado **Fora/Dentro/Sobre**; sentido de corte; e para Facear/3D
-  **Fronteira (Bruto/Seleção)** + **Posição da ferramenta (Dentro/Centro/Fora)**.
+  Seleção | Itens** com **contorno fechado (cadeia fechada)**, **cadeia
+  aberta**, face, sketch e furos; filtro por tipo; lado **Fora/Dentro/Sobre**;
+  sentido de corte; **Lado da boundary (Dentro da área / Fora da área)** para
+  Bolsão/Adaptive; e para Facear/3D **Fronteira (Bruto/Seleção)** + **Posição
+  da ferramenta (Dentro/Centro/Fora)**. No modo **Cadeia aberta**, uma aresta
+  única não é expandida em laço fechado.
 - Já existentes no painel: `side`, `direction`, `boundary_mode`,
-  `tool_position`, `boundary_offset` e contorno do bruto da cavidade.
-- Ainda não implementados como campos próprios: **Cut Area + Wall Geometry
-  (Automática)**, **Check/Avoid**, **Trim Boundary** separada e **Blank
-  Distance/Floor Stock** específicos de Face Milling NX.
+  `tool_position`, `boundary_offset`, `boundary_side` e contorno do bruto da
+  cavidade.
+- Implementados também: **Cut Area**, **Wall Geometry (Automática)**, **Check/
+  Avoid**, **Trim Boundary**, **Blank Distance**, **Floor Stock** e
+  **Wall Stock** em `fcam/toolpath.py`/`fcam/mill3d/workspace.py`.

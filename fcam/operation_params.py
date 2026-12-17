@@ -139,6 +139,16 @@ TOOL_POSITIONS: dict[str, str] = {
     "outside": "Fora",
 }
 
+BOUNDARY_SIDES: dict[str, str] = {
+    "inside": "Dentro da área (cavidade)",
+    "outside": "Fora da área (face como ilha)",
+}
+
+# Operações de desbaste usam tolerância maior (0,03 mm típico) que acabamento (0,01 mm).
+ROUGHING_KINDS = {
+    "mill_pocket_2d", "mill_adaptive", "mill_3d_roughing", "mill_3d_rest",
+}
+
 DRILL_CYCLES: dict[str, str] = {
     "drill": "Furar (G81)",
     "chip_break": "Quebra-cavaco (G73)",
@@ -183,9 +193,10 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "side": "outside",
         "direction": "climb",
         "compensation": "off",
-    "boundary_mode": "stock",
-    "tool_position": "inside",
-    "boundary_offset": 0.0,
+        "boundary_mode": "stock",
+        "tool_position": "inside",
+        "boundary_offset": 0.0,
+        "boundary_side": "inside",
     },
     "cutting": {
         "preset": "Padrão",
@@ -473,6 +484,22 @@ def default_stock_context(height: float = 20.0) -> dict[str, float]:
     }
 
 
+def setup_tolerances(setup: Any | None = None) -> tuple[float, float]:
+    """Tolerâncias padrão do setup (acabamento, desbaste) em mm."""
+    def _val(name: str, default: float) -> float:
+        try:
+            v = float(getattr(setup, name, default) if setup is not None else default)
+            return v if math.isfinite(v) and v > 0.0 else default
+        except Exception:
+            return default
+    return _val("DefaultTolerance", 0.01), _val("RoughingTolerance", 0.03)
+
+
+def tolerance_for_kind(kind: str, setup: Any | None = None) -> float:
+    finish, rough = setup_tolerances(setup)
+    return rough if str(kind or "") in ROUGHING_KINDS else finish
+
+
 def default_parameters(tool: dict[str, Any] | None = None,
                        stock_context: dict[str, float] | None = None) -> dict[str, Any]:
     """Parâmetros iniciais; usa os dados de corte e a altura do estoque."""
@@ -648,6 +675,8 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
                        ("geometry", "boundary_mode"), ("geometry", "tool_position"),
                        ("linking", "lead_in_type"), ("linking", "lead_out_type"), ("linking", "ramp_type")):
         params[group][key] = str(params[group][key] or "none")
+    if params["geometry"].get("boundary_side") not in BOUNDARY_SIDES:
+        params["geometry"]["boundary_side"] = "inside"
     # Quando "saída igual à entrada" está marcada, o tipo de saída espelha o da entrada.
     if params["linking"]["lead_out_same_as_in"] and params["linking"]["lead_in_type"] in LEAD_TYPES:
         params["linking"]["lead_out_type"] = params["linking"]["lead_in_type"]
@@ -802,6 +831,8 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("Fronteira inválida.")
     if geometry.get("tool_position", "inside") not in TOOL_POSITIONS:
         errors.append("Posição da ferramenta na fronteira inválida.")
+    if geometry.get("boundary_side", "inside") not in BOUNDARY_SIDES:
+        errors.append("Lado da boundary inválido (dentro ou fora da área).")
     try:
         if not math.isfinite(float(geometry.get("boundary_offset", 0.0))):
             raise ValueError

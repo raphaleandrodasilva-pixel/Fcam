@@ -73,7 +73,8 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
         refs = contour.get("refs") if isinstance(contour, dict) else None
         if not refs:
             raise ToolpathError("Fronteira = Seleção sem geometria selecionada na aba Geometria.")
-        chains = tpv.resolve_chains(doc or operation.Document, refs, origin_z=float(ctx.get("origin_z", 0.0)), expand=True)
+        chains = tpv.resolve_chains(doc or operation.Document, refs, origin_z=float(ctx.get("origin_z", 0.0)),
+                                    expand=not tpv.is_open_chain(contour))
         ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
         for ch in chains:
             if not ch.get("closed"):

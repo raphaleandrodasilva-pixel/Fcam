@@ -705,6 +705,24 @@ class SetupDialog(QtWidgets.QDialog):
         self.op_type_combo.currentIndexChanged.connect(self._on_op_type_changed)
         form.addRow("Tipo de operação", self.op_type_combo)
 
+        tol_row = QtWidgets.QHBoxLayout()
+        tol_row.setSpacing(6)
+        self.tolerance_finish_spin = self._spin(0.001, 10.0, 3, 0.005, " mm")
+        self.tolerance_finish_spin.setToolTip(
+            "Tolerância cordal padrão para operações de acabamento (ex.: 0,01 mm). "
+            "O valor pode ser ajustado em cada operação."
+        )
+        self.tolerance_rough_spin = self._spin(0.001, 10.0, 3, 0.005, " mm")
+        self.tolerance_rough_spin.setToolTip(
+            "Tolerância cordal padrão para operações de desbaste (ex.: 0,03 mm). "
+            "Tolerâncias maiores deixam o cálculo mais rápido."
+        )
+        tol_row.addWidget(QtWidgets.QLabel("Acabamento"))
+        tol_row.addWidget(self.tolerance_finish_spin, 1)
+        tol_row.addWidget(QtWidgets.QLabel("Desbaste"))
+        tol_row.addWidget(self.tolerance_rough_spin, 1)
+        form.addRow("Tolerâncias (mm)", tol_row)
+
         self.machine_edit = self._line_edit("Ex.: Centro de usinagem 3 eixos / Torno CNC")
         self.machine_edit.textChanged.connect(self._on_changed)
         form.addRow("Máquina", self.machine_edit)
@@ -972,6 +990,8 @@ class SetupDialog(QtWidgets.QDialog):
                 "wire_thickness": 20.0, "wire_zero_z": 0.0, "wire_guide_upper": 30.0, "wire_guide_lower": -25.0,
                 "program": 1001,
                 "comment": self.name_edit.text(),
+                "tolerance_finish": 0.01,
+                "tolerance_rough": 0.03,
             }
         else:
             model = setup.Model
@@ -1002,6 +1022,8 @@ class SetupDialog(QtWidgets.QDialog):
                 "wire_guide_lower": float(getattr(setup, "WireGuideLowerZ", -25.0)),
                 "program": int(getattr(setup, "ProgramNumber", 1001) or 1001),
                 "comment": str(getattr(setup, "ProgramComment", "") or ""),
+                "tolerance_finish": op.setup_tolerances(setup)[0],
+                "tolerance_rough": op.setup_tolerances(setup)[1],
             }
             self.name_edit.setText(setup.Label)
         if model is not None:
@@ -1036,6 +1058,8 @@ class SetupDialog(QtWidgets.QDialog):
         self.bottom_offset_spin.setValue(values["bottom"])
         self.program_number_spin.setValue(values["program"])
         self.program_comment_edit.setText(values["comment"] or self.name_edit.text())
+        self.tolerance_finish_spin.setValue(values.get("tolerance_finish", 0.01))
+        self.tolerance_rough_spin.setValue(values.get("tolerance_rough", 0.03))
         self._setup_height_faces = {}
         self._apply_setup_height_specs(op.heights_from_setup(self._setup))
         self._origin_key = "custom"
@@ -1498,6 +1522,8 @@ class SetupDialog(QtWidgets.QDialog):
             setup.WireGuideLowerZ = float(self.wire_guide_lower_spin.value())
             setup.ProgramNumber = int(self.program_number_spin.value())
             setup.ProgramComment = self.program_comment_edit.text().strip()
+            setup.DefaultTolerance = float(self.tolerance_finish_spin.value())
+            setup.RoughingTolerance = float(self.tolerance_rough_spin.value())
             setup.Notes = self.notes_edit.toPlainText().strip()
             setup.DefaultHeightsJson = heights_json
             if old_heights_json is not None and old_heights_json != heights_json and self._job is not None:

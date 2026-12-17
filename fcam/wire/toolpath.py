@@ -237,7 +237,8 @@ def _wire_common(operation: Any, doc: Any | None, kind: str) -> dict[str, Any]:
     if not isinstance(geometry, dict):
         geometry = {}
     refs = _geometry_refs(geometry, "contour")
-    profiles = geo.resolve_profiles(doc, refs, ctx, label="contorno do fio")
+    profiles = geo.resolve_profiles(doc, refs, ctx, label="contorno do fio",
+                                    expand=not tpv.is_open_chain(geometry.get("contour")))
     main = profiles[0]
     passes_cfg = params.get("passes", {})
     linking = params.get("linking", {})
@@ -496,11 +497,14 @@ def _generate_4axis(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     up_refs = _geometry_refs(geometry, "upper_refs") or _geometry_refs(geometry, "upper")
     low_refs = _geometry_refs(geometry, "lower_refs") or _geometry_refs(geometry, "lower")
     if up_refs and low_refs:
-        up_prof = geo.resolve_profiles(doc, up_refs, ctx, label="perfil superior")[0]
-        low_prof = geo.resolve_profiles(doc, low_refs, ctx, label="perfil inferior")[0]
+        up_prof = geo.resolve_profiles(doc, up_refs, ctx, label="perfil superior",
+                                       expand=not tpv.is_open_chain(geometry.get("upper")))[0]
+        low_prof = geo.resolve_profiles(doc, low_refs, ctx, label="perfil inferior",
+                                        expand=not tpv.is_open_chain(geometry.get("lower")))[0]
     else:
         refs = _geometry_refs(geometry, "contour")
-        profiles = geo.resolve_profiles(doc, refs, ctx, label="perfis de 4 eixos")
+        profiles = geo.resolve_profiles(doc, refs, ctx, label="perfis de 4 eixos",
+                                        expand=not tpv.is_open_chain(geometry.get("contour")))
         if len(profiles) < 2:
             raise ToolpathError(
                 "4 eixos: selecione dois perfis fechados (inferior e superior) ou informe upper_refs/lower_refs."
@@ -634,7 +638,8 @@ def _generate_nocore(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     if not isinstance(geometry, dict):
         geometry = {}
     refs = _geometry_refs(geometry, "contour")
-    profiles = geo.resolve_profiles(doc, refs, ctx, label="contorno sem retalho")
+    profiles = geo.resolve_profiles(doc, refs, ctx, label="contorno sem retalho",
+                                    expand=not tpv.is_open_chain(geometry.get("contour")))
     main = profiles[0]
     if not main["closed"]:
         raise ToolpathError("Sem retalho (no-core): selecione um contorno fechado.")

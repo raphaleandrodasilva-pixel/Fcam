@@ -81,6 +81,8 @@ class CoinScene:
         self.entry = None
         self.switches: dict[str, Any] = {}
         self.nodes: dict[str, Any] = {}
+        self._colored_cache: dict[str, dict[str, Any]] = {}
+        self._tool_cache: dict[str, dict[str, Any]] = {}
         if coin is None or view is None:
             return
         try:
@@ -144,21 +146,31 @@ class CoinScene:
                          triangles: list[tuple[int, int, int]],
                          face_colors: list[tuple[float, float, float]],
                          transparency: float = 0.25, visible: bool = True) -> bool:
-        """Malha temporária com cor por face (material usinado / operações)."""
+        """Malha temporária com cor por face; reaproveita os nós quando a topologia não muda."""
         sw = self._switch(name)
         if sw is None:
             return False
         sep = sw.getChild(0)
-        self._clear_sep(sep)
         if not vertices or not triangles:
+            self._clear_sep(sep)
+            self._colored_cache.pop(name, None)
             sw.whichChild.setValue(-1)
             return False
+        n_tri = len(triangles)
+        if len(face_colors) < n_tri:
+            face_colors = list(face_colors) + [(0.8, 0.8, 0.8)] * (n_tri - len(face_colors))
+        cache = self._colored_cache.get(name)
+        if cache is not None and cache["nv"] == len(vertices) and cache["nt"] == n_tri:
+            mat = cache["mat"]
+            coords = cache["coords"]
+            mat.transparency.setValue(float(max(0.0, min(1.0, transparency))))
+            coords.point.setValues(0, len(vertices), vertices)
+            mat.diffuseColor.setValues(0, n_tri, face_colors)
+            sw.whichChild.setValue(0 if visible else -1)
+            return True
+        self._clear_sep(sep)
         mat = coin.SoMaterial()
-        cols = []
-        for i in range(len(triangles)):
-            c = face_colors[i] if i < len(face_colors) else (0.8, 0.8, 0.8)
-            cols.append((float(c[0]), float(c[1]), float(c[2])))
-        mat.diffuseColor.setValues(0, len(cols), cols)
+        mat.diffuseColor.setValues(0, n_tri, face_colors)
         mat.transparency.setValue(float(max(0.0, min(1.0, transparency))))
         sep.addChild(mat)
         binding = coin.SoMaterialBinding()
@@ -173,11 +185,59 @@ class CoinScene:
             idx.extend((int(a), int(b), int(c), -1))
         face.coordIndex.setValues(0, len(idx), idx)
         if hasattr(face, "materialIndex"):
-            mids = list(range(len(triangles)))
+            mids = list(range(n_tri))
             face.materialIndex.setValues(0, len(mids), mids)
         sep.addChild(face)
-        sw.whichChild.setValue(0 if visible else -1)
+        self._colored_cache[name] = {"nv": len(vertices), "nt": n_tri,
+                                     "mat": mat, "coords": coords, "face": face}
         self.nodes[name] = sep
+        sw.whichChild.setValue(0 if visible else -1)
+        return True
+
+    def set_tool_mesh(self, name: str, key: Any, vertices: list[tuple[float, float, float]],
+                      triangles: list[tuple[int, int, int]], color: tuple[float, float, float],
+                      transparency: float, translate: tuple[float, float, float],
+                      visible: bool = True) -> bool:
+        """Desenha malha cacheada da ferramenta movendo só a translação da pose."""
+        sw = self._switch(name)
+        if sw is None:
+            return False
+        sep = sw.getChild(0)
+        if not vertices or not triangles:
+            self._clear_sep(sep)
+            self._tool_cache.pop(name, None)
+            sw.whichChild.setValue(-1)
+            return False
+        cache = self._tool_cache.get(name)
+        tx, ty, tz = float(translate[0]), float(translate[1]), float(translate[2])
+        if (cache is None or cache["key"] != key or cache["nv"] != len(vertices)
+                or cache["nt"] != len(triangles)):
+            self._clear_sep(sep)
+            tr = coin.SoTranslation()
+            tr.translation.setValue(tx, ty, tz)
+            sep.addChild(tr)
+            mat = coin.SoMaterial()
+            mat.diffuseColor.setValue(float(color[0]), float(color[1]), float(color[2]))
+            mat.transparency.setValue(float(max(0.0, min(1.0, transparency))))
+            sep.addChild(mat)
+            coords = coin.SoCoordinate3()
+            coords.point.setValues(0, len(vertices), vertices)
+            sep.addChild(coords)
+            face = coin.SoIndexedFaceSet()
+            idx: list[int] = []
+            for a, b, c in triangles:
+                idx.extend((int(a), int(b), int(c), -1))
+            face.coordIndex.setValues(0, len(idx), idx)
+            sep.addChild(face)
+            cache = {"key": key, "nv": len(vertices), "nt": len(triangles),
+                     "tr": tr, "mat": mat, "coords": coords, "face": face}
+            self._tool_cache[name] = cache
+            self.nodes[name] = sep
+        else:
+            cache["tr"].translation.setValue(tx, ty, tz)
+            cache["mat"].diffuseColor.setValue(float(color[0]), float(color[1]), float(color[2]))
+            cache["mat"].transparency.setValue(float(max(0.0, min(1.0, transparency))))
+        sw.whichChild.setValue(0 if visible else -1)
         return True
 
     def set_empty(self, name: str, visible: bool = False) -> None:
@@ -228,6 +288,8 @@ class CoinScene:
                 pass
         self.switches.clear()
         self.nodes.clear()
+        self._colored_cache.clear()
+        self._tool_cache.clear()
         self.entry = None
         self.root = None
 

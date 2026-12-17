@@ -41,6 +41,98 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### Ciclo de correções de simulação, seleção, setup e usabilidade (FEITO)
+
+**Feito**
+- **Simulação mais leve e responsiva** (`fcam/sim/material.py`,
+  `collision.py`, `playback.py`, `pathcheck.py`, `scene.py`, `verify.py`,
+  `info.py`):
+  - Remoção de material do mapa de alturas vetorizada em numpy (carimbo do
+    disco da ferramenta e malha); snapshots corrigidos (estado do índice
+    certo, orçamento de memória e stride adaptativo) e cache de topologia.
+  - Malha de material e ferramenta reaproveitam nós Coin (atualiza só
+    coordenadas/cor/translação; sem retesselar a ferramenta a cada passo).
+  - `check_tool_collision` faz descarte por caixa delimitadora, pode pular o
+    volume de corte e distâncias quando não interessam à simulação; V4 usa
+    caminho rápido e não recalcula o rápido duas vezes.
+  - Resolução inicial adaptativa pelo tamanho do bruto (limita malha em
+    brutos grandes; spin continua ajustável) e abertura sem o teste síncrono
+    da OpenCamLib (o aviso de OCL saiu do painel de simulação, que não usa
+    OCL). Inicialização de 3,3 s para ~0,2–0,6 s e passo típico de pontos de
+    ~0,1 s para ~0,006–0,02 s (medidos em probe offscreen com 93 pontos;
+    o caminho de scan caiu de 1,6 s para ~0,25–0,4 s).
+  - Painel de simulação opaco (`WA_StyledBackground`), compacto (grade de
+    checks em 2 colunas, rádios da trajetória em linha, sem faixa/estouro de
+    altura) e ancorado no viewport 3D; barra de reprodução com ícones SVG
+    em cache; aviso de material curto.
+  - Barra de informação inferior corrigida: rótulos com largura/elipse
+    correta, fundo opaco, ancorada dentro do viewport (não sobre a barra de
+    status nativa); botão **Copiar** com tooltip explicando que copia os
+    dados da posição atual; tooltip na faixa inteira.
+  - **Verificar posição**: o widget usado agora é o `viewport` real do
+    `QGraphicsView` (antes era `None`), então projeção, clique no percurso,
+    evento de mouse/teclas e posicionamento da ferramenta funcionam; overlays
+    ficam dentro do viewport.
+  - **Painel Simular da janela de operação** agora salva/fecha o painel e
+    abre a simulação 3D nova (antes abria o diálogo 2D antigo).
+  - **Painel nativo Tasks** do FreeCAD é escondido somente enquanto a
+    bancada FCam está ativa e restaurado ao trocar de bancada
+    (`fcam/ribbon.py`).
+- **Geometria e seleção** (`fcam/operation_params.py`, `operation_editor.py`,
+  `toolpath.py`, `mill3d/workspace.py`, `wire`):
+  - **Lado da boundary** (`boundary_side`: Dentro da área / Fora da área)
+    para **Bolsão 2D e Adaptive**, na tela da operação e na janela de
+    seleção; no modo Fora da área a face/contorno vira ilha protegida e a
+    usinagem é gerada ao redor dentro do contorno do bruto (testado com
+    cavidade de face de fundo; percursos dentro ±7 mm vs. fora até ±47 mm).
+  - **Sentido de corte** mantido na tela da operação e no seletor; contorno
+    continua com **Fora/Dentro/Sobre** (diferente de bolsão/desbaste).
+  - Tipos do seletor: **Contorno fechado (closed chain)** e **Cadeia aberta
+    (open chain)**; no modo aberto uma aresta única não é expandida em laço
+    fechado (`chain_mode="open"` persistido em `geometry.contour` e respeitado
+    por contorno/bolsão/3D/fio).
+  - **Tolerâncias**: `DefaultTolerance` (acabamento, padrão 0,01 mm) e
+    `RoughingTolerance` (desbaste, padrão 0,03 mm) no Setup (documento + aba
+    Setup); na nova operação o campo Tolerância vem do Setup pelo tipo
+    (Bolsão/Adaptive/Desbaste 3D usam desbaste; contorno/Facear usam
+    acabamento) e pode ser ajustado; troca de estratégia sugere o novo valor
+    enquanto não editado manualmente. Referência nos PDFs NX
+    (`Intol/Outtol`, 0,03 mm aeronáutico) registrada em
+    `docs/REFERENCIA_NX_FUSION.md`.
+  - Combos do seletor recebem `style_all_combos` (corrige o lado do corte
+    apagado até o hover).
+- **Gerenciador de ferramentas**: após **Inserir no documento**, as marcações
+  são limpas e o botão volta a ficar desabilitado/apagado, evitando inserir
+  as mesmas ferramentas de novo no setup.
+- **Criar/Salvar operação**: barra de progresso modal (`QProgressDialog`)
+  aparece se a geração passar de ~0,1 s, com cursor de espera e callback de
+  progresso (`fcam/toolpath.py::report_progress`) em passos de bolsão,
+  Adaptive e área C++; eventos são processados sem aceitar cliques.
+- **Testes**: `tests/test_nx_features.py` (+5 casos: boundary fora/aberto,
+  tolerâncias/progresso), `tests/ui_smoke.py` (barra de info, tolerância/
+  boundary/cadeia aberta, inserir desmarca), `tests/gui_smoke.py` (widget do
+  viewport/projeção/clique do Verificar posição e Tasks oculto).
+  `scripts/test_ui.sh` OK, `scripts/test_gui.sh` OK, `scripts/test.sh`
+  com 119 testes OK.
+
+**Parcial / não feito**
+- O teste de clique do Verificar posição valida o alvo pelo viewport e usa
+  projeção matemática da câmera (sem picking por pixel/GL real, ainda
+  indisponível neste offscreen); a ferramenta é desenhada por malha Coin
+  cacheada, mas não há captura visual do viewport 3D sem contexto GL.
+- O aviso de OpenCamLib continua no gerador 3D quando ele é chamado; não
+  aparece mais no painel de simulação (que usa o mapa de alturas próprio).
+- Em área C++ (`area.Adaptive2d`), o progresso atualiza antes/depois do
+  `Execute`; durante uma chamada única muito longa o cursor/barra fica
+  visível, mas o C++ não informa progresso interno.
+- `boundary_side="outside"` usa o bruto do Setup (ou contorno do bruto
+  selecionado); não trata ainda ilhas aninhadas dentro da face protegida.
+- A fonte de alarme de snapshots usa orçamento de memória; para caminhos
+  enormes o rewind pode reaplicar alguns pontos entre snapshots.
+- Tasks é ocultado ao ativar a bancada e restaurado ao sair; se outro comando
+  nativo reabrir o dock dentro da bancada, ele pode reaparecer.
+- Testes em máquina CNC real continuam fora deste ambiente.
+
 ### Parte 1 — Abas como no Fusion (FEITO)
 
 **Feito**

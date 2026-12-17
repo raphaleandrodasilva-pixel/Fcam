@@ -137,6 +137,27 @@ def _distance(a: Any, b: Any) -> float:
         return float("inf")
 
 
+def _bbox_overlap(a: Any, b: Any, tol: float = 0.0) -> bool:
+    try:
+        return not (
+            a.XMax < b.XMin - tol or a.XMin > b.XMax + tol or
+            a.YMax < b.YMin - tol or a.YMin > b.YMax + tol or
+            a.ZMax < b.ZMin - tol or a.ZMin > b.ZMax + tol
+        )
+    except Exception:
+        return True
+
+
+def _bbox_gap(a: Any, b: Any) -> float:
+    try:
+        dx = max(0.0, float(b.XMin) - float(a.XMax), float(a.XMin) - float(b.XMax))
+        dy = max(0.0, float(b.YMin) - float(a.YMax), float(a.YMin) - float(b.YMax))
+        dz = max(0.0, float(b.ZMin) - float(a.ZMax), float(a.ZMin) - float(b.ZMax))
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    except Exception:
+        return 0.0
+
+
 def _union(shapes: list[Any]) -> Any | None:
     shapes = [s for s in shapes if s is not None]
     if not shapes:
@@ -165,29 +186,68 @@ def group_solids(solids: dict[str, Any]) -> dict[str, Any]:
 def check_tool_collision(part_shape: Any, tool: dict[str, Any], pose_global: tuple[float, float, float],
                          *, family: str = "milling", holder: dict[str, Any] | None = None,
                          stock_shape: Any | None = None, cut_volume_tol: float = 1e-3,
-                         shank_tol: float = 1e-4) -> dict[str, Any]:
-    """Colisão na posição: corte vs peça por volume acima da tolerância; haste/suporte por toque."""
+                         shank_tol: float = 1e-4, check_cut: bool = True,
+                         measure_distances: bool = True) -> dict[str, Any]:
+    """Colisão na posição: corte vs peça por volume acima da tolerância; haste/suporte por toque.
+
+    Caixas delimitadoras (AABB) descartam rapidamente posições longe da peça antes
+    das operações booleanas do OpenCASCADE, que são a parte cara.
+    """
     tool_type = str(tool.get("type", "") or "")
     solids = group_solids(tool_solids_for_pose(tool, pose_global, family=family, holder=holder, tool_type=tool_type))
     colliding: list[str] = []
     volumes: dict[str, float] = {}
     distances: dict[str, float] = {}
     stock_distances: dict[str, float] = {}
+    try:
+        part_box = part_shape.BoundBox if part_shape is not None else None
+    except Exception:
+        part_box = None
     for name, shape in solids.items():
         if shape is None:
             continue
-        vol = _common_volume(shape, part_shape)
-        volumes[name] = vol
-        distances[name] = _distance(shape, part_shape)
-        if stock_shape is not None:
-            stock_distances[name] = _distance(shape, stock_shape)
+        if name == "cut" and not check_cut:
+            continue
+        try:
+            shape_box = shape.BoundBox
+        except Exception:
+            shape_box = None
+        tol_box = max(1e-5, shank_tol) if name in ("shank", "holder") else 0.0
+        overlap = True if (part_box is None or shape_box is None) else _bbox_overlap(shape_box, part_box, tol_box)
         if name == "cut":
+            vol = _common_volume(shape, part_shape) if overlap else 0.0
+            volumes[name] = vol
             if vol > max(0.0, float(cut_volume_tol)):
                 colliding.append(name)
+            if measure_distances:
+                gap = _bbox_gap(shape_box, part_box) if shape_box is not None and part_box is not None else 0.0
+                distances[name] = _distance(shape, part_shape) if gap <= 50.0 else float("inf")
         elif name in ("shank", "holder"):
-            # Qualquer toque ou interseção em haste/suporte conta como colisão.
-            if vol > 1e-7 or distances[name] <= max(1e-5, shank_tol):
+            if not overlap:
+                if measure_distances:
+                    gap = _bbox_gap(shape_box, part_box) if shape_box is not None and part_box is not None else 0.0
+                    distances[name] = _distance(shape, part_shape) if gap <= 50.0 else float("inf")
+                else:
+                    distances[name] = float("inf")
+                continue
+            vol = _common_volume(shape, part_shape)
+            volumes[name] = vol
+            if vol > 1e-7:
                 colliding.append(name)
+                if measure_distances:
+                    distances[name] = _distance(shape, part_shape)
+                else:
+                    distances[name] = 0.0
+            else:
+                dist = _distance(shape, part_shape)
+                distances[name] = dist
+                if dist <= max(1e-5, shank_tol):
+                    colliding.append(name)
+        if stock_shape is not None and measure_distances:
+            try:
+                stock_distances[name] = _distance(shape, stock_shape)
+            except Exception:
+                pass
     if not isinstance(tool, dict):
         tool = {}
     return {

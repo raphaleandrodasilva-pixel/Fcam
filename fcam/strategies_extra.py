@@ -669,6 +669,8 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
     tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
     smoothing = int(passes_cfg.get("smoothing", 0) or 0)
     for region_index, region in enumerate(regions):
+        tpv.report_progress(18 + int(45 * region_index / max(1, len(regions))),
+                            f"Calculando desbaste Adaptive {region_index + 1}/{len(regions)}…")
         prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
         boundary = tpv._apply_smoothing(list(region["boundary"]), tolerance, smoothing, True)
         islands = [tpv._apply_smoothing(list(isl), tolerance, smoothing, True) for isl in region.get("islands", [])]
@@ -712,6 +714,8 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
         guard = 0
         while guard < 1000:
             guard += 1
+            if guard % 12 == 0:
+                tpv.report_progress(25 + min(30, guard // 4), "Calculando passes Adaptive (offsets)…")
             try:
                 loop = tpv.offset_contour(boundary, -distance)
             except ToolpathError:
@@ -739,6 +743,7 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
                 total_loops += 1
                 first_loop = False
                 z_from = z
+    tpv.report_progress(84, "Emitindo movimentos Adaptive…")
     if not initialized:
         raise ToolpathError("Nenhum percurso Adaptive foi gerado.")
     if last_z < retract - 1e-9:
@@ -916,6 +921,8 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
     tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
     smoothing = int(passes_cfg.get("smoothing", 0) or 0)
     for region_index, region in enumerate(regions):
+        tpv.report_progress(18 + int(40 * region_index / max(1, len(regions))),
+                            f"Calculando Adaptive 2D (area) {region_index + 1}/{len(regions)}…")
         prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
         boundary = tpv._apply_smoothing(list(region["boundary"]), tolerance, smoothing, True)
         islands = [tpv._apply_smoothing(list(isl), tolerance, smoothing, True) for isl in region.get("islands", [])]
@@ -923,12 +930,13 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
         boundaries.append([[round(x, 4), round(y, 4)] for x, y in boundary])
         for isl in islands:
             boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl])
-        floor_z = float(region.get("floor_z")) if region.get("floor_z") is not None else float(heights["bottom"])
+        floor_z = float(region["floor_z"]) if region.get("floor_z") is not None else float(heights["bottom"])
         top = float(heights["top"])
         if top <= floor_z + 1e-9:
             top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
         if top <= floor_z + 1e-9:
             raise ToolpathError(f"{prefix}: a altura do topo precisa ficar acima do fundo da cavidade.")
+        tpv.report_progress(35, "Executando area.Adaptive2d…")
         try:
             res = aa.compute_adaptive_paths(
                 boundary, islands,
@@ -949,6 +957,8 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
         if not results:
             raise ToolpathError(f"{prefix}: area.Adaptive2d não gerou percursos.")
         for li, z in enumerate(levels):
+            tpv.report_progress(70 + int(18 * (li + 1) / max(1, len(levels))),
+                                f"Emitindo nível {li + 1}/{len(levels)}…")
             z_from = feed_z if li == 0 else levels[li - 1]
             for ri, result in enumerate(results):
                 _ex, _ey, _ez, stats, ln = _area_emit_level(
@@ -982,6 +992,7 @@ def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
     heights = op.resolved_heights(params, ctx, setup)
     from . import area_adaptive as aa
+    tpv.report_progress(12, "Preparando desbaste Adaptive…")
     if aa.available():
         try:
             return _generate_adaptive_area(operation, doc, setup, tool, params, ctx, heights)

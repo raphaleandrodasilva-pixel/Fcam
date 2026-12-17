@@ -1650,6 +1650,9 @@ class ToolManagerDialog(QtWidgets.QDialog):
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "Não foi possível inserir", str(exc))
             return
+        # Desmarca as ferramentas após inserir: evita inserir as mesmas de novo
+        # no setup com um segundo clique e deixa o botão apagado/desabilitado.
+        self._clear_checks()
         self._refresh_table()
         self._update_header()
         labels = ", ".join(o.Label for o in inserted)

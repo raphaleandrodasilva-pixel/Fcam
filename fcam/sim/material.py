@@ -57,7 +57,9 @@ class MaterialSimulation:
     def __init__(self, resolution: float = 1.0):
         self.resolution = max(0.1, float(resolution))
         self.snapshots: dict[int, Any] = {}
-        self.applied_index = 0
+        # Último ponto aplicado (-1 = nenhum); usado para não reaplicar pontos.
+        self.applied_index = -1
+        self.state_version = 0
         self.warnings: list[str] = []
         self.rewinds = 0
 
@@ -93,13 +95,25 @@ class HeightmapRemoval(MaterialSimulation):
         self.ny = max(2, int(math.ceil((self.ymax - self.ymin) / self.resolution)) + 1)
         if np is not None:
             self.heights = np.full((self.ny, self.nx), self.zmax, dtype=float)
-            self.color_ids = np.full((self.ny, self.nx), -1, dtype=int)
+            self.color_ids = np.full((self.ny, self.nx), -1, dtype=np.int32)
+            self._xs = self.xmin + np.arange(self.nx, dtype=float) * self.resolution
+            self._ys = self.ymin + np.arange(self.ny, dtype=float) * self.resolution
+            self._mesh_x = np.tile(self._xs, self.ny)
+            self._mesh_y = np.repeat(self._ys, self.nx)
         else:  # fallback puro Python
             self.heights = [[self.zmax] * self.nx for _ in range(self.ny)]
             self.color_ids = [[-1] * self.nx for _ in range(self.ny)]
+            self._xs = [self.xmin + ix * self.resolution for ix in range(self.nx)]
+            self._ys = [self.ymin + iy * self.resolution for iy in range(self.ny)]
         self.snapshots = {}
-        self.applied_index = 0
+        self.applied_index = -1
+        self.state_version = 0
         self._initial = self._copy_state()
+        self._state_bytes = (self.nx * self.ny) * (8 + 4)
+        self.snapshot_budget = 32 * 1024 * 1024
+        self.snapshot_stride = 8
+        self.snapshot_limit = max(8, int(self.snapshot_budget / max(1, self._state_bytes)))
+        self._mesh_topo = None
 
     def _copy_state(self):
         if np is not None:
@@ -115,6 +129,11 @@ class HeightmapRemoval(MaterialSimulation):
             self.color_ids = [row[:] for row in state[1]]
 
     def snapshot(self, index: int) -> None:
+        while len(self.snapshots) >= self.snapshot_limit and self.snapshot_stride < 4096:
+            self.snapshot_stride *= 2
+            self.snapshot_limit = max(8, int(self.snapshot_budget / max(1, self._state_bytes)))
+            self.snapshots = {k: v for k, v in self.snapshots.items()
+                              if k % self.snapshot_stride == 0}
         self.snapshots[int(index)] = self._copy_state()
 
     def apply_tool_at(self, x: float, y: float, z: float, tool: dict[str, Any], op_index: int = 0,
@@ -129,6 +148,47 @@ class HeightmapRemoval(MaterialSimulation):
         iy0 = max(0, int(math.floor((y - r - self.ymin) / self.resolution)))
         iy1 = min(self.ny - 1, int(math.ceil((y + r - self.ymin) / self.resolution)))
         if ix0 > ix1 or iy0 > iy1:
+            return
+        if np is not None:
+            # Carimba o disco da ferramenta de uma vez (vetorizado) em vez de
+            # percorrer célula a célula em Python a cada ponto do percurso.
+            xs = self._xs[ix0:ix1 + 1]
+            ys = self._ys[iy0:iy1 + 1]
+            d2 = (xs[None, :] - x) ** 2 + (ys[:, None] - y) ** 2
+            valid = d2 <= (r + 1e-9) ** 2
+            if not bool(valid.any()):
+                return
+            kind = str(tool.get("type", "flat_end_mill") or "flat_end_mill")
+            corner = max(0.0, min(r, float(tool.get("corner_radius", 0.0) or 0.0)))
+            if kind == "ball_end_mill":
+                rise = r - np.sqrt(np.maximum(0.0, r * r - d2))
+            elif kind == "bull_nose_end_mill" and corner > 1e-9:
+                flat = r - corner
+                d = np.sqrt(np.maximum(0.0, d2))
+                dd = np.minimum(corner, np.maximum(0.0, d - flat))
+                rise = np.where(d <= flat, 0.0,
+                                corner - np.sqrt(np.maximum(0.0, corner * corner - dd * dd)))
+            elif kind in ("drill", "lathe_center_drill"):
+                ang = max(10.0, min(170.0, float(tool.get("tip_angle", 118.0) or 118.0)))
+                cone_h = r / max(1e-6, math.tan(math.radians(ang / 2.0)))
+                d = np.sqrt(np.maximum(0.0, d2))
+                rise = np.where(d <= r, cone_h * (d / r), float("inf"))
+            else:
+                rise = np.zeros_like(d2)
+            new_top = z + rise
+            ok = valid & (new_top <= self.zmax + 1e-9)
+            if not bool(ok.any()):
+                return
+            hv = self.heights[iy0:iy1 + 1, ix0:ix1 + 1]
+            cv = self.color_ids[iy0:iy1 + 1, ix0:ix1 + 1]
+            cut_mask = ok & (new_top < hv - 1e-9)
+            if bool(cut_mask.any()):
+                hv[cut_mask] = np.maximum(self.zmin, new_top[cut_mask])
+                cv[cut_mask] = int(op_index)
+            if z < self.zmax - 1e-6:
+                eq_mask = ok & (np.abs(new_top - hv) <= 1e-9) & (cv < 0)
+                if bool(eq_mask.any()):
+                    cv[eq_mask] = int(op_index)
             return
         for iy in range(iy0, iy1 + 1):
             gy = self.ymin + iy * self.resolution
@@ -165,14 +225,13 @@ class HeightmapRemoval(MaterialSimulation):
                                    tool, op_index=op_index, cut=cut)
         else:
             self.apply_tool_at(gx, gy, gz, tool, op_index=op_index, cut=cut)
-        self.applied_index = int(point.get("index", self.applied_index))
+        self.state_version += 1
 
     def step_to(self, index: int, apply_fn=None) -> None:
-        """Avança/retrocede usando snapshots; apply_fn(point_index, simulation) aplica até o índice."""
-        index = int(index)
+        """Avança/retrocede usando snapshots; apply_fn(start, end, simulation) aplica o intervalo."""
+        index = max(0, int(index))
         if index < self.applied_index:
             self.rewinds += 1
-            # restaura snapshot mais próximo <= index
             keys = [k for k in self.snapshots if k <= index]
             if keys:
                 k = max(keys)
@@ -180,36 +239,105 @@ class HeightmapRemoval(MaterialSimulation):
                 self.applied_index = k
             else:
                 self._restore_state(self._initial)
-                self.applied_index = 0
-        if apply_fn is not None and index >= self.applied_index:
-            apply_fn(self.applied_index, index, self)
-            # guarda snapshot intermediário a cada 8 pontos e no índice atual
-            for k in range(self.applied_index, index + 1):
-                self.applied_index = k
-                if k % 8 == 0:
-                    self.snapshot(k)
-            self.applied_index = index
-            self.snapshot(index)
+                self.applied_index = -1
+            self.state_version += 1
+        if apply_fn is not None and index > self.applied_index:
+            k = self.applied_index + 1
+            while k <= index:
+                boundary = ((k + self.snapshot_stride - 1) // self.snapshot_stride) * self.snapshot_stride
+                nxt = min(index, boundary)
+                apply_fn(k, nxt, self)
+                self.applied_index = nxt
+                if nxt == index or (nxt > 0 and nxt % self.snapshot_stride == 0):
+                    self.snapshot(nxt)
+                k = nxt + 1
+
+    def _mesh_topology(self):
+        if self._mesh_topo is not None:
+            return self._mesh_topo
+        nx, ny = self.nx, self.ny
+
+        def vid(ix, iy):
+            return iy * nx + ix
+
+        tris: list[tuple[int, int, int]] = []
+        for iy in range(ny - 1):
+            for ix in range(nx - 1):
+                a = vid(ix, iy); b = vid(ix + 1, iy); c = vid(ix + 1, iy + 1); d = vid(ix, iy + 1)
+                tris.append((a, b, c))
+                tris.append((a, c, d))
+        n_surface_tris = len(tris)
+        side_verts: list[tuple[float, float, float]] = []
+        side_tris: list[tuple[int, int, int]] = []
+        base = nx * ny
+        if ny > 1 and nx > 1:
+            for ix in range(nx - 1):
+                for iy, flip in ((0, False), (ny - 1, True)):
+                    a = vid(ix, iy); b = vid(ix + 1, iy)
+                    ab = base + len(side_verts)
+                    side_verts.append((float(self._xs[ix]), float(self._ys[iy]), self.zmin))
+                    bb = base + len(side_verts)
+                    side_verts.append((float(self._xs[ix + 1]), float(self._ys[iy]), self.zmin))
+                    if not flip:
+                        side_tris.extend([(a, ab, bb), (a, bb, b)])
+                    else:
+                        side_tris.extend([(a, bb, ab), (a, b, bb)])
+            for iy in range(ny - 1):
+                for ix, flip in ((0, False), (nx - 1, True)):
+                    a = vid(ix, iy); b = vid(ix, iy + 1)
+                    ab = base + len(side_verts)
+                    side_verts.append((float(self._xs[ix]), float(self._ys[iy]), self.zmin))
+                    bb = base + len(side_verts)
+                    side_verts.append((float(self._xs[ix]), float(self._ys[iy + 1]), self.zmin))
+                    if not flip:
+                        side_tris.extend([(a, bb, ab), (a, b, bb)])
+                    else:
+                        side_tris.extend([(a, ab, bb), (a, bb, b)])
+        all_tris = tris + side_tris
+        coord_idx: list[int] = []
+        for a, b, c in all_tris:
+            coord_idx.extend((a, b, c, -1))
+        side_colors = [STOCK_COLOR] * len(side_tris)
+        self._mesh_topo = (all_tris, coord_idx, side_verts, side_colors, n_surface_tris)
+        return self._mesh_topo
 
     def mesh(self, color_transparent: float = 0.25):
-        verts, tris, colors = [], [], []
         nx, ny = self.nx, self.ny
+        if np is not None:
+            all_tris, _coord_idx, side_verts, side_colors, n_surface_tris = self._mesh_topology()
+            surf = np.empty((nx * ny, 3), dtype=float)
+            surf[:, 0] = self._mesh_x
+            surf[:, 1] = self._mesh_y
+            surf[:, 2] = self.heights.ravel()
+            verts = [tuple(v) for v in surf.tolist()]
+            if side_verts:
+                verts.extend(side_verts)
+            cells = self.color_ids[:max(0, ny - 1), :max(0, nx - 1)].ravel()
+            lut = np.empty((len(OP_COLORS) + 1, 3), dtype=float)
+            lut[0] = STOCK_COLOR
+            for i, color in enumerate(OP_COLORS):
+                lut[i + 1] = color
+            rows = np.where(cells >= 0, (cells % len(OP_COLORS)) + 1, 0)
+            surf_cols = np.repeat(lut[rows], 2, axis=0)
+            colors = [tuple(c) for c in surf_cols.tolist()]
+            if side_colors:
+                colors.extend(side_colors)
+            return verts, all_tris, colors
+        # fallback puro Python
+        verts, tris, colors = [], [], []
+
         def vid(ix, iy):
             return iy * nx + ix
         for iy in range(ny):
             for ix in range(nx):
-                z = float(self.heights[iy][ix])
-                verts.append((self.xmin + ix * self.resolution, self.ymin + iy * self.resolution, z))
+                verts.append((self.xmin + ix * self.resolution, self.ymin + iy * self.resolution,
+                              float(self.heights[iy][ix])))
         for iy in range(ny - 1):
             for ix in range(nx - 1):
                 a = vid(ix, iy); b = vid(ix + 1, iy); c = vid(ix + 1, iy + 1); d = vid(ix, iy + 1)
-                # só faces na superfície superior (e bordas laterais se desejado)
                 cid = int(self.color_ids[iy][ix])
-                tris.append((a, b, c))
-                tris.append((a, c, d))
-                colors.append(op_color(cid))
-                colors.append(op_color(cid))
-        # laterais do bruto até zmin para dar volume
+                tris.append((a, b, c)); tris.append((a, c, d))
+                colors.append(op_color(cid)); colors.append(op_color(cid))
         if ny > 1 and nx > 1:
             for ix in range(nx - 1):
                 for iy, flip in ((0, False), (ny - 1, True)):
@@ -258,8 +386,10 @@ class LatheRemoval(MaterialSimulation):
             self.inner = [0.0] * self.nz
             self.color_ids = [-1] * self.nz
         self.snapshots = {}
-        self.applied_index = 0
+        self.applied_index = -1
+        self.state_version = 0
         self._initial = self._copy_state()
+        self.snapshot_stride = 8
 
     def _copy_state(self):
         if np is not None:
@@ -314,10 +444,10 @@ class LatheRemoval(MaterialSimulation):
                     if val < float(self.outer[zi]) - 1e-7:
                         self.outer[zi] = max(float(self.inner[zi]), val)
                         self.color_ids[zi] = int(op_index)
-        self.applied_index = int(point.get("index", self.applied_index))
+        self.state_version += 1
 
     def step_to(self, index: int, apply_fn=None) -> None:
-        index = int(index)
+        index = max(0, int(index))
         if index < self.applied_index:
             self.rewinds += 1
             keys = [k for k in self.snapshots if k <= index]
@@ -327,15 +457,18 @@ class LatheRemoval(MaterialSimulation):
                 self.applied_index = k
             else:
                 self._restore_state(self._initial)
-                self.applied_index = 0
-        if apply_fn is not None and index >= self.applied_index:
-            apply_fn(self.applied_index, index, self)
-            for k in range(self.applied_index, index + 1):
-                self.applied_index = k
-                if k % 8 == 0:
-                    self.snapshot(k)
-            self.applied_index = index
-            self.snapshot(index)
+                self.applied_index = -1
+            self.state_version += 1
+        if apply_fn is not None and index > self.applied_index:
+            k = self.applied_index + 1
+            while k <= index:
+                boundary = ((k + self.snapshot_stride - 1) // self.snapshot_stride) * self.snapshot_stride
+                nxt = min(index, boundary)
+                apply_fn(k, nxt, self)
+                self.applied_index = nxt
+                if nxt == index or (nxt > 0 and nxt % self.snapshot_stride == 0):
+                    self.snapshot(nxt)
+                k = nxt + 1
 
     def mesh(self, color_transparent: float = 0.25):
         verts, tris, colors = [], [], []

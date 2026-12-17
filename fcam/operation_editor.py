@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import math
+import time
 from typing import Any
 
 try:
@@ -183,8 +184,8 @@ class ContourSelectionBar(QtWidgets.QDialog):
 
     MODES = [
         ("all", "Automático (contorno, face, sketch)"),
-        ("closed", "Contorno fechado"),
-        ("open", "Cadeia aberta (chain)"),
+        ("closed", "Contorno fechado (closed chain)"),
+        ("open", "Cadeia aberta (open chain)"),
         ("face", "Face"),
         ("sketch", "Sketch"),
     ]
@@ -252,6 +253,9 @@ class ContourSelectionBar(QtWidgets.QDialog):
         else:
             for key, label in self.MODES:
                 self.mode_combo.addItem(label, key)
+            pre_mode = str(self._options.get("selection_mode", "all") or "all")
+            if pre_mode:
+                self._set_combo(self.mode_combo, pre_mode)
         self.mode_combo.currentIndexChanged.connect(lambda _i: self._poll(force=True))
         grid.addWidget(self.mode_combo, row, 1, 1, 3)
         row += 1
@@ -290,6 +294,18 @@ class ContourSelectionBar(QtWidgets.QDialog):
             self._set_combo(self.direction_combo, self._options.get("direction", "climb"))
             grid.addWidget(self.direction_combo, row, 1, 1, 3)
             row += 1
+        if "boundary_side" in self._options:
+            grid.addWidget(QtWidgets.QLabel("Lado da boundary"), row, 0)
+            self.boundary_side_combo = QtWidgets.QComboBox()
+            for key, label in op.BOUNDARY_SIDES.items():
+                self.boundary_side_combo.addItem(label, key)
+            self._set_combo(self.boundary_side_combo, self._options.get("boundary_side", "inside"))
+            self.boundary_side_combo.setToolTip(
+                "Dentro da área: o interior do contorno/face vira a cavidade. "
+                "Fora da área: a face/contorno vira ilha protegida e a usinagem ocorre ao redor, dentro do bruto."
+            )
+            grid.addWidget(self.boundary_side_combo, row, 1, 1, 3)
+            row += 1
         if "boundary_mode" in self._options:
             grid.addWidget(QtWidgets.QLabel("Fronteira / limite"), row, 0)
             self.boundary_mode_combo = QtWidgets.QComboBox()
@@ -327,8 +343,8 @@ class ContourSelectionBar(QtWidgets.QDialog):
         g_layout.addWidget(self.table)
 
         hint_text = hint or (
-            "Selecione no viewport: arestas de um contorno fechado ou cadeia aberta (chain), uma face ou um sketch. "
-            "Use Ctrl para adicionar arestas/faces; alterne o tipo e o lado do corte acima."
+            "Selecione no viewport: cadeia fechada, cadeia aberta, face ou sketch. "
+            "Use Ctrl para adicionar arestas/faces; escolha tipo, lado da boundary e sentido de corte acima."
         )
         hint_label = QtWidgets.QLabel(hint_text)
         hint_label.setObjectName("Muted")
@@ -354,6 +370,7 @@ class ContourSelectionBar(QtWidgets.QDialog):
         buttons.addWidget(cancel_btn)
         layout.addLayout(buttons)
 
+        style_all_combos(self)
         initial_group = str(self._options.get("group", "primary") or "primary")
         initial_refs = self._group_refs.get(initial_group, existing_refs or [])
         self._preload(initial_refs or [])
@@ -439,7 +456,7 @@ class ContourSelectionBar(QtWidgets.QDialog):
             return ", ".join(parts[:3]) + f" … (+{len(parts) - 3})"
         return ", ".join(parts)
 
-    def _classify(self, raw_refs: list[list[str]]) -> list[dict[str, Any]]:
+    def _classify(self, raw_refs: list[list[str]], mode: str = "all") -> list[dict[str, Any]]:
         if not raw_refs:
             return []
         if self._kind == "mill_drill":
@@ -471,7 +488,8 @@ class ContourSelectionBar(QtWidgets.QDialog):
         rows: list[dict[str, Any]] = []
         if edges:
             try:
-                chains = resolve_chains(self._doc, edges, origin_z=0.0, expand=True)
+                # No filtro "Cadeia aberta" não expande uma aresta única em laço fechado.
+                chains = resolve_chains(self._doc, edges, origin_z=0.0, expand=(mode != "open"))
             except Exception:
                 chains = []
             if chains:
@@ -481,7 +499,7 @@ class ContourSelectionBar(QtWidgets.QDialog):
                     if ch.get("source") == "face":
                         tipo, kind = "Contorno da face", "closed"
                     else:
-                        tipo = "Contorno fechado" if closed else "Cadeia aberta"
+                        tipo = "Contorno fechado (cadeia)" if closed else "Cadeia aberta"
                         kind = "closed" if closed else "open"
                     count = len(ch_refs) or max(1, len(ch.get("points", [])) - 1)
                     rows.append({
@@ -540,10 +558,12 @@ class ContourSelectionBar(QtWidgets.QDialog):
     def _poll(self, force: bool = False) -> None:
         raw = self._raw_selected_refs()
         key = tuple(tuple(r) for r in raw)
-        if force or key != self._last_raw_key:
-            self._last_raw_key = key
-            self._last_rows = self._classify(raw)
         mode = str(self.mode_combo.currentData() or "all")
+        last_mode = getattr(self, "_last_mode", None)
+        if force or key != self._last_raw_key or mode != last_mode:
+            self._last_raw_key = key
+            self._last_mode = mode
+            self._last_rows = self._classify(raw, mode)
         rows = self._filter_rows(self._last_rows, mode)
         kept: list[list[str]] = []
         for row in rows:
@@ -581,11 +601,13 @@ class ContourSelectionBar(QtWidgets.QDialog):
     def selected_result(self) -> dict[str, Any]:
         res: dict[str, Any] = {"refs": self.selected_refs()}
         for key, attr in (("side", "side_combo"), ("direction", "direction_combo"),
+                          ("boundary_side", "boundary_side_combo"),
                           ("boundary_mode", "boundary_mode_combo"),
                           ("tool_position", "tool_position_combo")):
             combo = getattr(self, attr, None)
             if combo is not None:
                 res[key] = str(combo.currentData() or "")
+        res["selection_mode"] = str(self.mode_combo.currentData() or "all")
         if self.target_combo is not None:
             res["group"] = str(self.target_combo.currentData() or "primary")
         else:
@@ -632,6 +654,9 @@ class OperationDialog(QtWidgets.QDialog):
         self._family = chosen_family
         self._kind_options = list(FAMILY_KINDS.get(chosen_family, MILLING_KINDS))
         self._loading = True
+        self._auto_tolerance: float | None = None
+        self._progress_dialog: Any | None = None
+        self._progress_t0 = 0.0
         self._tool_objects: dict[str, Any] = {}
         self._setup_objects: dict[str, Any] = {}
         self._height_widgets: dict[str, dict[str, Any]] = {}
@@ -687,8 +712,11 @@ class OperationDialog(QtWidgets.QDialog):
                     result = self._run_contour_selection()
                     if result is not None:
                         self._apply_selection_options(result)
-                        self._apply_selected_contour_refs(result.get("refs") or [],
-                                                          group=str(result.get("group") or "primary"))
+                        self._apply_selected_contour_refs(
+                            result.get("refs") or [],
+                            group=str(result.get("group") or "primary"),
+                            chain_mode=str(result.get("selection_mode") or ""),
+                        )
                     continue
                 if code == 2 and self._pending_pick:
                     pick_kind, key = self._pending_pick
@@ -803,6 +831,12 @@ class OperationDialog(QtWidgets.QDialog):
             opts["direction"] = str(self.direction_combo.currentData() or "climb")
         elif kind in ("mill_pocket_2d", "mill_circle", "mill_adaptive"):
             opts["direction"] = str(self.direction_combo.currentData() or "climb")
+        if kind in ("mill_pocket_2d", "mill_adaptive"):
+            opts["boundary_side"] = str(self.boundary_side_combo.currentData() or "inside")
+        if isinstance(self._geometry, dict):
+            contour_cfg = self._geometry.get("contour")
+            if isinstance(contour_cfg, dict) and str(contour_cfg.get("chain_mode", "") or "") == "open":
+                opts["selection_mode"] = "open"
         if kind in ("mill_face", "mill_3d_parallel", "mill_3d_roughing", "mill_3d_scallop", "mill_3d_rest"):
             opts["boundary_mode"] = str(self.boundary_mode_combo.currentData() or "stock")
             opts["tool_position"] = str(self.tool_position_combo.currentData() or "inside")
@@ -812,6 +846,7 @@ class OperationDialog(QtWidgets.QDialog):
         if not isinstance(result, dict):
             return
         for key, attr in (("side", "side_combo"), ("direction", "direction_combo"),
+                          ("boundary_side", "boundary_side_combo"),
                           ("boundary_mode", "boundary_mode_combo"),
                           ("tool_position", "tool_position_combo")):
             combo = getattr(self, attr, None)
@@ -855,7 +890,7 @@ class OperationDialog(QtWidgets.QDialog):
         return result
 
     def _apply_selected_contour_refs(self, refs: list[Any], *, live: bool = False,
-                                     group: str = "primary") -> None:
+                                     group: str = "primary", chain_mode: str | None = None) -> None:
         """Recebe a seleção do viewport e distribui conforme a estratégia."""
         kind = self._kind()
         if getattr(self, "_select_target", "contour") in EXTRA_GEOMETRY_GROUPS and group == "primary":
@@ -949,11 +984,15 @@ class OperationDialog(QtWidgets.QDialog):
                     "warn",
                 )
             return
-        try:
-            expanded = expand_chain_refs(self._doc, refs)
-        except Exception:
+        open_chain = str(chain_mode or "") == "open"
+        if open_chain:
             expanded = [list(r) for r in refs if isinstance(r, (list, tuple)) and len(r) == 2]
-        self._set_contour_refs(expanded)
+        else:
+            try:
+                expanded = expand_chain_refs(self._doc, refs)
+            except Exception:
+                expanded = [list(r) for r in refs if isinstance(r, (list, tuple)) and len(r) == 2]
+        self._set_contour_refs(expanded, chain_mode=("open" if open_chain else None))
         if kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
             # Ao escolher a geometria no seletor, Facear passa a usar a fronteira selecionada.
             self._set_combo(self.boundary_mode_combo, "selection")
@@ -1188,6 +1227,12 @@ class OperationDialog(QtWidgets.QDialog):
         self.side_combo = self._combo(op.SIDES)
         self.side_combo.setToolTip("Define se a ferramenta corta por fora, por dentro ou sobre o contorno selecionado.")
         form.addRow("Lado do contorno", self.side_combo)
+        self.boundary_side_combo = self._combo(op.BOUNDARY_SIDES)
+        self.boundary_side_combo.setToolTip(
+            "Bolsão/Adaptive: Dentro da área usa o interior do contorno/face como cavidade; "
+            "Fora da área protege a face/contorno como ilha e usina ao redor dentro do bruto."
+        )
+        form.addRow("Lado da boundary", self.boundary_side_combo)
         self.direction_combo = self._combo(op.DIRECTIONS)
         form.addRow("Sentido de corte", self.direction_combo)
         self.compensation_combo = self._combo(op.COMPENSATION_TYPES)
@@ -1481,7 +1526,10 @@ class OperationDialog(QtWidgets.QDialog):
         self.depth_order_combo.setToolTip("Na cavidade: usinar todos os níveis de uma cavidade ou cada profundidade em todas as cavidades.")
         form.addRow("Ordem das profundidades", self.depth_order_combo)
         self.tolerance_spin = self._spin(0.0, 10.0, 3, 0.01, " mm")
-        self.tolerance_spin.setToolTip("Tolerância de simplificação/suavização da trajetória (0 = preservar pontos).")
+        self.tolerance_spin.setToolTip(
+            "Tolerância cordal da operação em mm (0 = preservar pontos). "
+            "Use 0,01 para acabamento e 0,03 para desbaste; o padrão vem do Setup."
+        )
         form.addRow("Tolerância", self.tolerance_spin)
         self.smoothing_spin = self._int_spin(0, 10, 1)
         self.smoothing_spin.setToolTip("Iterações de suavização Chaikin dos contornos (0 = desligada).")
@@ -2214,6 +2262,10 @@ class OperationDialog(QtWidgets.QDialog):
             self.name_edit.blockSignals(False)
             tool_data = self._get_tool_data()
             params = op.default_parameters(tool_data, self._stock_context())
+            try:
+                params["passes"]["tolerance"] = op.tolerance_for_kind(kind, self._get_setup())
+            except Exception:
+                pass
         else:
             loaded_geometry = op_obj.Proxy.get_geometry(op_obj)
             self._geometry = loaded_geometry if isinstance(loaded_geometry, dict) else {}
@@ -2241,6 +2293,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.ramp_feed_spin.setValue(float(params["cutting"]["ramp_feed"]))
         self._set_combo(self.coolant_combo, params["cutting"]["coolant"])
         self._set_combo(self.side_combo, params["geometry"]["side"])
+        self._set_combo(self.boundary_side_combo, params["geometry"].get("boundary_side", "inside"))
         self._set_combo(self.direction_combo, params["geometry"]["direction"])
         self._set_combo(self.compensation_combo, params["geometry"]["compensation"])
         self._set_combo(self.boundary_mode_combo, params["geometry"].get("boundary_mode", "stock"))
@@ -2266,6 +2319,10 @@ class OperationDialog(QtWidgets.QDialog):
         self.spring_pass_check.setChecked(bool(params["passes"].get("spring_pass", False)))
         self._set_combo(self.depth_order_combo, params["passes"].get("depth_order", "by_region"))
         self.tolerance_spin.setValue(float(params["passes"].get("tolerance", 0.01)))
+        if op_obj is None:
+            self._auto_tolerance = float(params["passes"].get("tolerance", 0.01))
+        else:
+            self._auto_tolerance = None
         self.smoothing_spin.setValue(int(params["passes"].get("smoothing", 0)))
         self.tabs_check.setChecked(bool(params["passes"].get("tabs", False)))
         self._set_combo(self.tab_mode_combo, params["passes"].get("tab_mode", "count"))
@@ -2627,6 +2684,7 @@ class OperationDialog(QtWidgets.QDialog):
         params = {
             "geometry": {
                 "side": str(self.side_combo.currentData()),
+                "boundary_side": str(self.boundary_side_combo.currentData() or "inside"),
                 "direction": str(self.direction_combo.currentData()),
                 "compensation": str(self.compensation_combo.currentData()),
                 "boundary_mode": str(self.boundary_mode_combo.currentData()),
@@ -2897,6 +2955,14 @@ class OperationDialog(QtWidgets.QDialog):
         if self._loading or self._op is not None:
             return
         kind = str(self.kind_combo.currentData())
+        if self._auto_tolerance is not None:
+            try:
+                if abs(float(self.tolerance_spin.value()) - float(self._auto_tolerance)) < 1e-9:
+                    suggested = op.tolerance_for_kind(kind, self._get_setup())
+                    self.tolerance_spin.setValue(float(suggested))
+                    self._auto_tolerance = float(suggested)
+            except Exception:
+                pass
         if self.name_edit.text().strip() == self._auto_name:
             self._auto_name = camdoc._unique_numbered_label(self._doc, operations.op_type_label(kind))
             self.name_edit.blockSignals(True)
@@ -3427,6 +3493,7 @@ class OperationDialog(QtWidgets.QDialog):
         is_lathe_thread = kind == "lathe_thread"
         gform = getattr(self, "_geometry_form", None)
         for attr, visible in (("side_combo", is_contour_like or is_wire),
+                              ("boundary_side_combo", is_pocket or is_adaptive),
                               ("direction_combo", is_contour_like or is_pocket or is_circle or is_adaptive or is_wire
                                or is_3d_parallel or is_3d_waterline or is_3d_horizontal or is_3d_scallop or is_3d_rest),
                               ("compensation_combo", is_contour_like),
@@ -3699,17 +3766,41 @@ class OperationDialog(QtWidgets.QDialog):
         self._on_changed()
 
     def _on_simulate(self) -> None:
-        if self._op is None or not operation_toolpath(self._op).get("moves"):
+        op_obj = self._op
+        if op_obj is None or not operation_toolpath(op_obj).get("moves"):
             self._set_status("Salve/regere a operação para poder simular a trajetória.", "warn")
             return
+        gui = self._gui
+        main_window = None
         try:
-            from .simulation import SimulationDialog
+            main_window = gui.getMainWindow() if gui is not None and hasattr(gui, "getMainWindow") else None
+        except Exception:
+            main_window = None
+        if main_window is None:
+            try:
+                main_window = QtWidgets.QApplication.activeWindow()
+            except Exception:
+                main_window = None
+        # Salva/regenera o que estiver mudado e fecha o painel para liberar o
+        # viewport para a simulação 3D (antes abria o diálogo 2D antigo).
+        self._on_accept()
+        if self.result() != QtWidgets.QDialog.Accepted:
+            return
 
-            dialog = SimulationDialog(self._op, parent=self)
-            self._simulation_dialog = dialog
-            dialog.exec_()
-        except Exception as exc:
-            self._set_status(f"Não foi possível abrir a simulação: {exc}", "warn")
+        def _launch() -> None:
+            try:
+                from .sim.playback import simulate_3d
+
+                simulate_3d(op_obj, parent=main_window, install_events=True, ask_holder=True)
+            except Exception as exc:
+                try:
+                    import FreeCADGui as _Gui
+                    from .commands import _status
+                    _status(f"Não foi possível abrir a simulação 3D: {exc}", 8000)
+                except Exception:
+                    pass
+
+        QtCore.QTimer.singleShot(0, _launch)
 
     def _on_post_gcode(self) -> None:
         if self._op is None:
@@ -3823,7 +3914,7 @@ class OperationDialog(QtWidgets.QDialog):
         self._update_geometry_info()
         self._on_changed()
 
-    def _set_contour_refs(self, refs: list[Any]) -> None:
+    def _set_contour_refs(self, refs: list[Any], *, chain_mode: str | None = None) -> None:
         clean = []
         for ref in refs or []:
             if isinstance(ref, (list, tuple)) and len(ref) == 2:
@@ -3832,7 +3923,10 @@ class OperationDialog(QtWidgets.QDialog):
                     clean.append(pair)
         if not isinstance(self._geometry, dict):
             self._geometry = {}
-        self._geometry["contour"] = {"refs": clean}
+        contour_data: dict[str, Any] = {"refs": clean}
+        if chain_mode == "open":
+            contour_data["chain_mode"] = "open"
+        self._geometry["contour"] = contour_data
         self._refresh_geometry_list()
         self._on_changed()
 
@@ -4005,8 +4099,11 @@ class OperationDialog(QtWidgets.QDialog):
         result = self._run_contour_selection()
         if result is not None:
             self._apply_selection_options(result)
-            self._apply_selected_contour_refs(result.get("refs") or [],
-                                              group=str(result.get("group") or "primary"))
+            self._apply_selected_contour_refs(
+                result.get("refs") or [],
+                group=str(result.get("group") or "primary"),
+                chain_mode=str(result.get("selection_mode") or ""),
+            )
 
     def _on_contour_selection_finished(self, result: int, bar: Any) -> None:
         refs = []
@@ -4027,6 +4124,79 @@ class OperationDialog(QtWidgets.QDialog):
             self._apply_selected_contour_refs(refs)
         else:
             self._on_changed()
+
+    # ================================================ progresso de geração
+    def _begin_busy(self, message: str = "Calculando trajetória…") -> None:
+        """Mostra barra de progresso se a geração demorar; mantém a janela respondendo."""
+        try:
+            self._end_busy()
+        except Exception:
+            pass
+        dlg = QtWidgets.QProgressDialog(message, "", 0, 100, self)
+        dlg.setWindowTitle("FCam — Gerando trajetória")
+        dlg.setCancelButton(None)
+        dlg.setWindowModality(QtCore.Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setValue(0)
+        dlg.hide()
+        self._progress_dialog = dlg
+        self._progress_t0 = time.monotonic()
+        try:
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        except Exception:
+            pass
+
+        def maybe_show() -> None:
+            cur = self._progress_dialog
+            if cur is None:
+                return
+            if not cur.isVisible():
+                if time.monotonic() - self._progress_t0 >= 0.10:
+                    try:
+                        cur.show()
+                        cur.raise_()
+                    except Exception:
+                        pass
+                else:
+                    QtCore.QTimer.singleShot(80, maybe_show)
+
+        QtCore.QTimer.singleShot(80, maybe_show)
+
+    def _on_generation_progress(self, percent: int, message: str = "") -> None:
+        dlg = self._progress_dialog
+        if dlg is None:
+            return
+        try:
+            dlg.setValue(max(0, min(100, int(percent))))
+            if message:
+                dlg.setLabelText(message)
+            if not dlg.isVisible() and time.monotonic() - self._progress_t0 >= 0.08:
+                dlg.show()
+                dlg.raise_()
+        except Exception:
+            pass
+        try:
+            # Processa eventos sem aceitar cliques: o indicador anda e a janela
+            # não fica marcada como "não está respondendo".
+            QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents)
+        except Exception:
+            pass
+
+    def _end_busy(self) -> None:
+        dlg = self._progress_dialog
+        self._progress_dialog = None
+        if dlg is not None:
+            try:
+                dlg.close()
+                dlg.deleteLater()
+            except Exception:
+                pass
+            try:
+                QtWidgets.QApplication.restoreOverrideCursor()
+            except Exception:
+                pass
 
     # ============================================================ salvar
     def _on_accept(self) -> None:
@@ -4097,7 +4267,18 @@ class OperationDialog(QtWidgets.QDialog):
                     operation.Label = camdoc._unique_plain_label(self._doc, name)
             operation.Proxy.set_geometry(operation, self._geometry)
             if kind in SUPPORTED_KINDS:
-                gen_result = generate_operation(operation)
+                from . import toolpath as _tpmod
+                self._begin_busy("Calculando trajetória…")
+                try:
+                    _tpmod.set_progress_callback(self._on_generation_progress)
+                    _tpmod.report_progress(5, "Calculando trajetória…")
+                    gen_result = generate_operation(operation)
+                finally:
+                    try:
+                        _tpmod.set_progress_callback(None)
+                    except Exception:
+                        pass
+                    self._end_busy()
                 if gen_result.get("ok"):
                     viewport_preview.show_toolpath(
                         operation, gen_result.get("moves", []), origin=gen_result.get("origin"),

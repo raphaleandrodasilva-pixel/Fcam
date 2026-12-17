@@ -99,12 +99,12 @@ def chain_to_local(chain: dict[str, Any], ctx: dict[str, float]) -> dict[str, An
 
 
 def resolve_profiles(doc: Any, refs: list[Any] | None, ctx: dict[str, float], *,
-                     label: str = "contorno do fio") -> list[dict[str, Any]]:
+                     label: str = "contorno do fio", expand: bool = True) -> list[dict[str, Any]]:
     if not refs:
         raise ToolpathError(
             f"Selecione a geometria do {label} (arestas, sketch ou face) na aba Geometria."
         )
-    chains = tpv.resolve_chains(doc, refs, origin_z=ctx.get("origin_z", 0.0), expand=True)
+    chains = tpv.resolve_chains(doc, refs, origin_z=ctx.get("origin_z", 0.0), expand=bool(expand))
     out: list[dict[str, Any]] = []
     for ch in chains:
         # Ignora ilhas internas de faces: o perfil principal é o maior laço.

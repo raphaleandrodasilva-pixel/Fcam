@@ -68,6 +68,9 @@ class VerifyPositionSession(QtCore.QObject):
         self._widget = self._find_view_widget()
         self.scene = simscene.CoinScene(self.view) if self.view is not None else None
         self._event_installed = False
+        self._tool_mesh_cache: dict[str, Any] = {}
+        self._tool_cache_key: Any = None
+        self._check_cut_collision = True
         self.info_bar: Any | None = None
         self.info_bubble: Any | None = None
         self.hint_label: Any | None = None
@@ -95,6 +98,17 @@ class VerifyPositionSession(QtCore.QObject):
     def _find_view_widget(self) -> Any:
         if self.view is None:
             return None
+        # No FreeCAD/Coin a vista 3D é um QGraphicsView; o viewport é o widget
+        # que recebe cliques, teclas e tem o tamanho em pixels da projeção.
+        try:
+            gv = self.view.graphicsView()
+            if gv is not None:
+                vp = gv.viewport()
+                if vp is not None and vp.width() > 1 and vp.height() > 1:
+                    return vp
+                return gv
+        except Exception:
+            pass
         for getter in (lambda: self.view.getViewer().getWidget(),
                        lambda: self.view.getViewer().getGraphicsView(),
                        lambda: self.view.getWidget()):
@@ -188,34 +202,78 @@ class VerifyPositionSession(QtCore.QObject):
         except Exception:
             pass
 
+    def _viewport_rect(self) -> tuple[int, int, int, int] | None:
+        """Retângulo do viewport 3D nas coordenadas do widget pai (janela)."""
+        parent = self.parent_widget
+        if parent is None:
+            return None
+        widget = self._widget
+        if widget is not None:
+            try:
+                if widget.width() > 1 and widget.height() > 1:
+                    tl = widget.mapTo(parent, QtCore.QPoint(0, 0))
+                    return int(tl.x()), int(tl.y()), int(widget.width()), int(widget.height())
+            except Exception:
+                pass
+        try:
+            return 0, 0, int(parent.width()), int(parent.height())
+        except Exception:
+            return None
+
     def _layout_overlays(self) -> None:
         if self.parent_widget is None:
             self.parent_widget = self.info_bar.parentWidget() if self.info_bar is not None else None
         parent = self.parent_widget
         if parent is None:
             return
-        try:
-            pw, ph = parent.width(), parent.height()
-        except Exception:
+        rect = self._viewport_rect()
+        if rect is None:
             return
+        vx, vy, vw, vh = rect
         if self.info_bar is not None:
-            self.info_bar.setGeometry(0, max(0, ph - 30), pw, 30)
+            self.info_bar.setGeometry(vx, vy + max(0, vh - 30), vw, 30)
             self.info_bar.raise_()
         if self.info_bubble is not None:
-            self.info_bubble.setFixedWidth(300)
-            self.info_bubble.move(max(10, pw - 320), 70)
+            w = min(340, max(180, vw - 20))
+            self.info_bubble.setFixedWidth(w)
+            self.info_bubble.adjustSize()
+            self.info_bubble.move(vx + max(6, vw - w - 10), vy + 10)
             self.info_bubble.show()
             self.info_bubble.raise_()
         if self.hint_label is not None:
-            self.hint_label.setFixedWidth(300)
-            self.hint_label.move(max(10, pw - 320), max(100, ph - 150))
+            w = min(320, max(180, vw - 20))
+            self.hint_label.setFixedWidth(w)
+            self.hint_label.adjustSize()
+            h = max(30, self.hint_label.height())
+            self.hint_label.move(vx + max(6, vw - w - 10), vy + max(10, vh - 30 - h - 10))
             self.hint_label.show()
             self.hint_label.raise_()
 
     def _update_tool_scene(self, result: dict[str, Any]) -> None:
         if self.scene is None or not self.scene.available():
             return
-        solids = simcol.group_solids(result.get("solids", {}))
+        key = (self.family, str(self.kind), repr(self.tool), repr(self.holder))
+        if key != self._tool_cache_key:
+            self._tool_mesh_cache = {}
+            try:
+                local_solids = simcol.tool_solids_for_pose(
+                    self.tool, (0.0, 0.0, 0.0), family=self.family,
+                    holder=self.holder, tool_type=str(self.tool.get("type", "") or ""),
+                )
+                grouped = simcol.group_solids(local_solids)
+            except Exception:
+                grouped = {}
+            for name in ("cut", "shank", "holder"):
+                shape = grouped.get(name)
+                if shape is None:
+                    continue
+                try:
+                    verts, tris = simscene.shape_mesh(shape, tolerance=0.4)
+                except Exception:
+                    verts, tris = [], []
+                if verts and tris:
+                    self._tool_mesh_cache[name] = (verts, tris)
+            self._tool_cache_key = key
         colliding = set(result.get("colliding", []))
         colors = {
             "cut": (1.0, 0.54, 0.12) if "cut" not in colliding else (0.90, 0.12, 0.12),
@@ -223,10 +281,13 @@ class VerifyPositionSession(QtCore.QObject):
             "holder": (0.33, 0.38, 0.43) if "holder" not in colliding else (0.90, 0.12, 0.12),
         }
         trans = {"cut": 0.35, "shank": 0.55, "holder": 0.30}
+        wx, wy, wz = [float(v) for v in self.current_world]
         for name in ("cut", "shank", "holder"):
-            shape = solids.get(name)
-            if shape is not None:
-                self.scene.set_shape(f"tool_{name}", shape, colors[name], transparency=trans[name], tolerance=0.4)
+            mesh = self._tool_mesh_cache.get(name)
+            if mesh:
+                verts, tris = mesh
+                self.scene.set_tool_mesh(f"tool_{name}", key, verts, tris, colors[name],
+                                         trans[name], (wx, wy, wz), visible=True)
             else:
                 self.scene.set_empty(f"tool_{name}")
 
@@ -239,6 +300,8 @@ class VerifyPositionSession(QtCore.QObject):
         self.current_move_index = int(move_index)
         self.last_collision = simcol.check_tool_collision(
             self.part_shape, self.tool, world, family=self.family, holder=self.holder,
+            measure_distances=bool(getattr(self, "_measure_distances", True)),
+            check_cut=bool(getattr(self, "_check_cut_collision", True)),
         )
         self._update_tool_scene(self.last_collision)
         info = simpath.move_info(self.operation, self.current_move_index,

@@ -197,6 +197,7 @@ def main():
         app.processEvents()
         tools = camdoc.job_tools(job)
         assert len(tools) == 1 and tools[0].ToolName == "EM-1000-4F", [t.ToolName for t in tools]
+        assert not dialog._checked_ids and not dialog.insert_btn.isEnabled(), "inserir deve desmarcar e apagar o botão"
         dialog._clear_checks()
         app.processEvents()
         App.closeDocument(doc.Name)
@@ -1143,6 +1144,7 @@ def main_multi_select():
             setups = camdoc.job_setups(camdoc.find_job(doc))
             assert len(setups) == 1 and len(setups[0].ToolsGroup.Group) == 2
             assert len({o.Label for o in inserted}) == 2  # rótulos únicos na árvore
+            assert not dialog._checked_ids and not dialog.insert_btn.isEnabled()
         finally:
             if doc.Name in App.listDocuments():
                 App.closeDocument(doc.Name)
@@ -1487,6 +1489,138 @@ def main_sim_panel_layout():
     assert "velocidade" in bar.progress_label.text()
     bar.close()
     app.processEvents()
+    # Barra de informação: os rótulos precisam ter largura/texto visível.
+    from fcam.sim import info as siminfo
+    info_bar = siminfo.SimInfoBar(None)
+    info_bar.resize(820, 30)
+    info_bar.show()
+    info_bar.set_info({"family": "milling", "operation": "Facear 1", "tool": "EM D6",
+                       "tool_number": 1, "tool_diameter": 6.0, "point_index": 0,
+                       "total_points": 10, "move_label": "Corte", "feed": 1600.0, "rpm": 8000.0},
+                      (1.0, 2.0, 3.0), {"collision": False, "colliding": [], "distances": {}})
+    app.processEvents()
+    for key, lbl in info_bar.labels.items():
+        assert lbl.width() > 10, (key, lbl.width())
+        assert lbl.text().strip(), (key, lbl.text())
+    assert "Facear 1" in info_bar.plain_text()
+    assert "Sem colisão" in info_bar.collision_label.text()
+    info_bar.close()
+    app.processEvents()
+
+
+
+def main_tolerance_boundary_open_chain():
+    """Tolerâncias no setup/operação, lado da boundary e cadeia aberta no seletor."""
+    import types
+    from fcam.setup_editor import SetupDialog
+    from fcam.operation_editor import OperationDialog, ContourSelectionBar
+
+    tmp = tempfile.TemporaryDirectory()
+    doc = App.newDocument("FcamTolBoundary")
+    try:
+        box = doc.addObject("Part::Feature", "Placa")
+        box.Shape = Part.makeBox(60.0, 40.0, 10.0)
+        doc.recompute()
+        job = camdoc.create_job(doc)
+        sd = SetupDialog(doc, job, None, default_model=box, default_stock=(64.0, 44.0, 12.0),
+                         default_operation_type="Milling", freecad_gui=None)
+        sd.show()
+        app.processEvents()
+        sd.tolerance_finish_spin.setValue(0.015)
+        sd.tolerance_rough_spin.setValue(0.035)
+        sd._on_accept()
+        app.processEvents()
+        setup = sd.created_setup
+        assert setup is not None, sd.status_label.text()
+        assert abs(setup.DefaultTolerance - 0.015) < 1e-9
+        assert abs(setup.RoughingTolerance - 0.035) < 1e-9
+        sd.close()
+        app.processEvents()
+
+        for kind, expected, boundary_visible in (
+            ("mill_adaptive", 0.035, True),
+            ("mill_contour_2d", 0.015, False),
+            ("mill_pocket_2d", 0.035, True),
+        ):
+            d = OperationDialog(doc, job, None, initial_kind=kind, family="milling", freecad_gui=None)
+            d.show()
+            d.tabs.setCurrentIndex(1)
+            app.processEvents()
+            assert abs(d.tolerance_spin.value() - expected) < 1e-9, (kind, d.tolerance_spin.value())
+            assert d.boundary_side_combo.isVisible() == boundary_visible, kind
+            if boundary_visible:
+                keys = [d.boundary_side_combo.itemData(i) for i in range(d.boundary_side_combo.count())]
+                assert keys == ["inside", "outside"], keys
+            d.close()
+            app.processEvents()
+
+        # Trocar de estratégia na nova operação sugere a tolerância da família.
+        d = OperationDialog(doc, job, None, initial_kind="mill_contour_2d", family="milling", freecad_gui=None)
+        d.show()
+        app.processEvents()
+        assert abs(d.tolerance_spin.value() - 0.015) < 1e-9
+        d.kind_combo.setCurrentIndex(d.kind_combo.findData("mill_adaptive"))
+        app.processEvents()
+        assert abs(d.tolerance_spin.value() - 0.035) < 1e-9, d.tolerance_spin.value()
+        d.close()
+        app.processEvents()
+
+        # Seletor de cavidade: lado da boundary dentro/fora.
+        bar = ContourSelectionBar(
+            doc, [], parent=None, freecad_gui=types.SimpleNamespace(Selection=None, getMainWindow=lambda: None),
+            kind="mill_pocket_2d", options={"direction": "climb", "boundary_side": "outside"},
+        )
+        bar.show()
+        app.processEvents()
+        assert bar.boundary_side_combo.currentData() == "outside"
+        assert bar.selected_result()["boundary_side"] == "outside"
+        bar.close()
+        app.processEvents()
+
+        # Cadeia aberta: uma aresta no modo aberto não é expandida em laço fechado.
+        edge_sub = None
+        for i, edge in enumerate(box.Shape.Edges):
+            try:
+                if abs(edge.CenterOfMass.z - 10.0) < 1e-5 and abs(edge.BoundBox.ZLength) < 1e-5:
+                    edge_sub = f"Edge{i + 1}"
+                    break
+            except Exception:
+                pass
+        assert edge_sub is not None
+
+        class OneEdgeSelection:
+            def clearSelection(self):
+                pass
+            def getSelectionEx(self):
+                return [types.SimpleNamespace(Object=box, SubElementNames=[edge_sub])]
+
+        bar2 = ContourSelectionBar(
+            doc, [], parent=None,
+            freecad_gui=types.SimpleNamespace(Selection=OneEdgeSelection(), getMainWindow=lambda: None),
+            kind="mill_contour_2d",
+            options={"side": "outside", "direction": "climb", "selection_mode": "open"},
+        )
+        bar2.show()
+        app.processEvents()
+        bar2._poll(force=True)
+        assert bar2.mode_combo.currentData() == "open"
+        assert bar2.table.rowCount() == 1, bar2.table.rowCount()
+        assert "Cadeia aberta" in bar2.table.item(0, 1).text(), bar2.table.item(0, 1).text()
+        res = bar2.selected_result()
+        assert res["selection_mode"] == "open" and res["refs"], res
+        d3 = OperationDialog(doc, job, None, initial_kind="mill_contour_2d", family="milling", freecad_gui=None)
+        d3.show()
+        app.processEvents()
+        d3._apply_selected_contour_refs(res["refs"], chain_mode=res["selection_mode"])
+        app.processEvents()
+        assert d3._geometry["contour"].get("chain_mode") == "open", d3._geometry
+        d3.close()
+        bar2.close()
+        app.processEvents()
+    finally:
+        if doc.Name in App.listDocuments():
+            App.closeDocument(doc.Name)
+        tmp.cleanup()
 
 
 try:
@@ -1498,6 +1632,7 @@ try:
     main_ribbon_family_filter()
     main_p1_live_selection_and_linking_visibility()
     main_sim_panel_layout()
+    main_tolerance_boundary_open_chain()
     print("UI EDITORS OK")
 except Exception:
     traceback.print_exc()

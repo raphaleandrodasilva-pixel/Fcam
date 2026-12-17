@@ -335,6 +335,48 @@ def _ensure_ribbon_row(main_window: Any, toolbar: Any, orig_width: int = 0) -> N
         pass
 
 
+def _tasks_dock() -> Any | None:
+    """Dock nativo "Tasks" do FreeCAD (painel de tarefas)."""
+    try:
+        import FreeCADGui as Gui
+
+        win = Gui.getMainWindow()
+        if win is None:
+            return None
+        for dw in win.findChildren(QtWidgets.QDockWidget):
+            if str(dw.objectName()) == "Tasks" or str(dw.windowTitle()) == "Tasks":
+                return dw
+    except Exception:
+        pass
+    return None
+
+
+def _hide_tasks_dock() -> None:
+    """Esconde o painel Tasks nativo somente enquanto a bancada FCam está ativa."""
+    dock = _tasks_dock()
+    if dock is None:
+        return
+    if "tasks_was_visible" not in _RIBBON:
+        try:
+            _RIBBON["tasks_was_visible"] = bool(dock.isVisible())
+        except Exception:
+            _RIBBON["tasks_was_visible"] = False
+    try:
+        dock.hide()
+    except Exception:
+        pass
+
+
+def _restore_tasks_dock() -> None:
+    dock = _tasks_dock()
+    was_visible = bool(_RIBBON.pop("tasks_was_visible", False))
+    if dock is not None and was_visible:
+        try:
+            dock.show()
+        except Exception:
+            pass
+
+
 def show_ribbon() -> Any | None:
     try:
         main_window = QtWidgets.QApplication.activeWindow()
@@ -345,7 +387,7 @@ def show_ribbon() -> Any | None:
         main_window = None
     if main_window is None:
         return None
-    hide_ribbon()
+    hide_ribbon(restore_tasks=False)
     try:
         orig_width = int(main_window.width())
     except Exception:
@@ -376,6 +418,12 @@ def show_ribbon() -> Any | None:
             _RIBBON["menu"].menuAction().setVisible(True)
     except Exception:
         pass
+    _hide_tasks_dock()
+    try:
+        QtCore.QTimer.singleShot(0, _hide_tasks_dock)
+        QtCore.QTimer.singleShot(250, _hide_tasks_dock)
+    except Exception:
+        pass
     return toolbar
 
 
@@ -395,7 +443,7 @@ def finalize_ribbon() -> None:
         _ensure_ribbon_row(main_window, toolbar, int(_RIBBON.get("orig_width", 0) or 0))
 
 
-def hide_ribbon() -> None:
+def hide_ribbon(*, restore_tasks: bool = True) -> None:
     toolbar = _RIBBON.get("toolbar")
     if toolbar is not None:
         try:
@@ -422,6 +470,8 @@ def hide_ribbon() -> None:
         except Exception:
             pass
     _RIBBON["menu"] = None
+    if restore_tasks:
+        _restore_tasks_dock()
 
 
 def ribbon_toolbar() -> Any | None:

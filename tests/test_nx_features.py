@@ -141,6 +141,95 @@ class NXExtraGeometryTest(unittest.TestCase):
         self.assertTrue(r_blank["ok"], r_blank.get("error"))
         self.assertAlmostEqual(min(m["z"] for m in self._cuts(r_blank)), -0.4, places=2)
 
+
+    def test_pocket_boundary_side_outside_and_open_chain(self):
+        # Peça 80x60x10 com cavidade 20x20x4 (fundo Z=6) e bruto 100x80x12.
+        doc2 = App.newDocument("FcamNXBoundary")
+        try:
+            base = Part.makeBox(80.0, 60.0, 10.0, App.Vector(-40.0, -30.0, 0.0))
+            pocket = Part.makeBox(20.0, 20.0, 4.0, App.Vector(-10.0, -10.0, 6.0))
+            shape = base.cut(pocket)
+            obj = doc2.addObject("Part::Feature", "Peca")
+            obj.Shape = shape
+            doc2.recompute()
+            floor_ref = None
+            for i, face in enumerate(shape.Faces):
+                if abs(face.CenterOfMass.z - 6.0) < 1e-5 and face.normalAt(0, 0).z > 0.99 and face.Area < 500.0:
+                    floor_ref = ["Peca", f"Face{i + 1}"]
+                    break
+            self.assertIsNotNone(floor_ref)
+            job = camdoc.create_job(doc2)
+            setup = camdoc.add_setup(doc2, job, model=obj, stock=(100.0, 80.0, 12.0))
+            setup.StockMode = "RelativeBox"
+            setup.StockTopOffset = 1.0
+            setup.StockSideOffset = 10.0
+            setup.StockBottomOffset = 1.0
+            td = models.empty_tool("flat_end_mill")
+            td.update({"name": "EM D6", "number": 1, "diameter": 6.0, "flute_length": 30.0,
+                       "overall_length": 80.0, "shank_diameter": 6.0})
+            tool = camdoc.add_tool(doc2, td, job, setup=setup)
+            p = opp.default_parameters(tool.Proxy.get_tool_data(tool), tpv.stock_context_for_setup(setup))
+            p["passes"].update({"stepover": 4.0, "multiple_depths": True, "max_stepdown": 5.0})
+            res = {}
+            for side in ("inside", "outside"):
+                op = camdoc.add_operation(doc2, "mill_pocket_2d", job=job, setup=setup, tool=tool, parameters=p)
+                op.Proxy.set_geometry(op, {"contour": {"refs": [floor_ref]}, "direction": "climb",
+                                           "boundary_side": side})
+                res[side] = tpv.generate_operation(op)
+                self.assertTrue(res[side]["ok"], res[side].get("error"))
+            in_cuts = [m for m in res["inside"]["moves"] if m.get("type") == "cut"]
+            out_cuts = [m for m in res["outside"]["moves"] if m.get("type") == "cut"]
+            self.assertTrue(in_cuts and out_cuts)
+            # Dentro: usina a cavidade 20x20 (limite ±10 menos raio 3 => ±7).
+            self.assertLessEqual(max(abs(m["x"]) for m in in_cuts), 7.2)
+            self.assertLessEqual(max(abs(m["y"]) for m in in_cuts), 7.2)
+            # Fora: a face vira ilha protegida e a usinagem vai ao redor no bruto.
+            self.assertGreater(max(abs(m["x"]) for m in out_cuts), 25.0)
+            self.assertGreater(len(out_cuts), len(in_cuts))
+            self.assertEqual(res["outside"].get("islands"), 1)
+            # Cadeia aberta x fechada: uma aresta sozinha só fecha quando expand=True.
+            edge_ref = None
+            for i, edge in enumerate(shape.Edges):
+                if abs(edge.CenterOfMass.z - 10.0) < 1e-5 and abs(edge.BoundBox.ZLength) < 1e-5:
+                    edge_ref = ["Peca", f"Edge{i + 1}"]
+                    break
+            self.assertIsNotNone(edge_ref)
+            open_chain = tpv.resolve_chains(doc2, [edge_ref], expand=False)
+            closed_chain = tpv.resolve_chains(doc2, [edge_ref], expand=True)
+            self.assertFalse(open_chain[0]["closed"])
+            self.assertTrue(closed_chain[0]["closed"])
+        finally:
+            if doc2.Name in App.listDocuments():
+                App.closeDocument(doc2.Name)
+
+    def test_setup_tolerances_and_progress_callback(self):
+        # Padrões do setup: acabamento 0,03? Não: 0,01 acabamento / 0,03 desbaste.
+        self.assertAlmostEqual(self.setup.DefaultTolerance, 0.01, places=6)
+        self.assertAlmostEqual(self.setup.RoughingTolerance, 0.03, places=6)
+        self.assertAlmostEqual(opp.tolerance_for_kind("mill_contour_2d", self.setup), 0.01, places=6)
+        self.assertAlmostEqual(opp.tolerance_for_kind("mill_adaptive", self.setup), 0.03, places=6)
+        self.assertAlmostEqual(opp.tolerance_for_kind("mill_pocket_2d", self.setup), 0.03, places=6)
+        self.setup.DefaultTolerance = 0.02
+        self.assertAlmostEqual(opp.tolerance_for_kind("mill_face", self.setup), 0.02, places=6)
+        # Callback de progresso da geração recebe marcos e termina em 100%.
+        p = opp.merge_parameters(self.base)
+        p["passes"].update({"stepover": 4.0, "multiple_depths": False, "pass_direction": "x",
+                            "pass_mode": "zigzag"})
+        op = camdoc.add_operation(self.doc, "mill_face", job=self.job, setup=self.setup,
+                                  tool=self.tool, parameters=p)
+        op.Proxy.set_geometry(op, {"boundary_mode": "stock", "tool_position": "inside", "direction": "climb"})
+        events = []
+        tpv.set_progress_callback(lambda pct, msg: events.append((pct, msg)))
+        try:
+            res = tpv.generate_operation(op)
+        finally:
+            tpv.set_progress_callback(None)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertTrue(events)
+        self.assertEqual(events[-1][0], 100)
+        self.assertGreaterEqual(len(events), 3)
+        self.assertTrue(any(0 < pct < 100 for pct, _ in events))
+
     def test_3d_trim_and_check_limit_toolpath(self):
         # Modelo 20x20x10, bruto 50x50x20; trim ±12 e check ±3.
         doc2 = App.newDocument("FcamNXExtra3D")

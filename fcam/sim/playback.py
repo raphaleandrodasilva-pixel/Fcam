@@ -57,19 +57,20 @@ class SimControlPanel(QtWidgets.QWidget):
         super().__init__(parent)
         self.session = session
         self.setObjectName("FcamSimPanel")
+        self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
         self.setStyleSheet(_PANEL_STYLE)
         self.setFixedWidth(286)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(3)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(2)
         title = QtWidgets.QLabel("Simulação")
-        title.setStyleSheet("font-size:15px; font-weight:700; color:#0B6FD6;")
+        title.setStyleSheet("font-size:14px; font-weight:700; color:#0B6FD6;")
         layout.addWidget(title)
 
         def section(text: str) -> None:
             lbl = QtWidgets.QLabel(text)
             lbl.setObjectName("SimSection")
-            layout.addSpacing(5)
+            layout.addSpacing(3)
             layout.addWidget(lbl)
 
         section("MOSTRAR")
@@ -78,11 +79,16 @@ class SimControlPanel(QtWidgets.QWidget):
         self.show_holder_check = QtWidgets.QCheckBox("Suporte")
         self.show_part_check = QtWidgets.QCheckBox("Peça")
         self.show_stock_check = QtWidgets.QCheckBox("Bruto")
-        for cb in (self.show_tool_check, self.show_shank_check, self.show_holder_check,
-                   self.show_part_check, self.show_stock_check):
+        show_grid = QtWidgets.QGridLayout()
+        show_grid.setContentsMargins(0, 0, 0, 0)
+        show_grid.setHorizontalSpacing(6)
+        show_grid.setVerticalSpacing(1)
+        for idx, cb in enumerate((self.show_tool_check, self.show_shank_check, self.show_holder_check,
+                                  self.show_part_check, self.show_stock_check)):
             cb.setChecked(True)
             cb.toggled.connect(self._on_option_changed)
-            layout.addWidget(cb)
+            show_grid.addWidget(cb, idx // 2, idx % 2)
+        layout.addLayout(show_grid)
 
         section("BRUTO")
         self.stock_solid_radio = QtWidgets.QRadioButton("Sólido")
@@ -100,6 +106,7 @@ class SimControlPanel(QtWidgets.QWidget):
         row.addStretch(1)
         layout.addLayout(row)
         res_row = QtWidgets.QHBoxLayout()
+        res_row.setSpacing(4)
         res_row.addWidget(QtWidgets.QLabel("Resolução"))
         self.resolution_spin = QtWidgets.QDoubleSpinBox()
         self.resolution_spin.setRange(0.25, 20.0)
@@ -113,8 +120,8 @@ class SimControlPanel(QtWidgets.QWidget):
         layout.addLayout(res_row)
         self.material_warning_label = QtWidgets.QLabel("")
         self.material_warning_label.setWordWrap(True)
-        self.material_warning_label.setFixedWidth(258)
-        self.material_warning_label.setStyleSheet("color:#8A5A00; font-size:11px;")
+        self.material_warning_label.setFixedWidth(260)
+        self.material_warning_label.setStyleSheet("color:#8A5A00; font-size:10px;")
         self.material_warning_label.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Minimum)
         layout.addWidget(self.material_warning_label)
 
@@ -125,10 +132,14 @@ class SimControlPanel(QtWidgets.QWidget):
         self.path_all_radio.setChecked(True)
         self.path_mode_group_qt = QtWidgets.QButtonGroup(self)
         self.path_mode_group_qt.setExclusive(True)
+        path_row = QtWidgets.QHBoxLayout()
+        path_row.setSpacing(4)
         for rb in (self.path_all_radio, self.path_current_radio, self.path_hidden_radio):
             self.path_mode_group_qt.addButton(rb)
             rb.toggled.connect(self._on_option_changed)
-            layout.addWidget(rb)
+            path_row.addWidget(rb)
+        path_row.addStretch(1)
+        layout.addLayout(path_row)
         self.show_rapids_check = QtWidgets.QCheckBox("Mostrar rápidos")
         self.show_rapids_check.setChecked(True)
         self.show_rapids_check.toggled.connect(self._on_option_changed)
@@ -143,14 +154,13 @@ class SimControlPanel(QtWidgets.QWidget):
 
         section("OCORRÊNCIAS")
         self.issues_list = QtWidgets.QListWidget()
-        self.issues_list.setMaximumHeight(96)
+        self.issues_list.setMaximumHeight(58)
         self.issues_list.setStyleSheet(
             "QListWidget { background:#F8FAFC; color:#26384B; border:1px solid #D7E0EA; border-radius:4px; font-size:11px; }"
             "QListWidget::item { padding:2px 4px; }"
         )
         self.issues_list.itemClicked.connect(self._on_issue_clicked)
         layout.addWidget(self.issues_list)
-        layout.addStretch(1)
         # aliases usados em testes
         self.stock_mode_group = (self.stock_solid_radio, self.stock_transparent_radio, self.stock_hidden_radio)
 
@@ -176,8 +186,12 @@ class SimPlaybackBar(QtWidgets.QWidget):
         super().__init__(parent)
         self.session = session
         self.setObjectName("FcamSimPlayback")
+        self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
         self.setStyleSheet(_BAR_STYLE)
         self.setFixedHeight(38)
+        self._icons = {name: QtGui.QIcon(icon_path(name)) for name in (
+            "sim_start", "sim_prev", "sim_play", "sim_pause", "sim_next", "sim_end")}
+        self._play_icon_name = "sim_play"
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(10, 4, 10, 4)
         layout.setSpacing(5)
@@ -194,7 +208,7 @@ class SimPlaybackBar(QtWidgets.QWidget):
             (self.next_btn, "sim_next", "Avançar um", 34),
             (self.end_btn, "sim_end", "Fim", 34),
         ):
-            btn.setIcon(QtGui.QIcon(icon_path(icon_name)))
+            btn.setIcon(self._icons[icon_name])
             btn.setIconSize(QtCore.QSize(16, 16))
             btn.setToolTip(tip)
             btn.setFixedSize(width, 30)
@@ -241,7 +255,10 @@ class SimPlaybackBar(QtWidgets.QWidget):
         self._syncing = False
         pct = 0 if total <= 1 else int(round(100.0 * index / (total - 1)))
         self.progress_label.setText(f"{pct}% · velocidade {self.speed_spin.value():g}x")
-        self.play_btn.setIcon(QtGui.QIcon(icon_path("sim_pause" if self.session.playing else "sim_play")))
+        icon_name = "sim_pause" if self.session.playing else "sim_play"
+        if icon_name != self._play_icon_name:
+            self.play_btn.setIcon(self._icons[icon_name])
+            self._play_icon_name = icon_name
 
 
 def _op_context(operation: Any) -> dict[str, Any]:
@@ -287,9 +304,15 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self._v4_issues: list[dict[str, Any]] = []
         self.material: Any = None
         self.material_resolution = 1.0
+        self._measure_distances = False
+        self._check_cut_collision = False
+        self._last_material_mesh_key: Any = None
+        self._material_warns: list[str] = []
         super().__init__(operation, parent=parent, view=view, ask_holder=ask_holder, holder=holder,
                          install_ui=False, install_events=install_events)
         self._build_simulation_ui(parent)
+        if abs(self.material_resolution - 1.0) < 1e-9:
+            self.material_resolution = self._auto_resolution()
         self._init_material()
         if install_ui:
             self._layout_overlays()
@@ -362,6 +385,20 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         except Exception:
             return None
 
+    def _auto_resolution(self) -> float:
+        """Resolução inicial pelo tamanho do bruto (evita malhas gigantes)."""
+        base = 1.0
+        try:
+            if self.family == "turning" or self.stock_shape is None:
+                return base
+            box = self.stock_shape.BoundBox
+            major = max(float(box.XLength), float(box.YLength))
+            if major > 180.0:
+                base = math.ceil((major / 180.0) * 4.0) / 4.0
+        except Exception:
+            pass
+        return max(1.0, float(base))
+
     def _layout_overlays(self) -> None:
         parent = self._parent()
         if parent is None:
@@ -383,31 +420,39 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                     w.hide()
                 except Exception:
                     pass
+        bar_h = int(self.playback_bar.height()) if self.playback_bar is not None else 38
+        bar_h = max(38, bar_h)
+        info_h = 30
+        bar_y = vy + vh - info_h - bar_h - 8
+        if self.info_bar is not None:
+            self.info_bar.setGeometry(vx, vy + max(0, vh - info_h), vw, info_h)
+            self.info_bar.raise_()
+        if self.playback_bar is not None:
+            w = min(760, max(360, vw - 40))
+            if vw < 400:
+                w = max(240, vw - 12)
+            x = vx + max(4, (vw - w) // 2)
+            self.playback_bar.setGeometry(x, bar_y, w, bar_h)
+            self.playback_bar.raise_()
         if self.panel is not None:
             panel_w = 286
-            hint_h = int(self.panel.sizeHint().height())
             try:
-                hint_h = max(hint_h, int(self.panel.heightForWidth(panel_w)))
+                self.panel.layout().activate()
             except Exception:
                 pass
-            # espaço útil do viewport descontando a barra de reprodução e o info bar
-            playback_y = ph - 82
-            max_bottom = playback_y - 12
-            avail_h = max(260, max_bottom - (vy + 10))
-            ph_panel = max(300, min(hint_h + 6, avail_h))
+            content_h = int(self.panel.sizeHint().height())
+            try:
+                hfw = int(self.panel.heightForWidth(panel_w))
+                if hfw > 0:
+                    content_h = max(content_h, hfw)
+            except Exception:
+                pass
+            avail_h = max(220, (bar_y - 10) - (vy + 8))
+            ph_panel = max(220, min(content_h + 2, avail_h))
             px = max(vx + 8, vx + vw - panel_w - 10)
-            py = vy + 10
+            py = vy + 8
             self.panel.setGeometry(px, py, panel_w, ph_panel)
             self.panel.raise_()
-        if self.playback_bar is not None:
-            w = min(760, max(440, vw - 80))
-            x = max(vx + 8, vx + (vw - w) // 2)
-            y = max(36, ph - 82)
-            self.playback_bar.setGeometry(x, y, w, 42)
-            self.playback_bar.raise_()
-        if self.info_bar is not None:
-            self.info_bar.setGeometry(0, max(0, ph - 30), pw, 30)
-            self.info_bar.raise_()
 
     def _apply_panel_options(self) -> None:
         if self.panel is not None:
@@ -508,14 +553,8 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             warns = []
             if self.material is not None and self.material.warnings:
                 warns.append(self.material.warnings[0])
-            try:
-                from ..mill3d import base as m3base
-                if self.family != "turning" and not m3base.ocl_available():
-                    warns.append(m3base.missing_ocl_warning())
-            except Exception:
-                pass
-            warn = " ".join(warns)
-            self.panel.material_warning_label.setText(warn)
+            self._material_warns = list(warns)
+            self._update_material_warning()
             self.panel.resolution_spin.blockSignals(True)
             self.panel.resolution_spin.setValue(float(self.material_resolution))
             self.panel.resolution_spin.blockSignals(False)
@@ -523,6 +562,19 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                 self._layout_overlays()
             except Exception:
                 pass
+
+    def _update_material_warning(self) -> None:
+        if self.panel is None:
+            return
+        # Aviso curto e somente do que afeta esta simulação (o teste da
+        # OpenCamLib é do gerador 3D, não do visualizador de material).
+        warn = " ".join(w for w in self._material_warns if w)
+        self.panel.material_warning_label.setText(warn)
+        self.panel.material_warning_label.setVisible(bool(warn))
+        try:
+            self._layout_overlays()
+        except Exception:
+            pass
 
     def _material_context(self, point_index: int) -> dict[str, Any]:
         if self._combined and self._scope_contexts:
@@ -563,11 +615,21 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         mat = getattr(self, "material", None)
         if mat is None or self.scene is None or not self.scene.available():
             return
-        verts, tris, colors = mat.mesh()
         visible = bool(self._show_stock and self._stock_mode != "hidden")
+        if not visible:
+            self.scene.set_visible("stock_material", False)
+            self._last_material_mesh_key = None
+            return
+        key = (id(mat), getattr(mat, "state_version", 0), getattr(mat, "resolution", 0.0),
+               self._stock_mode)
+        if key == self._last_material_mesh_key:
+            self.scene.set_visible("stock_material", True)
+            return
+        verts, tris, colors = mat.mesh()
         trans = 0.0 if self._stock_mode == "solid" else 0.55
         self.scene.set_colored_mesh("stock_material", verts, tris, colors,
-                                    transparency=trans, visible=visible)
+                                    transparency=trans, visible=True)
+        self._last_material_mesh_key = key
 
     def set_material_resolution(self, resolution: float) -> None:
         resolution = max(0.25, min(20.0, float(resolution)))
@@ -577,8 +639,9 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         idx = int(self.current_index)
         self._init_material()
         if self.material is not None and self.points:
-            self.material.applied_index = 0
+            self.material.applied_index = -1
             self.material.snapshots.clear()
+            self._last_material_mesh_key = None
             self._update_material(idx)
             self._refresh_material_scene()
 

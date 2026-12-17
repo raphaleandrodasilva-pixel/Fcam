@@ -300,6 +300,18 @@ class FcamSetup:
         if not hasattr(obj, "WireGuideLowerZ"):
             obj.addProperty("App::PropertyFloat", "WireGuideLowerZ", "Wire", "Plano Z do guia inferior do fio (mm)")
             obj.WireGuideLowerZ = -25.0
+        if not hasattr(obj, "DefaultTolerance"):
+            obj.addProperty("App::PropertyFloat", "DefaultTolerance", "Fcam",
+                            "Tolerância padrão de acabamento das operações (mm)")
+            obj.DefaultTolerance = 0.01
+        elif float(getattr(obj, "DefaultTolerance", 0.0) or 0.0) <= 0.0:
+            obj.DefaultTolerance = 0.01
+        if not hasattr(obj, "RoughingTolerance"):
+            obj.addProperty("App::PropertyFloat", "RoughingTolerance", "Fcam",
+                            "Tolerância padrão de desbaste das operações (mm)")
+            obj.RoughingTolerance = 0.03
+        elif float(getattr(obj, "RoughingTolerance", 0.0) or 0.0) <= 0.0:
+            obj.RoughingTolerance = 0.03
         ensure("App::PropertyInteger", "ProgramNumber", "Número do programa NC")
         ensure("App::PropertyString", "ProgramComment", "Comentário do programa NC")
         ensure("App::PropertyLink", "ToolsGroup", "Pasta de ferramentas do setup")
