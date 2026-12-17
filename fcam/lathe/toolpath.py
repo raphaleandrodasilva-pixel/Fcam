@@ -490,6 +490,176 @@ def generate_lathe_drill(operation: Any, doc: Any | None = None) -> dict[str, An
     }
 
 
+def _surface_radius_at(prims: list[dict[str, Any]], z: float) -> float | None:
+    pts = _subdivide_profile(prims, max_seg=0.1)
+    best = None
+    for i in range(len(pts) - 1):
+        r0, z0 = pts[i]
+        r1, z1 = pts[i + 1]
+        lo, hi = min(z0, z1), max(z0, z1)
+        if lo - 1e-7 <= z <= hi + 1e-7:
+            if abs(z1 - z0) <= 1e-12:
+                r = max(r0, r1)
+            else:
+                t = (z - z0) / (z1 - z0)
+                r = r0 + (r1 - r0) * t
+            best = r if best is None else max(best, r)
+    return best
+
+
+def generate_lathe_groove(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, kind = _prepare(operation, doc)
+    shape = geo._shape_of(setup, doc)
+    prims, warnings = geo.extract_profile(shape, ctx)
+    passes_cfg = params.get("passes", {})
+    cd = _cutting_data(tool)
+    feed = cd["feed_per_rev"]
+    clearance = float(heights["clearance"])
+    safe_x = max(float(ctx["safe_x"]), float(ctx["stock_radius"]) + 2.0)
+    tool_w = max(0.0, _fnum(tool.get("width"), 0.0) or _fnum(tool.get("diameter"), 0.0))
+    if tool_w <= 0.0:
+        raise ToolpathError("A ferramenta de canal/corte precisa de largura maior que zero.")
+    z_center = _fnum(passes_cfg.get("lathe_groove_z"), -10.0)
+    width = _fnum(passes_cfg.get("lathe_groove_width"), 0.0)
+    if width <= 0.0:
+        width = tool_w
+    if width < tool_w - 1e-6:
+        raise ToolpathError(
+            f"A largura do canal ({width:.2f} mm) é menor que a largura da ferramenta ({tool_w:.2f} mm)."
+        )
+    depth = max(0.0, _fnum(passes_cfg.get("lathe_groove_depth"), 1.0))
+    if depth <= 0.0:
+        raise ToolpathError("A profundidade do canal precisa ser maior que zero.")
+    overlap = min(0.95, max(0.0, _fnum(passes_cfg.get("lathe_groove_overlap"), 0.25)))
+    peck = max(0.0, _fnum(passes_cfg.get("lathe_groove_peck_depth"), 0.0))
+    finish = bool(passes_cfg.get("lathe_groove_finish", True))
+    dwell = max(0.0, _fnum(passes_cfg.get("dwell_time"), 0.0))
+    top_r = _surface_radius_at(prims, z_center)
+    if top_r is None:
+        raise ToolpathError("A posição Z do canal está fora do perfil do modelo.")
+    bottom_r = top_r - depth
+    if bottom_r < -1e-6:
+        raise ToolpathError("A profundidade do canal passa do centro da peça.")
+    bottom_r = max(0.0, bottom_r)
+    span = max(0.0, width - tool_w)
+    if span <= 1e-9:
+        centers = [z_center]
+    else:
+        step = max(0.1 * tool_w, tool_w * (1.0 - overlap))
+        n = max(2, int(math.ceil(span / step - 1e-9)) + 1)
+        centers = [z_center - span / 2.0 + span * i / (n - 1) for i in range(n)]
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    _add_rapid(moves, safe_x, clearance)
+
+    def plunge_at(z: float, r_top: float, r_bot: float) -> None:
+        nonlocal cut_length
+        _add_rapid(moves, safe_x, clearance)
+        _add_rapid(moves, safe_x, z)
+        _add(moves, "plunge", safe_x, z, feed=feed)
+        _add(moves, "cut", r_top + 0.5, z, feed=feed)
+        if peck > 1e-9 and (r_top + 0.5 - r_bot) > peck + 1e-9:
+            r_cur = r_top + 0.5
+            guard = 0
+            while r_cur > r_bot + 1e-9 and guard < 1000:
+                guard += 1
+                r_next = max(r_bot, r_cur - peck)
+                _add(moves, "cut", r_next, z, feed=feed)
+                cut_length += r_cur - r_next
+                r_cur = r_next
+                if r_cur > r_bot + 1e-9:
+                    # quebra-cavaco: afasta em avanço (sem rápido dentro do bruto)
+                    _add(moves, "lead_out", min(r_cur + min(0.5, peck * 0.25), safe_x), z, feed=feed)
+                    _add(moves, "cut", r_cur, z, feed=feed)
+        else:
+            _add(moves, "cut", r_bot, z, feed=feed)
+            cut_length += abs((r_top + 0.5) - r_bot)
+        if dwell > 0.0:
+            _add(moves, "dwell", r_bot, z, seconds=dwell)
+        _add(moves, "lead_out", safe_x, z, feed=feed)
+
+    for zc in centers:
+        plunge_at(zc, top_r, bottom_r)
+    if finish:
+        # Acabamento das paredes (extremidades) e do fundo.
+        left_center = z_center - span / 2.0
+        right_center = z_center + span / 2.0
+        for z_edge in (left_center, right_center):
+            _add_rapid(moves, safe_x, clearance)
+            _add_rapid(moves, safe_x, z_edge)
+            _add(moves, "plunge", safe_x, z_edge, feed=feed)
+            _add(moves, "cut", bottom_r, z_edge, feed=feed)
+            _add(moves, "lead_out", safe_x, z_edge, feed=feed)
+        # Fundo: passe ao longo de Z na altura do fundo.
+        _add_rapid(moves, safe_x, clearance)
+        _add_rapid(moves, safe_x, left_center)
+        _add(moves, "plunge", safe_x, left_center, feed=feed)
+        _add(moves, "cut", bottom_r, left_center, feed=feed)
+        if span > 1e-9:
+            _add(moves, "cut", bottom_r, right_center, feed=feed)
+            cut_length += span
+        _add(moves, "lead_out", safe_x, right_center, feed=feed)
+    _add_rapid(moves, safe_x, clearance)
+    _audit_lathe(moves, ctx, heights)
+    summary = op.computed_summary(params, tool, tpv.stock_context_for_setup(setup), setup=setup)
+    return {
+        "kind": "lathe_groove", "moves": moves,
+        "warnings": list(summary.get("warnings", [])) + warnings,
+        "levels": [round(bottom_r, 4)], "passes": len(centers), "plunges": len(centers),
+        "cut_length": round(cut_length, 3), "origin": _origin(ctx),
+        "groove_z": round(z_center, 4), "groove_width": round(width, 4), "groove_depth": round(depth, 4),
+        "tool_width": round(tool_w, 4),
+    }
+
+
+def generate_lathe_partoff(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, kind = _prepare(operation, doc)
+    passes_cfg = params.get("passes", {})
+    cd = _cutting_data(tool)
+    feed = cd["feed_per_rev"]
+    clearance = float(heights["clearance"])
+    safe_x = max(float(ctx["safe_x"]), float(ctx["stock_radius"]) + 2.0)
+    tool_w = max(0.0, _fnum(tool.get("width"), 0.0) or _fnum(tool.get("diameter"), 0.0))
+    z = _fnum(passes_cfg.get("lathe_partoff_z"), -10.0)
+    reduction = min(1.0, max(0.05, _fnum(passes_cfg.get("lathe_partoff_feed_reduction"), 0.5)))
+    if z < float(ctx["chuck_z"]) + 1.0:
+        raise ToolpathError("A posição Z do corte está abaixo do plano seguro da placa.")
+    stock_r = float(ctx["stock_radius"])
+    # Passa do centro: ponta vai até -max(largura/2, raio de ponta, 0.5).
+    past_center = max(0.5, tool_w / 2.0 if tool_w > 0 else 0.0, _fnum(tool.get("corner_radius"), 0.0))
+    bottom_x = -past_center
+    threshold = max(1.0, tool_w)
+    moves: list[dict[str, Any]] = []
+    _add_rapid(moves, safe_x, clearance)
+    _add_rapid(moves, safe_x, z)
+    _add(moves, "plunge", safe_x, z, feed=feed)
+    # Segmentos radiais: avanço normal até perto do centro e reduzido no final.
+    radii = [safe_x, stock_r + 1.0, threshold, threshold * 0.5, 0.0, bottom_x]
+    # Remove pontos não estritamente decrescentes/duplicados
+    seq: list[float] = []
+    for r in radii:
+        if r < safe_x - 1e-9 and (not seq or r < seq[-1] - 1e-9):
+            seq.append(r)
+    cur = safe_x
+    for r in seq:
+        f = feed * reduction if r <= threshold + 1e-9 or cur <= threshold + 1e-9 else feed
+        _add(moves, "cut", r, z, feed=f)
+        cur = r
+    if cur > bottom_x + 1e-9:
+        _add(moves, "cut", bottom_x, z, feed=feed * reduction)
+    _add(moves, "lead_out", safe_x, z, feed=feed)
+    _add_rapid(moves, safe_x, clearance)
+    _audit_lathe(moves, ctx, heights)
+    summary = op.computed_summary(params, tool, tpv.stock_context_for_setup(setup), setup=setup)
+    return {
+        "kind": "lathe_partoff", "moves": moves,
+        "warnings": list(summary.get("warnings", [])),
+        "levels": [round(z, 4)], "passes": 1, "cut_length": round(abs(safe_x - bottom_x), 3),
+        "origin": _origin(ctx), "partoff_z": round(z, 4), "past_center": round(past_center, 4),
+        "feed_reduction": reduction, "feed": feed,
+    }
+
+
 def generate_lathe(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     kind = str(getattr(operation, "Kind", "") or "")
     try:

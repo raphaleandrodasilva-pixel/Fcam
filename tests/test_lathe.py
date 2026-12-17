@@ -174,6 +174,69 @@ class LatheBaseTest(unittest.TestCase):
         self.assertIn(f"X{linear['x'] * 2:.3f}".rstrip("0").rstrip("."), text)
         self.assertIn(f"Z{linear['z']:.3f}".rstrip("0").rstrip("."), text)
 
+    def test_t4_groove_and_partoff(self):
+        # Canal no Ø40: largura 9, ferramenta 3, sobreposição, quebra-cavaco e temporização.
+        groove = camdoc.add_tool(self.doc, lathe_tool_data("lathe_groove_tool", 7, nose=0.2, width=3.0), self.job, setup=self.setup)
+        op = self._op("lathe_groove", tool=groove, passes={
+            "lathe_groove_z": -10.0, "lathe_groove_width": 9.0, "lathe_groove_depth": 4.0,
+            "lathe_groove_overlap": 0.25, "lathe_groove_peck_depth": 1.0,
+            "lathe_groove_finish": True, "dwell_time": 0.25,
+        }, linking={"lead_in_type": "none", "lead_out_type": "none"})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertGreaterEqual(res["plunges"], 2)
+        moves = res["moves"]
+        cuts = [m for m in moves if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        self.assertAlmostEqual(min(m["x"] for m in cuts), 16.0, places=2)
+        self.assertTrue(any(m["type"] == "dwell" and abs(m["seconds"] - 0.25) < 1e-9 for m in moves))
+        self.assertEqual(sum(1 for m in moves if m["type"] == "dwell"), res["plunges"])
+        text = lpost.fanuc_lathe_gcode(op)
+        self.assertIn("G04 P250", text)
+        # Sobreposição menor reduz a quantidade de mergulhos.
+        p2 = opp.merge_parameters(op.Proxy.get_parameters(op))
+        p2["passes"]["lathe_groove_overlap"] = 0.0
+        op.Proxy.set_parameters(op, p2)
+        r2 = tpv.generate_operation(op)
+        self.assertTrue(r2["ok"], r2.get("error"))
+        self.assertLess(r2["plunges"], res["plunges"])
+        self.assertNotEqual(len(r2["moves"]), len(moves))
+        # Ferramenta mais larga que o canal é erro claro.
+        p2 = opp.merge_parameters(op.Proxy.get_parameters(op))
+        p2["passes"]["lathe_groove_width"] = 2.0
+        op.Proxy.set_parameters(op, p2)
+        rbad = tpv.generate_operation(op)
+        self.assertFalse(rbad["ok"])
+        self.assertIn("menor que a largura da ferramenta", rbad["error"])
+        # Sem acabamento: menos movimentos.
+        p2 = opp.merge_parameters(op.Proxy.get_parameters(op))
+        p2["passes"].update({"lathe_groove_width": 9.0, "lathe_groove_finish": False})
+        op.Proxy.set_parameters(op, p2)
+        r3 = tpv.generate_operation(op)
+        self.assertTrue(r3["ok"], r3.get("error"))
+        self.assertLess(len(r3["moves"]), len(moves))
+
+        # Corte (partoff): posição Z, passa do centro e reduz avanço no final.
+        opc = self._op("lathe_partoff", tool=groove, passes={
+            "lathe_partoff_z": -10.0, "lathe_partoff_feed_reduction": 0.5,
+        }, linking={"lead_in_type": "none", "lead_out_type": "none"})
+        rc = tpv.generate_operation(opc)
+        self.assertTrue(rc["ok"], rc.get("error"))
+        mc = rc["moves"]
+        self.assertLess(min(m["x"] for m in mc), -1.0)  # passou do centro além de metade da largura
+        cut_feeds = [float(m.get("feed", 0.2)) for m in mc if m["type"] == "cut"]
+        self.assertLess(min(cut_feeds), max(cut_feeds) - 1e-3)
+        txt = lpost.fanuc_lathe_gcode(opc)
+        self.assertIn("Z-10.0", txt)
+        self.assertIn("F0.1", txt)
+        # Posição Z diferente altera a trajetória/G-code.
+        p2 = opp.merge_parameters(opc.Proxy.get_parameters(opc))
+        p2["passes"]["lathe_partoff_z"] = -18.0
+        opc.Proxy.set_parameters(opc, p2)
+        rc2 = tpv.generate_operation(opc)
+        self.assertTrue(rc2["ok"], rc2.get("error"))
+        self.assertIn("Z-18.0", lpost.fanuc_lathe_gcode(opc))
+
     def test_t3_internal_bore_and_center_drill(self):
         # Tubo com furo axial Ø16 (raio 8) e parede externa Ø40, z=-40..0.
         outer = Part.makeCylinder(20.0, 40.0, App.Vector(0, 0, -40.0))

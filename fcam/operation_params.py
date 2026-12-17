@@ -239,6 +239,14 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "lathe_hole_depth": 0.0,
         "lathe_profile_start_ext": 0.0,
         "lathe_profile_end_ext": 0.0,
+        "lathe_groove_z": -10.0,
+        "lathe_groove_width": 0.0,
+        "lathe_groove_depth": 1.0,
+        "lathe_groove_overlap": 0.25,
+        "lathe_groove_peck_depth": 0.0,
+        "lathe_groove_finish": True,
+        "lathe_partoff_z": -10.0,
+        "lathe_partoff_feed_reduction": 0.5,
     },
     "linking": {
         "lead_in_type": "arc",
@@ -326,6 +334,13 @@ _FLOAT_FIELDS = {
     ("passes", "lathe_hole_depth"),
     ("passes", "lathe_profile_start_ext"),
     ("passes", "lathe_profile_end_ext"),
+    ("passes", "lathe_groove_z"),
+    ("passes", "lathe_groove_width"),
+    ("passes", "lathe_groove_depth"),
+    ("passes", "lathe_groove_overlap"),
+    ("passes", "lathe_groove_peck_depth"),
+    ("passes", "lathe_partoff_z"),
+    ("passes", "lathe_partoff_feed_reduction"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -492,6 +507,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     params["linking"]["keep_down"] = bool(params["linking"].get("keep_down", False))
     params["passes"]["spring_pass"] = bool(params["passes"].get("spring_pass", False))
     params["passes"]["tabs"] = bool(params["passes"].get("tabs", False))
+    params["passes"]["lathe_groove_finish"] = bool(params["passes"].get("lathe_groove_finish", True))
     params["passes"]["rest_machining"] = bool(params["passes"].get("rest_machining", False))
     params["passes"]["tab_positions"] = str(params["passes"].get("tab_positions", "") or "")
     for group, key in (("geometry", "side"), ("geometry", "direction"), ("geometry", "compensation"),
@@ -743,6 +759,16 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A profundidade do furo no torno não pode ser negativa.")
     if float(passes.get("lathe_profile_start_ext", 0.0)) < 0.0 or float(passes.get("lathe_profile_end_ext", 0.0)) < 0.0:
         errors.append("As extensões do perfil do torno não podem ser negativas.")
+    if float(passes.get("lathe_groove_depth", 1.0)) <= 0.0:
+        errors.append("A profundidade do canal do torno precisa ser maior que zero.")
+    if float(passes.get("lathe_groove_width", 0.0)) < 0.0:
+        errors.append("A largura do canal do torno não pode ser negativa.")
+    if not (0.0 <= float(passes.get("lathe_groove_overlap", 0.25)) < 1.0):
+        errors.append("A sobreposição do canal precisa estar entre 0% e 100%.")
+    if float(passes.get("lathe_groove_peck_depth", 0.0)) < 0.0:
+        errors.append("A profundidade de quebra-cavaco do canal não pode ser negativa.")
+    if not (0.05 <= float(passes.get("lathe_partoff_feed_reduction", 0.5)) <= 1.0):
+        errors.append("A redução de avanço do corte precisa estar entre 5% e 100%.")
     if float(passes.get("tab_width", 4.0)) < 0.0:
         errors.append("A largura das abas não pode ser negativa.")
     if float(passes.get("tab_height", 2.0)) < 0.0:
