@@ -1978,6 +1978,161 @@ def _stock_xy_bounds_wcs(setup: Any, ctx: dict[str, float]) -> tuple[float, floa
     return xmin - origin_x, xmax - origin_x, ymin - origin_y, ymax - origin_y
 
 
+def _intersect_intervals(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    i = j = 0
+    while i < len(a) and j < len(b):
+        lo = max(a[i][0], b[j][0])
+        hi = min(a[i][1], b[j][1])
+        if hi - lo > 1e-7:
+            out.append((lo, hi))
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _extra_geometry_refs(geometry: Any, key: str) -> list[Any]:
+    if not isinstance(geometry, dict):
+        return []
+    block = geometry.get(key)
+    if isinstance(block, dict) and isinstance(block.get("refs"), list):
+        return list(block["refs"])
+    if isinstance(block, list):
+        return list(block)
+    return []
+
+
+def resolve_feature_regions(doc: Any, refs: list[Any] | None, ctx: dict[str, float]) -> dict[str, list[list[tuple[float, float]]]]:
+    """Resolve refs (faces/arestas/sketch) em laços XY locais e separa anéis/ilhas."""
+    out: dict[str, list[list[tuple[float, float]]]] = {"loops": [], "outer": [], "islands": []}
+    if not refs:
+        return out
+    ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
+    try:
+        chains = resolve_chains(doc, refs, origin_z=float(ctx.get("origin_z", 0.0)), expand=True)
+    except Exception:
+        return out
+    loops: list[list[tuple[float, float]]] = []
+    for ch in chains:
+        if not ch.get("closed"):
+            continue
+        pts = _clean_loop([(float(x) - ox, float(y) - oy) for x, y in ch.get("points", [])])
+        if len(pts) >= 3 and abs(_signed_area(pts)) > 1e-6:
+            loops.append(_ccw(pts))
+        for isl in ch.get("islands", []) or []:
+            ip = _clean_loop([(float(x) - ox, float(y) - oy) for x, y in isl])
+            if len(ip) >= 3 and abs(_signed_area(ip)) > 1e-6:
+                loops.append(_ccw(ip))
+    loops.sort(key=lambda lp: -abs(_signed_area(lp)))
+    out["loops"] = loops
+    for i, lp in enumerate(loops):
+        cx = sum(p[0] for p in lp) / len(lp)
+        cy = sum(p[1] for p in lp) / len(lp)
+        depth = 0
+        for j, other in enumerate(loops):
+            if i == j or abs(_signed_area(other)) <= abs(_signed_area(lp)) + 1e-6:
+                continue
+            if _point_in_polygon((cx, cy), other):
+                depth += 1
+        if depth % 2 == 0:
+            out["outer"].append(lp)
+        else:
+            out["islands"].append(lp)
+    return out
+
+
+def auto_wall_refs(doc: Any, seed_refs: list[Any] | None) -> list[list[str]]:
+    """Walls automáticas NX: faces adjacentes não coplanares às faces de Cut Area."""
+    if not seed_refs or doc is None:
+        return []
+    result: list[list[str]] = []
+    by_obj: dict[str, list[int]] = {}
+    for ref in seed_refs:
+        if not (isinstance(ref, (list, tuple)) and len(ref) == 2):
+            continue
+        obj_name, sub = str(ref[0]), str(ref[1])
+        if not sub.startswith("Face"):
+            continue
+        try:
+            idx = int(sub[4:]) - 1
+        except Exception:
+            continue
+        by_obj.setdefault(obj_name, []).append(idx)
+    for obj_name, seeds in by_obj.items():
+        obj = doc.getObject(obj_name) if hasattr(doc, "getObject") else None
+        shape = getattr(obj, "Shape", None) if obj is not None else None
+        if shape is None:
+            continue
+        try:
+            faces = list(shape.Faces)
+        except Exception:
+            continue
+
+        def edge_keys(face: Any) -> set[tuple[float, float, float, float, float, float]]:
+            keys = set()
+            for e in getattr(face, "Edges", []) or []:
+                try:
+                    p0 = e.Vertexes[0].Point
+                    p1 = e.Vertexes[-1].Point
+                    a = (round(p0.x, 3), round(p0.y, 3), round(p0.z, 3))
+                    b = (round(p1.x, 3), round(p1.y, 3), round(p1.z, 3))
+                    key = a + b if a <= b else b + a
+                    keys.add(key)
+                except Exception:
+                    continue
+            return keys
+
+        def face_normal(face: Any) -> tuple[float, float, float] | None:
+            try:
+                n = face.normalAt(0.0, 0.0)
+                L = math.sqrt(n.x * n.x + n.y * n.y + n.z * n.z)
+                if L > 1e-9:
+                    return (n.x / L, n.y / L, n.z / L)
+            except Exception:
+                pass
+            try:
+                surf = face.Surface
+                u0, u1, v0, v1 = face.ParameterRange
+                n = face.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
+                L = math.sqrt(n.x * n.x + n.y * n.y + n.z * n.z)
+                if L > 1e-9:
+                    return (n.x / L, n.y / L, n.z / L)
+            except Exception:
+                pass
+            return None
+
+        seed_set = {i for i in seeds if 0 <= i < len(faces)}
+        seed_edges: dict[int, set] = {}
+        seed_normals: dict[int, tuple[float, float, float] | None] = {}
+        for i in seed_set:
+            seed_edges[i] = edge_keys(faces[i])
+            seed_normals[i] = face_normal(faces[i])
+        for i, face in enumerate(faces):
+            if i in seed_set:
+                continue
+            ek = edge_keys(face)
+            adjacent = any(bool(ek & seed_edges[s]) for s in seed_set)
+            if not adjacent:
+                continue
+            n = face_normal(face)
+            is_wall = False
+            for s in seed_set:
+                sn = seed_normals[s]
+                if sn is None or n is None:
+                    is_wall = True
+                    break
+                if abs(sn[0] * n[0] + sn[1] * n[1] + sn[2] * n[2]) < 0.95:
+                    is_wall = True
+                    break
+            if is_wall:
+                pair = [obj_name, f"Face{i + 1}"]
+                if pair not in result:
+                    result.append(pair)
+    return result
+
+
 def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
     heights = op.resolved_heights(params, ctx, setup)
@@ -1989,7 +2144,12 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
     if stock_axial < 0.0:
         raise ToolpathError("O sobremetal axial não pode ser negativo.")
-    z_target = z_target_model + stock_axial
+    blank_distance = max(0.0, float(passes_cfg.get("blank_distance", 0.0) or 0.0))
+    floor_stock = float(passes_cfg.get("floor_stock", 0.0) or 0.0)
+    wall_stock = max(0.0, float(passes_cfg.get("wall_stock", 0.0) or 0.0))
+    z_target = z_target_model + stock_axial + floor_stock
+    if blank_distance > 0.0:
+        z_target = max(z_target, z_stock_top - blank_distance)
     if z_stock_top - z_target <= 1e-9:
         raise ToolpathError(
             "Não há material acima do topo do modelo para facear (topo do bruto já está na altura do topo ou sobremetal excessivo)."
@@ -2016,10 +2176,50 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     tool_position = str(geom_cfg.get("tool_position", "inside"))
     boundary_offset = float(geom_cfg.get("boundary_offset", 0.0) or 0.0)
     pos_delta = {"inside": -tool_radius, "center": 0.0, "outside": tool_radius}.get(tool_position, -tool_radius)
-    delta = pos_delta + boundary_offset
+    wall_sign = -1.0 if tool_position in ("inside", "center") else 1.0
+    delta = pos_delta + boundary_offset + wall_sign * wall_stock
     origin_x = float(ctx.get("origin_x", 0.0))
     origin_y = float(ctx.get("origin_y", 0.0))
     origin_z = float(ctx.get("origin_z", 0.0))
+    geometry_all = operation.Proxy.get_geometry(operation)
+    if not isinstance(geometry_all, dict):
+        geometry_all = {}
+    cut_refs = _extra_geometry_refs(geometry_all, "cut_area")
+    trim_refs = _extra_geometry_refs(geometry_all, "trim_boundary")
+    check_refs = _extra_geometry_refs(geometry_all, "check")
+    wall_block = geometry_all.get("wall_geometry") if isinstance(geometry_all.get("wall_geometry"), dict) else {}
+    wall_refs = _extra_geometry_refs(geometry_all, "wall_geometry")
+    if wall_block.get("auto") and cut_refs:
+        try:
+            auto_refs = auto_wall_refs(doc, cut_refs)
+            if auto_refs:
+                wall_refs = auto_refs
+        except Exception:
+            pass
+    cut_regs = resolve_feature_regions(doc, cut_refs, ctx) if cut_refs else None
+    trim_regs = resolve_feature_regions(doc, trim_refs, ctx) if trim_refs else None
+    check_regs = resolve_feature_regions(doc, check_refs, ctx) if check_refs else None
+
+    def _scan_poly(poly: list[tuple[float, float]], dist: float = 0.0) -> list[tuple[float, float]]:
+        pts = [_rotate_pt(p, -angle_rad) for p in poly] if abs(angle_rad) > 1e-12 else list(poly)
+        if abs(dist) > 1e-12:
+            try:
+                pts = offset_contour(pts, dist)
+            except ToolpathError:
+                pass
+        return pts
+
+    trim_scan_outer: list[list[tuple[float, float]]] = []
+    trim_scan_islands: list[list[tuple[float, float]]] = []
+    check_scan: list[list[tuple[float, float]]] = []
+    if trim_regs:
+        for lp in trim_regs["outer"]:
+            trim_scan_outer.append(_scan_poly(lp, delta))
+        for lp in trim_regs["islands"]:
+            trim_scan_islands.append(_scan_poly(lp, tool_radius + wall_stock))
+    if check_regs:
+        for lp in check_regs["loops"]:
+            check_scan.append(_scan_poly(lp, tool_radius + wall_stock))
     warnings: list[str] = []
     boundaries: list[list[list[float]]] = []
     moves: list[dict[str, Any]] = []
@@ -2050,6 +2250,28 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         cut_length += math.hypot(wb[0] - wa[0], wb[1] - wa[1])
         _add_move(moves, "retract", wb[0], wb[1], retract)
 
+    def _apply_line_masks(intervals: list[tuple[float, float]], fixed: float,
+                          horizontal: bool) -> list[tuple[float, float]]:
+        out = list(intervals)
+        if check_scan:
+            cut: list[tuple[float, float]] = []
+            for poly in check_scan:
+                cut.extend(_line_polygon_intervals(poly, fixed, horizontal))
+            if cut:
+                out = _subtract_intervals(out, _union_intervals(cut))
+        if trim_scan_outer:
+            tr: list[tuple[float, float]] = []
+            for poly in trim_scan_outer:
+                tr.extend(_line_polygon_intervals(poly, fixed, horizontal))
+            tr = _union_intervals(tr)
+            if trim_scan_islands:
+                holes: list[tuple[float, float]] = []
+                for poly in trim_scan_islands:
+                    holes.extend(_line_polygon_intervals(poly, fixed, horizontal))
+                tr = _subtract_intervals(tr, _union_intervals(holes))
+            out = _intersect_intervals(out, tr)
+        return out
+
     def emit_clipped_lines(outer_polys: list[list[tuple[float, float]]],
                            island_polys: list[list[tuple[float, float]]]) -> None:
         nonlocal line_index
@@ -2069,7 +2291,9 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 cuts: list[tuple[float, float]] = []
                 for poly in island_polys:
                     cuts.extend(_line_polygon_intervals(poly, fixed, False))
-                for lo, hi in _subtract_intervals(base, cuts):
+                base = _subtract_intervals(base, cuts)
+                base = _apply_line_masks(base, fixed, False)
+                for lo, hi in base:
                     if hi - lo <= 1e-5:
                         continue
                     for li, z in enumerate(levels):
@@ -2087,7 +2311,9 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 cuts = []
                 for poly in island_polys:
                     cuts.extend(_line_polygon_intervals(poly, fixed, True))
-                for lo, hi in _subtract_intervals(base, cuts):
+                base = _subtract_intervals(base, cuts)
+                base = _apply_line_masks(base, fixed, True)
+                for lo, hi in base:
                     if hi - lo <= 1e-5:
                         continue
                     for li, z in enumerate(levels):
@@ -2098,35 +2324,43 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
 
     tolerance_face = float(passes_cfg.get("tolerance", 0.01) or 0.0)
     smoothing_face = int(passes_cfg.get("smoothing", 0) or 0)
-    if boundary_mode == "selection":
-        geometry = operation.Proxy.get_geometry(operation)
-        contour = geometry.get("contour") if isinstance(geometry, dict) else None
-        refs = (contour or {}).get("refs") if isinstance(contour, dict) else None
-        if not refs:
-            raise ToolpathError(
-                "Fronteira = Seleção sem geometria. Na aba Geometria, selecione faces, arestas fechadas ou um sketch."
-            )
-        chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
+    use_cut_area = bool(cut_regs and cut_regs.get("outer"))
+    if boundary_mode == "selection" or use_cut_area:
         loops: list[tuple[float, list[tuple[float, float]]]] = []
-        for chain in chains:
-            if not chain.get("closed"):
-                warnings.append("Contorno aberto da fronteira foi ignorado (a fronteira precisa ser fechada).")
-                continue
-            pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
-            if abs(angle_rad) > 1e-12:
-                pts = [_rotate_pt(pt, -angle_rad) for pt in pts]
-            pts = _apply_smoothing(pts, tolerance_face, smoothing_face, True)
-            if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
-                warnings.append("Contorno degenerado da fronteira foi ignorado.")
-                continue
-            loops.append((abs(_signed_area(pts)), pts))
-            for isl in chain.get("islands", []) or []:
-                ipts = [(x - origin_x, y - origin_y) for x, y in isl]
+        if use_cut_area:
+            for lp in cut_regs["loops"]:
+                pts = [_rotate_pt(pt, -angle_rad) for pt in lp] if abs(angle_rad) > 1e-12 else list(lp)
+                pts = _apply_smoothing(pts, tolerance_face, smoothing_face, True)
+                if len(pts) >= 3 and abs(_signed_area(pts)) > 1e-6:
+                    loops.append((abs(_signed_area(pts)), pts))
+        else:
+            geometry = operation.Proxy.get_geometry(operation)
+            contour = geometry.get("contour") if isinstance(geometry, dict) else None
+            refs = (contour or {}).get("refs") if isinstance(contour, dict) else None
+            if not refs:
+                raise ToolpathError(
+                    "Fronteira = Seleção sem geometria. Na aba Geometria, selecione faces, arestas fechadas ou um sketch."
+                )
+            chains = resolve_chains(doc, refs, origin_z=origin_z, expand=True)
+            for chain in chains:
+                if not chain.get("closed"):
+                    warnings.append("Contorno aberto da fronteira foi ignorado (a fronteira precisa ser fechada).")
+                    continue
+                pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
                 if abs(angle_rad) > 1e-12:
-                    ipts = [_rotate_pt(pt, -angle_rad) for pt in ipts]
-                ipts = _apply_smoothing(ipts, tolerance_face, smoothing_face, True)
-                if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
-                    loops.append((abs(_signed_area(ipts)), ipts))
+                    pts = [_rotate_pt(pt, -angle_rad) for pt in pts]
+                pts = _apply_smoothing(pts, tolerance_face, smoothing_face, True)
+                if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+                    warnings.append("Contorno degenerado da fronteira foi ignorado.")
+                    continue
+                loops.append((abs(_signed_area(pts)), pts))
+                for isl in chain.get("islands", []) or []:
+                    ipts = [(x - origin_x, y - origin_y) for x, y in isl]
+                    if abs(angle_rad) > 1e-12:
+                        ipts = [_rotate_pt(pt, -angle_rad) for pt in ipts]
+                    ipts = _apply_smoothing(ipts, tolerance_face, smoothing_face, True)
+                    if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
+                        loops.append((abs(_signed_area(ipts)), ipts))
         if not loops:
             raise ToolpathError("Nenhum contorno fechado válido foi encontrado na fronteira selecionada.")
         loops.sort(key=lambda item: -item[0])
@@ -2158,7 +2392,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 isl_world = [_rotate_pt(pt, angle_rad) for pt in island] if abs(angle_rad) > 1e-12 else island
                 boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl_world])
                 try:
-                    island_eff.append(offset_contour(island, max(0.0, tool_radius - boundary_offset)))
+                    island_eff.append(offset_contour(island, max(0.0, tool_radius + wall_stock - boundary_offset)))
                 except ToolpathError:
                     warnings.append("Uma ilha da fronteira foi mantida sem expansão (offset interno falhou).")
                     island_eff.append(island)
@@ -2216,7 +2450,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 region_bounds = [xmin, xmax, ymin, ymax]
             else:
                 inset = ({"inside": tool_radius, "center": 0.0, "outside": -tool_radius}.get(tool_position, tool_radius)
-                         - boundary_offset)
+                         + wall_stock - boundary_offset)
                 cx_lo, cx_hi = xmin + inset, xmax - inset
                 cy_lo, cy_hi = ymin + inset, ymax - inset
                 if cx_lo > cx_hi + 1e-9 or cy_lo > cy_hi + 1e-9:
@@ -2230,23 +2464,35 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 if pass_direction == "y":
                     for fixed in axis_lines(cx_lo, cx_hi):
                         forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
-                        a = (fixed, ymin - margin if forward else ymax + margin)
-                        b = (fixed, ymax + margin if forward else ymin - margin)
-                        for li, z in enumerate(levels):
-                            emit_line(a, b, z, first=first_move and li == 0)
-                            if first_move and li == 0:
-                                first_move = False
-                            line_index += 1
+                        segs = [(ymin - margin, ymax + margin)]
+                        if trim_scan_outer or check_scan:
+                            segs = _apply_line_masks(segs, fixed, False)
+                        for lo_y, hi_y in segs:
+                            if hi_y - lo_y <= 1e-5:
+                                continue
+                            a = (fixed, lo_y if forward else hi_y)
+                            b = (fixed, hi_y if forward else lo_y)
+                            for li, z in enumerate(levels):
+                                emit_line(a, b, z, first=first_move and li == 0)
+                                if first_move and li == 0:
+                                    first_move = False
+                                line_index += 1
                 else:
                     for fixed in axis_lines(cy_lo, cy_hi):
                         forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
-                        a = (xmin - margin if forward else xmax + margin, fixed)
-                        b = (xmax + margin if forward else xmin - margin, fixed)
-                        for li, z in enumerate(levels):
-                            emit_line(a, b, z, first=first_move and li == 0)
-                            if first_move and li == 0:
-                                first_move = False
-                            line_index += 1
+                        segs = [(xmin - margin, xmax + margin)]
+                        if trim_scan_outer or check_scan:
+                            segs = _apply_line_masks(segs, fixed, True)
+                        for lo_x, hi_x in segs:
+                            if hi_x - lo_x <= 1e-5:
+                                continue
+                            a = (lo_x if forward else hi_x, fixed)
+                            b = (hi_x if forward else lo_x, fixed)
+                            for li, z in enumerate(levels):
+                                emit_line(a, b, z, first=first_move and li == 0)
+                                if first_move and li == 0:
+                                    first_move = False
+                                line_index += 1
                 region_bounds = [xmin, xmax, ymin, ymax]
         boundary_z = round(z_stock_top, 4)
 
@@ -2270,6 +2516,13 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         "boundaries": boundaries,
         "boundary_z": boundary_z,
         "origin": _origin(ctx),
+        "cut_area": bool(use_cut_area),
+        "trim_boundary": bool(trim_scan_outer),
+        "check": bool(check_scan),
+        "wall_refs": len(wall_refs),
+        "wall_stock": wall_stock,
+        "floor_stock": floor_stock,
+        "blank_distance": blank_distance,
     }
 
 

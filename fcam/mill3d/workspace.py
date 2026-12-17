@@ -51,9 +51,23 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
     mode = str(geom.get("boundary_mode", "stock") or "stock")
     pos = str(geom.get("tool_position", "inside") or "inside")
     offset = float(geom.get("boundary_offset", 0.0) or 0.0)
-    delta = {"inside": -tool_radius, "center": 0.0, "outside": tool_radius}.get(pos, -tool_radius) + offset
+    passes_cfg = params.get("passes", {})
+    wall_stock = max(0.0, float(passes_cfg.get("wall_stock", 0.0) or 0.0))
+    wall_sign = -1.0 if pos in ("inside", "center") else 1.0
+    delta = {"inside": -tool_radius, "center": 0.0, "outside": tool_radius}.get(pos, -tool_radius) + offset + wall_sign * wall_stock
+    op_geom = operation.Proxy.get_geometry(operation)
+    if not isinstance(op_geom, dict):
+        op_geom = {}
+    cut_refs = tpv._extra_geometry_refs(op_geom, "cut_area")
+    trim_refs = tpv._extra_geometry_refs(op_geom, "trim_boundary")
+    check_refs = tpv._extra_geometry_refs(op_geom, "check")
+    cut_regs = tpv.resolve_feature_regions(doc or operation.Document, cut_refs, ctx) if cut_refs else None
+    trim_regs = tpv.resolve_feature_regions(doc or operation.Document, trim_refs, ctx) if trim_refs else None
+    check_regs = tpv.resolve_feature_regions(doc or operation.Document, check_refs, ctx) if check_refs else None
     loops: list[list[tuple[float, float]]] = []
-    if mode == "selection":
+    if cut_regs and cut_regs.get("outer"):
+        loops.extend(list(lp) for lp in cut_regs["loops"])
+    elif mode == "selection":
         op_geom = operation.Proxy.get_geometry(operation)
         contour = op_geom.get("contour") if isinstance(op_geom, dict) else None
         refs = contour.get("refs") if isinstance(contour, dict) else None
@@ -100,6 +114,26 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
             regions.append({"outer": pts, "islands": []})
         else:
             containing["islands"].append(pts)
+    trim_outer_eff: list[list[tuple[float, float]]] = []
+    trim_islands_eff: list[list[tuple[float, float]]] = []
+    if trim_regs:
+        for lp in trim_regs.get("outer", []):
+            try:
+                trim_outer_eff.append(tpv.offset_contour(lp, delta))
+            except ToolpathError:
+                trim_outer_eff.append(lp)
+        for lp in trim_regs.get("islands", []):
+            try:
+                trim_islands_eff.append(tpv.offset_contour(lp, tool_radius + wall_stock))
+            except ToolpathError:
+                trim_islands_eff.append(lp)
+    checks_eff: list[list[tuple[float, float]]] = []
+    if check_regs:
+        for lp in check_regs.get("loops", []):
+            try:
+                checks_eff.append(tpv.offset_contour(lp, tool_radius + wall_stock))
+            except ToolpathError:
+                checks_eff.append(lp)
     for reg in regions:
         try:
             reg["outer_eff"] = tpv.offset_contour(reg["outer"], delta)
@@ -108,9 +142,12 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
         reg["islands_eff"] = []
         for isl in reg["islands"]:
             try:
-                reg["islands_eff"].append(tpv.offset_contour(isl, max(0.0, tool_radius - offset)))
+                reg["islands_eff"].append(tpv.offset_contour(isl, max(0.0, tool_radius + wall_stock - offset)))
             except ToolpathError:
                 reg["islands_eff"].append(isl)
+        reg["trim_outer"] = trim_outer_eff
+        reg["trim_islands"] = trim_islands_eff
+        reg["checks"] = checks_eff
     return regions
 
 
@@ -123,8 +160,17 @@ def regions_bounds(regions: list[dict[str, Any]]) -> tuple[float, float, float, 
 def point_in_regions(x: float, y: float, regions: list[dict[str, Any]]) -> bool:
     for reg in regions:
         if tpv._point_in_polygon((x, y), reg["outer_eff"]):
-            if not any(tpv._point_in_polygon((x, y), isl) for isl in reg["islands_eff"]):
-                return True
+            if any(tpv._point_in_polygon((x, y), isl) for isl in reg["islands_eff"]):
+                continue
+            if reg.get("checks") and any(tpv._point_in_polygon((x, y), c) for c in reg["checks"]):
+                continue
+            tr = reg.get("trim_outer") or []
+            if tr and not any(tpv._point_in_polygon((x, y), t) for t in tr):
+                continue
+            ti = reg.get("trim_islands") or []
+            if ti and any(tpv._point_in_polygon((x, y), t) for t in ti):
+                continue
+            return True
     return False
 
 

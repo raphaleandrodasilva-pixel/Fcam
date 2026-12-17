@@ -14,6 +14,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 
 from .. import document as camdoc
+from ..icons import icon_path
 from . import collision as simcol
 from . import material as simmat
 from . import path as simpath
@@ -57,10 +58,10 @@ class SimControlPanel(QtWidgets.QWidget):
         self.session = session
         self.setObjectName("FcamSimPanel")
         self.setStyleSheet(_PANEL_STYLE)
-        self.setFixedWidth(255)
+        self.setFixedWidth(286)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(4)
+        layout.setSpacing(3)
         title = QtWidgets.QLabel("Simulação")
         title.setStyleSheet("font-size:15px; font-weight:700; color:#0B6FD6;")
         layout.addWidget(title)
@@ -89,12 +90,14 @@ class SimControlPanel(QtWidgets.QWidget):
         self.stock_hidden_radio = QtWidgets.QRadioButton("Oculto")
         self.stock_transparent_radio.setChecked(True)
         row = QtWidgets.QHBoxLayout()
+        row.setSpacing(6)
         self.stock_mode_group_qt = QtWidgets.QButtonGroup(self)
         self.stock_mode_group_qt.setExclusive(True)
         for rb in (self.stock_solid_radio, self.stock_transparent_radio, self.stock_hidden_radio):
             self.stock_mode_group_qt.addButton(rb)
             rb.toggled.connect(self._on_option_changed)
             row.addWidget(rb)
+        row.addStretch(1)
         layout.addLayout(row)
         res_row = QtWidgets.QHBoxLayout()
         res_row.addWidget(QtWidgets.QLabel("Resolução"))
@@ -110,7 +113,9 @@ class SimControlPanel(QtWidgets.QWidget):
         layout.addLayout(res_row)
         self.material_warning_label = QtWidgets.QLabel("")
         self.material_warning_label.setWordWrap(True)
+        self.material_warning_label.setFixedWidth(258)
         self.material_warning_label.setStyleSheet("color:#8A5A00; font-size:11px;")
+        self.material_warning_label.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Minimum)
         layout.addWidget(self.material_warning_label)
 
         section("TRAJETÓRIA")
@@ -176,24 +181,30 @@ class SimPlaybackBar(QtWidgets.QWidget):
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(10, 4, 10, 4)
         layout.setSpacing(5)
-        self.start_btn = QtWidgets.QPushButton("⏮")
-        self.prev_btn = QtWidgets.QPushButton("◀")
-        self.play_btn = QtWidgets.QPushButton("▶")
+        self.start_btn = QtWidgets.QPushButton()
+        self.prev_btn = QtWidgets.QPushButton()
+        self.play_btn = QtWidgets.QPushButton()
         self.play_btn.setObjectName("SimPlay")
-        self.next_btn = QtWidgets.QPushButton("▶|")
-        self.end_btn = QtWidgets.QPushButton("⏭")
-        self.start_btn.setToolTip("Início")
-        self.prev_btn.setToolTip("Voltar um")
-        self.play_btn.setToolTip("Play/Pausa")
-        self.next_btn.setToolTip("Avançar um")
-        self.end_btn.setToolTip("Fim")
+        self.next_btn = QtWidgets.QPushButton()
+        self.end_btn = QtWidgets.QPushButton()
+        for btn, icon_name, tip, width in (
+            (self.start_btn, "sim_start", "Início", 34),
+            (self.prev_btn, "sim_prev", "Voltar um", 34),
+            (self.play_btn, "sim_play", "Play/Pausa", 42),
+            (self.next_btn, "sim_next", "Avançar um", 34),
+            (self.end_btn, "sim_end", "Fim", 34),
+        ):
+            btn.setIcon(QtGui.QIcon(icon_path(icon_name)))
+            btn.setIconSize(QtCore.QSize(16, 16))
+            btn.setToolTip(tip)
+            btn.setFixedSize(width, 30)
+            btn.setCursor(QtCore.Qt.PointingHandCursor)
+            layout.addWidget(btn)
         self.start_btn.clicked.connect(session.goto_start)
         self.prev_btn.clicked.connect(lambda: session.step(-1))
         self.play_btn.clicked.connect(session.toggle_play)
         self.next_btn.clicked.connect(lambda: session.step(1))
         self.end_btn.clicked.connect(session.goto_end)
-        for btn in (self.start_btn, self.prev_btn, self.play_btn, self.next_btn, self.end_btn):
-            layout.addWidget(btn)
         self.slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.slider.setMinimum(0)
         self.slider.setMaximum(max(0, len(session.points) - 1))
@@ -230,7 +241,7 @@ class SimPlaybackBar(QtWidgets.QWidget):
         self._syncing = False
         pct = 0 if total <= 1 else int(round(100.0 * index / (total - 1)))
         self.progress_label.setText(f"{pct}% · velocidade {self.speed_spin.value():g}x")
-        self.play_btn.setText("⏸" if self.session.playing else "▶")
+        self.play_btn.setIcon(QtGui.QIcon(icon_path("sim_pause" if self.session.playing else "sim_play")))
 
 
 def _op_context(operation: Any) -> dict[str, Any]:
@@ -328,23 +339,71 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self._apply_panel_options()
         self._update_playback()
 
+    def _viewport_rect(self) -> tuple[int, int, int, int] | None:
+        """Retângulo do viewport 3D em coordenadas do parent (main window)."""
+        parent = self._parent()
+        if parent is None:
+            return None
+        widget = getattr(self, "_widget", None)
+        if widget is not None:
+            try:
+                if widget.isVisible() or widget.width() > 100:
+                    tl = widget.mapTo(parent, QtCore.QPoint(0, 0))
+                    w, h = int(widget.width()), int(widget.height())
+                    if w > 200 and h > 150:
+                        return int(tl.x()), int(tl.y()), w, h
+            except Exception:
+                pass
+        try:
+            # Sem o widget da vista: reserva uma margem para as barras laterais
+            # e para o painel nativo de Tarefas do FreeCAD.
+            pw, ph = int(parent.width()), int(parent.height())
+            return (0, 40, max(320, pw - 60), max(240, ph - 190))
+        except Exception:
+            return None
+
     def _layout_overlays(self) -> None:
-        super()._layout_overlays()
         parent = self._parent()
         if parent is None:
             return
         try:
-            pw, ph = parent.width(), parent.height()
+            pw, ph = int(parent.width()), int(parent.height())
         except Exception:
             return
+        vp = self._viewport_rect()
+        if vp is None:
+            vx, vy, vw, vh = 0, 40, pw, max(240, ph - 190)
+        else:
+            vx, vy, vw, vh = vp
+        # As dicas amarelas pertencem ao Verificar posição; a simulação não as usa.
+        for attr in ("info_bubble", "hint_label"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    w.hide()
+                except Exception:
+                    pass
         if self.panel is not None:
-            ph_panel = min(480, max(300, self.panel.sizeHint().height()))
-            self.panel.setGeometry(max(10, pw - 275), 78, 255, ph_panel)
+            panel_w = 286
+            hint_h = int(self.panel.sizeHint().height())
+            try:
+                hint_h = max(hint_h, int(self.panel.heightForWidth(panel_w)))
+            except Exception:
+                pass
+            # espaço útil do viewport descontando a barra de reprodução e o info bar
+            playback_y = ph - 82
+            max_bottom = playback_y - 12
+            avail_h = max(260, max_bottom - (vy + 10))
+            ph_panel = max(300, min(hint_h + 6, avail_h))
+            px = max(vx + 8, vx + vw - panel_w - 10)
+            py = vy + 10
+            self.panel.setGeometry(px, py, panel_w, ph_panel)
             self.panel.raise_()
         if self.playback_bar is not None:
-            w = min(720, max(420, pw - 380))
-            x = max(10, (pw - w) // 2 + 40)
-            self.playback_bar.setGeometry(x, max(36, ph - 80), w, 38)
+            w = min(760, max(440, vw - 80))
+            x = max(vx + 8, vx + (vw - w) // 2)
+            y = max(36, ph - 82)
+            self.playback_bar.setGeometry(x, y, w, 42)
             self.playback_bar.raise_()
         if self.info_bar is not None:
             self.info_bar.setGeometry(0, max(0, ph - 30), pw, 30)
@@ -460,6 +519,10 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             self.panel.resolution_spin.blockSignals(True)
             self.panel.resolution_spin.setValue(float(self.material_resolution))
             self.panel.resolution_spin.blockSignals(False)
+            try:
+                self._layout_overlays()
+            except Exception:
+                pass
 
     def _material_context(self, point_index: int) -> dict[str, Any]:
         if self._combined and self._scope_contexts:
@@ -846,6 +909,15 @@ def simulate_3d(operation: Any, **kwargs: Any) -> Simulation3DSession:
             _ACTIVE_SIM.close()
         except Exception:
             pass
+    # Fecha também uma sessão de Verificar posição aberta (suas dicas amarelas
+    # ficariam sobre o painel de simulação).
+    try:
+        from . import verify as _v
+        vs = getattr(_v, "_ACTIVE_SESSION", None)
+        if vs is not None and not getattr(vs, "closed", True):
+            vs.close()
+    except Exception:
+        pass
     session = Simulation3DSession(operation, **kwargs)
     _ACTIVE_SIM = session
     return session

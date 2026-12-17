@@ -240,6 +240,9 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "pass_mode": "zigzag",
         "pass_angle": 0.0,
         "stock_extension": 2.0,
+        "blank_distance": 0.0,
+        "floor_stock": 0.0,
+        "wall_stock": 0.0,
         "drill_cycle": "drill",
         "drill_order": "selection",
         "drill_template": "custom",
@@ -390,6 +393,9 @@ _FLOAT_FIELDS = {
     ("passes", "counterbore_depth"),
     ("passes", "pass_angle"),
     ("passes", "stock_extension"),
+    ("passes", "blank_distance"),
+    ("passes", "floor_stock"),
+    ("passes", "wall_stock"),
     ("passes", "bore_diameter"),
     ("passes", "bore_pitch"),
     ("passes", "bore_depth"),
@@ -943,6 +949,12 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("O ângulo do passe de Facear precisa estar entre -360° e 360°.")
     if float(passes.get("stock_extension", 2.0)) < 0.0:
         errors.append("A extensão além do bruto não pode ser negativa.")
+    if float(passes.get("blank_distance", 0.0)) < 0.0:
+        errors.append("A distância do bruto (Blank Distance) não pode ser negativa.")
+    if float(passes.get("wall_stock", 0.0)) < 0.0:
+        errors.append("O sobremetal de parede (Wall Stock) não pode ser negativo.")
+    if not (-1000.0 <= float(passes.get("floor_stock", 0.0)) <= 1000.0):
+        errors.append("O sobremetal de fundo (Floor Stock) precisa estar entre -1000 e 1000 mm.")
     if passes.get("pass_direction") not in PASS_DIRECTIONS:
         errors.append("Direção do passe inválida.")
     if passes.get("pass_mode") not in PASS_MODES:

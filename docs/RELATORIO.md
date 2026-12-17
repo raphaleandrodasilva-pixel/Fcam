@@ -630,6 +630,64 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 - Mover operação para outro setup por botão direito não foi implementado
   (fica para a próxima etapa, conforme combinado).
 
+### Geometrias extras NX (Cut Area / Wall Geometry / Check / Trim / Floor Stock) e correção do painel de simulação
+
+**Feito**
+- **Geometrias extras estilo NX** (`fcam/operation_editor.py`,
+  `fcam/toolpath.py`, `fcam/mill3d/workspace.py`,
+  `fcam/operation_params.py`):
+  - Nova seção **“OUTRAS GEOMETRIAS (Cut Area / Paredes / Check / Trim)”**
+    na aba Geometria (Facear e estratégias 3D), com grupo, botão
+    **Selecionar…** (abre o seletor não modal no grupo escolhido), **Limpar
+    grupo**, lista dos grupos preenchidos e **Walls automáticas**.
+  - A janela de seleção ganhou o combo **Grupo de geometria** (Geometria
+    principal, Cut Area, Wall Geometry, Check/Evitar, Trim Boundary) e o
+    checkbox de paredes automáticas; cada grupo mantém sua própria lista.
+  - `auto_wall_refs` (NX Automatic Walls): detecta faces adjacentes não
+    coplanares às faces da Cut Area (ex.: 4 paredes laterais de um bloco).
+  - **Cut Area**: no Facear substitui a fronteira do bruto pela região/faces
+    selecionadas (com offset da ferramenta e sobremetal de parede).
+  - **Trim Boundary**: restringe os passes do Facear a interseção com o
+    contorno selecionado (`Trim Boundary` do NX); em 3D limita
+    `boundary_regions`/`point_in_regions`.
+  - **Check / Evitar**: remove dos passes a área das faces/contornos marcados
+    (expandida por raio da ferramenta + Wall Stock), tanto no Facear como nas
+    estratégias 3D.
+  - **Wall Stock**: sobremetal extra nas paredes/limites (contrai a área
+    usinável no Facear/3D e expande ilhas/checks).
+  - **Blank Distance** e **Floor Stock** (incluindo Floor Stock negativo, como
+    no NX) na aba Passes para Facear/3D: limitam a profundidade a partir do
+    topo do bruto e deslocam o fundo final.
+  - Resultado do Facear informa `cut_area`, `trim_boundary`, `check`,
+    `wall_refs`, `wall_stock`, `floor_stock`, `blank_distance`.
+  - Testes: `tests/test_nx_features.py` (Cut Area limita ±10 menos Ø/2;
+    Trim ±15; Check ±4 removido com folga do raio; 4 Walls automáticas;
+    Wall Stock 1 mm contrai o percurso; Floor Stock ±0,5 e Blank Distance 0,4
+    alteram o Z final; 3D com Trim + Check limita e evita a região).
+- **Painel de simulação e barra de reprodução corrigidos**
+  (`fcam/sim/playback.py`, novos SVGs `sim_*.svg`):
+  - Painel “Simulação” com largura 286 px, espaçamento/altura calculados pelo
+    conteúdo (sem seções sobrepostas), aviso de material quebrado em linha
+    própria e relayout ao atualizar o aviso.
+  - Radio buttons **Sólido/Transparente/Oculto** sem encostar; **Alcance**,
+    **Ocorrências**, **Trajetória** e checks todos visíveis.
+  - Overlays agora são ancorados no **retângulo do viewport 3D** (mapTo do
+    widget da vista), não na janela inteira: o painel não fica mais sobre o
+    painel nativo **Tasks**/barras laterais do FreeCAD e fica dentro da área
+    do viewport.
+  - Ao abrir a simulação, fecha sessão ativa de **Verificar posição** e
+    esconde dicas amarelas antigas que cobriam o título “Simulação”.
+  - Barra de reprodução com **ícones SVG próprios** (início, anterior,
+    play/pause, próximo, fim), botões 34–42×30 px, ícones 16 px, tooltips e
+    troca play/pause sem glifos de fonte faltando; barra 42 px centralizada
+    no viewport, slider/porcentagem/velocidade visíveis.
+  - Prévias reais dos widgets em `docs/capturas/proposta_painel_simulacao.png`
+    e `docs/capturas/proposta_barra_reproducao.png`.
+  - Testes: `tests/ui_smoke.py::main_sim_panel_layout` (sem sobreposição entre
+    filhos do painel, aviso longo, controles visíveis, ícones não nulos na
+    barra, sincronização 50%); suíte completa **117 testes OK** (~152 s),
+    `scripts/test_ui.sh` OK e `scripts/test_gui.sh` OK.
+
 ### Janela de seleção de geometria estilo Fusion/NX (lista + lado/limite)
 
 **Feito** (após consulta aos PDFs em `pdf/`: Fusion 360 CAM, Class Handout

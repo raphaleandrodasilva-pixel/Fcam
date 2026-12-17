@@ -1410,9 +1410,83 @@ def main_p1_live_selection_and_linking_visibility():
             od2.show(); app.processEvents(); od2.tabs.setCurrentIndex(4); app.processEvents()
             assert od2.helix_diameter_spin.isVisible() and od2.every_pass_check.isVisible()
             od2.close()
+            app.processEvents()
+            # Geometrias extras NX (Cut Area / Paredes / Check / Trim) no Facear.
+            face_dlg = OperationDialog(doc, job, None, initial_kind="mill_face",
+                                       family="milling", freecad_gui=None)
+            face_dlg.show(); face_dlg.tabs.setCurrentIndex(1); app.processEvents()
+            assert face_dlg.extra_geometry_widget.isVisible()
+            keys = [face_dlg.extra_group_combo.itemData(i)
+                    for i in range(face_dlg.extra_group_combo.count())]
+            assert keys == ["cut_area", "wall_geometry", "check", "trim_boundary"], keys
+            face_dlg._apply_selected_contour_refs([["Bloco", "Face1"]], group="check")
+            app.processEvents()
+            assert face_dlg._extra_group_refs("check") == [["Bloco", "Face1"]]
+            txt = " | ".join(face_dlg.extra_geometry_list.item(i).text()
+                             for i in range(face_dlg.extra_geometry_list.count()))
+            assert "Check" in txt and "Bloco" in txt, txt
+            face_dlg.tabs.setCurrentIndex(3); app.processEvents()
+            assert face_dlg.blank_distance_spin.isVisible()
+            assert face_dlg.floor_stock_spin.isVisible()
+            assert face_dlg.wall_stock_spin.isVisible()
+            face_dlg.close(); app.processEvents()
         finally:
             if doc.Name in App.listDocuments():
                 App.closeDocument(doc.Name)
+
+
+def main_sim_panel_layout():
+    """Painel de simulação e barra de reprodução sem sobreposição e com ícones visíveis."""
+    import types
+    from fcam.sim import playback
+
+    class FakeSession(QtCore.QObject):
+        def __init__(self):
+            super().__init__(); self.playing = False; self.points = [0] * 80
+            self.material_resolution = 1.0
+        def _apply_panel_options(self): pass
+        def set_scope(self, scope): pass
+        def set_material_resolution(self, res): pass
+        def goto_issue(self, row): pass
+        def goto_start(self): pass
+        def step(self, n): pass
+        def toggle_play(self): pass
+        def goto_end(self): pass
+        def set_point(self, idx): pass
+        def set_speed(self, val): pass
+
+    sess = FakeSession()
+    panel = playback.SimControlPanel(sess, None)
+    panel.material_warning_label.setText(
+        "Mapa de alturas 3 eixos representa rebaixos/undercuts. OpenCamLib instalada mas instável "
+        "neste ambiente: usando cálculo próprio (fallback)."
+    )
+    panel.show()
+    app.processEvents()
+    assert panel.width() == 286
+    kids = [w for w in panel.findChildren(QtWidgets.QWidget)
+            if w.isVisible() and w.parent() is panel]
+    overlaps = []
+    for i, a in enumerate(kids):
+        for b in kids[i + 1:]:
+            if a.geometry().intersects(b.geometry()):
+                overlaps.append((type(a).__name__, type(b).__name__, a.geometry().getRect(), b.geometry().getRect()))
+    assert not overlaps, overlaps[:5]
+    for w in (panel.show_tool_check, panel.show_stock_check, panel.stock_transparent_radio,
+              panel.issues_list, panel.scope_combo, panel.resolution_spin):
+        assert w.isVisible(), w
+    panel.close()
+    bar = playback.SimPlaybackBar(sess, None)
+    bar.show()
+    app.processEvents()
+    for btn in (bar.start_btn, bar.prev_btn, bar.play_btn, bar.next_btn, bar.end_btn):
+        assert not btn.icon().isNull(), btn.toolTip()
+        assert btn.width() >= 30 and btn.height() >= 28
+    bar.sync(40, 81)
+    assert "50%" in bar.progress_label.text(), bar.progress_label.text()
+    assert "velocidade" in bar.progress_label.text()
+    bar.close()
+    app.processEvents()
 
 
 try:
@@ -1423,6 +1497,7 @@ try:
     main_stage_ui()
     main_ribbon_family_filter()
     main_p1_live_selection_and_linking_visibility()
+    main_sim_panel_layout()
     print("UI EDITORS OK")
 except Exception:
     traceback.print_exc()
