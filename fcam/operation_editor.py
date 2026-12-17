@@ -7,6 +7,7 @@ e resumo atualizados a cada alteração.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 try:
@@ -309,6 +310,13 @@ class OperationDialog(QtWidgets.QDialog):
         self._selection_bar: Any | None = None
         self._pending_select = False
         self._select_target = "contour"
+        self._live_selecting = False
+        self._live_refs: list[list[str]] = []
+        self._live_orig_modal = False
+        self._live_backup_geometry: dict[str, Any] = {}
+        self._live_timer = QtCore.QTimer(self)
+        self._live_timer.setInterval(150)
+        self._live_timer.timeout.connect(self._poll_live_selection)
         self._pending_pick: Any | None = None
         self._point_widgets: dict[str, dict[str, Any]] = {}
         self._point_refs: dict[str, dict[str, Any]] = {}
@@ -449,7 +457,7 @@ class OperationDialog(QtWidgets.QDialog):
         bar.deleteLater()
         return refs
 
-    def _apply_selected_contour_refs(self, refs: list[Any]) -> None:
+    def _apply_selected_contour_refs(self, refs: list[Any], *, live: bool = False) -> None:
         """Recebe a seleção do viewport e distribui conforme a estratégia."""
         kind = self._kind()
         if getattr(self, "_select_target", "contour") == "stock_boundary":
@@ -514,11 +522,18 @@ class OperationDialog(QtWidgets.QDialog):
             expanded = [list(r) for r in refs if isinstance(r, (list, tuple)) and len(r) == 2]
         self._set_contour_refs(expanded)
         self.tabs.setCurrentIndex(1)
-        self._set_status(
-            f"{len(expanded)} elemento(s) selecionado(s) para {operations.op_type_label(kind)}. "
-            "Clique em Criar/Salvar para gerar a trajetória.",
-            "info",
-        )
+        if live:
+            self._set_status(
+                f"Seleção ao vivo: {len(expanded)} elemento(s) para {operations.op_type_label(kind)}. "
+                "Clique em “Concluir seleção” para terminar.",
+                "info",
+            )
+        else:
+            self._set_status(
+                f"{len(expanded)} elemento(s) selecionado(s) para {operations.op_type_label(kind)}. "
+                "Clique em Criar/Salvar para gerar a trajetória.",
+                "info",
+            )
 
     # ================================================================== UI
     def _form(self, margins: tuple[int, int, int, int] = (12, 12, 12, 12)) -> QtWidgets.QFormLayout:
@@ -1481,6 +1496,7 @@ class OperationDialog(QtWidgets.QDialog):
         ramp_outer.addWidget(ramp_desc)
         ramp_form = self._form((4, 4, 4, 4))
         ramp_form.setVerticalSpacing(5)
+        self._ramp_form = ramp_form
         self.ramp_combo = self._combo(op.RAMP_TYPES)
         ramp_form.addRow("Tipo de rampa", self.ramp_combo)
         self.ramp_angle_spin = self._spin(0.0, 45.0, 2, 0.5, "°")
@@ -2738,6 +2754,11 @@ class OperationDialog(QtWidgets.QDialog):
             )
         if hasattr(self, "_ramp_group"):
             self._ramp_group.setVisible(is_contour_like or is_pocket or is_circle or is_adaptive)
+        ramp_form = getattr(self, "_ramp_form", None)
+        if ramp_form is not None:
+            self._set_row_visible(ramp_form, getattr(self, "helix_diameter_spin", None), is_contour_like)
+            self._set_row_visible(ramp_form, getattr(self, "every_pass_check", None),
+                                  is_contour_like or is_pocket)
         if hasattr(self, "_keep_down_group"):
             self._keep_down_group.setVisible(
                 is_contour_like or is_pocket
@@ -2967,39 +2988,103 @@ class OperationDialog(QtWidgets.QDialog):
                 pass
         self._set_status("Geometria removida da operação.", "info")
 
-    def _on_select_contour(self) -> None:
-        if self._select_target == "contour":
+    def _gui_selected_refs(self) -> list[list[str]]:
+        refs: list[list[str]] = []
+        if self._gui is None:
+            return refs
+        try:
+            selection = self._gui.Selection.getSelectionEx()
+        except Exception:
+            return refs
+        for sel in selection:
+            obj = sel.Object
+            if camdoc._is_tool(obj) or camdoc._is_setup(obj) or camdoc._is_operation(obj) or camdoc._is_job(obj):
+                continue
+            if getattr(obj, "Shape", None) is None:
+                continue
+            type_id = str(getattr(obj, "TypeId", ""))
+            subs = [str(s) for s in (getattr(sel, "SubElementNames", []) or [])]
+            if type_id.startswith("Sketcher::"):
+                ref = [obj.Name, "Sketch"]
+                if ref not in refs:
+                    refs.append(ref)
+                continue
+            for sub in subs:
+                if sub.startswith("Edge") or sub.startswith("Face"):
+                    ref = [obj.Name, sub]
+                    if ref not in refs:
+                        refs.append(ref)
+        return refs
+
+    def _poll_live_selection(self) -> None:
+        if not getattr(self, "_live_selecting", False):
+            return
+        refs = self._gui_selected_refs()
+        if refs != self._live_refs:
+            self._live_refs = [list(r) for r in refs]
+            self._apply_selected_contour_refs(refs, live=True)
+
+    def _finish_live_selection(self, apply: bool = True) -> None:
+        if not self._live_selecting:
+            return
+        self._live_timer.stop()
+        self._live_selecting = False
+        refs = list(self._live_refs)
+        if apply and refs:
+            self._apply_selected_contour_refs(refs, live=False)
+        elif not apply:
+            self._geometry = copy.deepcopy(self._live_backup_geometry or self._geometry)
+            self._refresh_geometry_list()
+            self._update_geometry_info()
+            self._on_changed()
+        else:
+            self._apply_selected_contour_refs(refs, live=False)
+        try:
+            self.select_contour_btn.setText(
+                "Selecionar no modelo" if self._kind() != "mill_drill" else "Selecionar faces / furos…"
+            )
+        except Exception:
             pass
+        if self._live_orig_modal:
+            try:
+                self.setModal(True)
+            except Exception:
+                pass
+        self.raise_()
+        self.activateWindow()
+
+    def _on_select_contour(self) -> None:
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("A seleção no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
+            return
+        if getattr(self, "_live_selecting", False):
+            self._finish_live_selection(apply=True)
             return
         kind = self._kind()
         if self._select_target != "stock_boundary" and kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
             self._set_status("Facear com Fronteira = Bruto usa a geometria automática; mude a Fronteira para Seleção para escolher faces.", "info")
             return
-        if self.isModal():
-            self._pending_select = True
-            self.done(2)
-            return
-        if self._selection_bar is not None:
+        # Mantém o painel aberto: vira não modal durante a seleção e volta ao
+        # modo modal ao concluir. A lista/prévia são atualizadas por polling.
+        self._live_selecting = True
+        self._live_orig_modal = bool(self.isModal())
+        self._live_backup_geometry = copy.deepcopy(self._geometry)
+        self._live_refs = []
+        if self._live_orig_modal:
             try:
-                self._selection_bar.raise_()
-                self._selection_bar.activateWindow()
+                self.setModal(False)
             except Exception:
                 pass
-            return
-        title, hint = self._selection_bar_texts()
-        bar = ContourSelectionBar(
-            self._doc, self._selection_refs(), parent=None, freecad_gui=self._gui,
-            title=title, hint=hint,
+        if not self.isVisible():
+            self.show()
+        self.select_contour_btn.setText("Concluir seleção")
+        self._live_timer.start()
+        self._set_status(
+            "Selecione no modelo com o painel aberto; cada clique atualiza a lista e a prévia. "
+            "Clique em “Concluir seleção” ou pressione Esc para terminar.",
+            "info",
         )
-        self._selection_bar = bar
-        self.hide()
-        bar.selectionChanged.connect(self._on_live_selection_changed)
-        bar.finished.connect(lambda result, b=bar: self._on_contour_selection_finished(result, b))
-        bar.show()
-        bar.raise_()
-        bar.activateWindow()
+        self._poll_live_selection()
 
     def _on_contour_selection_finished(self, result: int, bar: Any) -> None:
         refs = []
@@ -3023,6 +3108,8 @@ class OperationDialog(QtWidgets.QDialog):
 
     # ============================================================ salvar
     def _on_accept(self) -> None:
+        if getattr(self, "_live_selecting", False):
+            self._finish_live_selection(apply=True)
         params = self._collect_params()
         tool_data = self._get_tool_data()
         ctx = self._stock_context()
@@ -3114,7 +3201,18 @@ class OperationDialog(QtWidgets.QDialog):
         self.accept()
 
     def reject(self) -> None:
+        if getattr(self, "_live_selecting", False):
+            self._finish_live_selection(apply=False)
         super().reject()
+
+    def keyPressEvent(self, event: Any) -> None:  # noqa: N802
+        try:
+            if event.key() == QtCore.Qt.Key_Escape and getattr(self, "_live_selecting", False):
+                self._finish_live_selection(apply=True)
+                return
+        except Exception:
+            pass
+        super().keyPressEvent(event)
 
 
 def new_operation_dialog(doc: Any, job: Any, *, parent: Any | None = None,

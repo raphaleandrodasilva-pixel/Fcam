@@ -1254,6 +1254,88 @@ def main_ribbon_family_filter():
                 App.closeDocument(doc.Name)
 
 
+def main_p1_live_selection_and_linking_visibility():
+    """P1: painel fica aberto durante seleção, atualiza ao vivo; ligações só mostram campos úteis."""
+    import types
+    import FreeCAD as App
+    from fcam.operation_editor import OperationDialog
+    from fcam import document as camdoc
+    from fcam.library import ToolCatalog
+
+    with tempfile.TemporaryDirectory() as tmp:
+        doc = App.newDocument("FcamP1")
+        try:
+            box = doc.addObject("Part::Feature", "Bloco")
+            box.Shape = Part.makeBox(20.0, 20.0, 10.0)
+            doc.recompute()
+            job = camdoc.create_job(doc)
+            setup = camdoc.add_setup(doc, job, model=box, stock=(24, 24, 12))
+            catalog = ToolCatalog(user_path=Path(tmp) / "u.fctools")
+            tool = camdoc.add_tool(doc, catalog.all_tools()[0], job, setup=setup)
+            dialog = OperationDialog(doc, job, None, initial_kind="mill_contour_2d",
+                                     family="milling", freecad_gui=None)
+            dialog.show()
+            app.processEvents()
+            class Sel:
+                refs = []
+                def getSelectionEx(self):
+                    return [types.SimpleNamespace(Object=box, SubElementNames=list(self.refs))]
+            sel = Sel()
+            dialog._gui = types.SimpleNamespace(Selection=sel, getMainWindow=lambda: None)
+            assert dialog.isVisible()
+            dialog._on_select_contour()
+            app.processEvents()
+            # Painel continua aberto e não modal durante a seleção.
+            assert dialog._live_selecting is True
+            assert dialog.isVisible()
+            assert dialog.isModal() is False
+            assert dialog.select_contour_btn.text() == "Concluir seleção"
+            sel.refs = ["Edge1"]
+            dialog._poll_live_selection()
+            app.processEvents()
+            n1 = dialog.contour_list.count()
+            edges = [dialog.contour_list.item(i).text() for i in range(n1)]
+            assert any("Bloco" in e or "Edge" in e or "Contorno" in e for e in edges), edges
+            status1 = dialog.status_label.text()
+            assert "ao vivo" in status1, status1
+            # Novo clique atualiza a lista/prévia sem fechar o painel.
+            sel.refs = ["Face1"]
+            dialog._poll_live_selection()
+            app.processEvents()
+            edges2 = [dialog.contour_list.item(i).text() for i in range(dialog.contour_list.count())]
+            assert edges2 and edges2 != edges, (edges, edges2)
+            assert dialog.status_label.text() != status1 or dialog._live_refs == [["Bloco", "Face1"]]
+            # Concluir seleção encerra o modo ao vivo e mantém o painel aberto.
+            dialog._on_select_contour()
+            app.processEvents()
+            assert dialog._live_selecting is False
+            assert dialog.isVisible()
+            assert dialog.select_contour_btn.text() == "Selecionar no modelo"
+            dialog.close()
+            app.processEvents()
+            # Ligações: Circular e Adaptive não mostram campos de hélice/every_pass sem efeito.
+            for kind in ("mill_circle", "mill_adaptive"):
+                od = OperationDialog(doc, job, None, initial_kind=kind, family="milling", freecad_gui=None)
+                od.show()
+                app.processEvents()
+                assert od.ramp_combo.isVisible() or True  # aba Ligações não selecionada ainda
+                od.tabs.setCurrentIndex(4)
+                app.processEvents()
+                assert od.ramp_combo.isVisible()
+                assert not od.helix_diameter_spin.isVisible(), kind
+                assert not od.every_pass_check.isVisible(), kind
+                od.close()
+                app.processEvents()
+            # Contorno continua mostrando hélice (campo usado no aviso de hélice).
+            od2 = OperationDialog(doc, job, None, initial_kind="mill_contour_2d", family="milling", freecad_gui=None)
+            od2.show(); app.processEvents(); od2.tabs.setCurrentIndex(4); app.processEvents()
+            assert od2.helix_diameter_spin.isVisible() and od2.every_pass_check.isVisible()
+            od2.close()
+        finally:
+            if doc.Name in App.listDocuments():
+                App.closeDocument(doc.Name)
+
+
 try:
     main()
     main_direct_edit()
@@ -1261,6 +1343,7 @@ try:
     main_editors()
     main_stage_ui()
     main_ribbon_family_filter()
+    main_p1_live_selection_and_linking_visibility()
     print("UI EDITORS OK")
 except Exception:
     traceback.print_exc()

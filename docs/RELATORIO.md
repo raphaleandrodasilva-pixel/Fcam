@@ -28,7 +28,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 2 — V2 | FEITO (núcleo + GUI) | Simulação 3D na vista com painel Mostrar/Bruto/Trajetória/Alcance, controles de reprodução, velocidade, slider, barra de informação, múltiplas operações do setup. |
 | Parte 2 — V3 | FEITO (núcleo + GUI) | Remoção de material: mapa de alturas 3 eixos com numpy (resolução ajustável, aviso de rebaixos, cores por operação, snapshots/rewind) e perfil de torno externo/interno girado; integrado ao painel e à vista. |
 | Parte 2 — V4 | FEITO (parcial: bruto restante detalhado em fresamento 3 eixos; torno só peça) | Varredura do percurso: rápido atravessando bruto restante, haste/suporte contra peça e bruto; lista de ocorrências clicável no painel. |
-| Parte 3 — P1 | NÃO FEITO | — |
+| Parte 3 — P1 | FEITO (parcial: prévia 3D do percurso ao vivo fica para concluir/salvar) | Painel permanece aberto e não modal durante seleção; timer atualiza lista/seleção ao vivo; campos de ligação sem efeito ocultos por estratégia. |
 | Parte 3 — P2 | NÃO FEITO | — |
 | Parte 3 — P3 | NÃO FEITO | — |
 | Parte 3 — P4 | NÃO FEITO | — |
@@ -253,6 +253,46 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   alterar o estado exibido ao usuário.
 - A lista limita a 80 ocorrências e evita repetir o mesmo tipo em pontos
   adjacentes.
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
+
+### Parte 3 — P1: painel e seleção ao vivo (FEITO/PARCIAL)
+
+**Feito**
+- `OperationDialog` não fecha mais ao clicar em **Selecionar no modelo**:
+  - durante a seleção o diálogo passa temporariamente a não modal
+    (`setModal(False)`) e permanece visível; o botão vira **Concluir seleção**;
+  - um `QTimer` (150 ms) faz polling da seleção do FreeCAD, atualiza a lista
+    de geometria e o resumo/prévia do painel a cada mudança de clique
+    (`_apply_selected_contour_refs(..., live=True)`);
+  - concluir (ou Esc) volta ao estado modal, mantém o painel aberto e aplica
+    a seleção; Cancelar restaura a geometria anterior;
+  - `_gui_selected_refs` extrai faces/arestas/sketch ignorando objetos CAM.
+- Ligações: `_ramp_form` guardado e visibilidade por estratégia:
+  - `helix_diameter_spin` só aparece em contorno/chanfro/canal;
+  - `every_pass_check` só em contorno e cavidade;
+  - Circular e Adaptive continuam mostrando só tipo/ângulo/comprimento da
+    rampa, sem campos sem efeito.
+- Testes: `tests/ui_smoke.py::main_p1_live_selection_and_linking_visibility`
+  (painel visível/não modal, botão Concluir, atualização da lista em dois
+  cliques diferentes, status ao vivo, conclusão sem fechar, campos ocultos
+  em Circular/Adaptive e mantidos em Contorno).
+
+**Parcial / não feito**
+- A lista de geometria, o resumo e a prévia de ferramenta do painel
+  atualizam ao vivo; a **prévia 3D da trajetória no viewport** para uma
+  operação nova continua aparecendo somente ao salvar/gerar (para operação
+  existente, a prévia salva continua a última gerada). Isso está registrado
+  como pendência residual.
+- O `ContourSelectionBar` antigo foi mantido para compatibilidade, mas o
+  fluxo normal usa o modo ao vivo no próprio painel.
+
+**Decisões**
+- Seleção ao vivo por polling (150 ms) em vez de evento customizado do
+  FreeCAD, mais seguro para não bloquear o viewport.
+- A modalidade original é restaurada ao concluir, preservando o contrato do
+  `exec_()` para o fluxo normal de Salvar/Cancelar.
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
