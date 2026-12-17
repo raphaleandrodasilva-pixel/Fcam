@@ -194,7 +194,7 @@ try:
         dialog = ToolManagerDialog(catalog, parent=window, freecad_gui=Gui)
         dialog.show()
         process_events()
-        assert dialog.table.rowCount() == 15, dialog.table.rowCount()
+        assert dialog.table.rowCount() == 19, dialog.table.rowCount()
         assert not dialog.insert_btn.isEnabled()
         dialog._set_checked_ids([dialog._current_id])
         process_events()

@@ -57,7 +57,7 @@ class AssetsTest(unittest.TestCase):
         self.assertEqual(payload["format"], models.LIBRARY_FORMAT)
         self.assertEqual(payload["version"], models.LIBRARY_VERSION)
         tools = payload["tools"]
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(len(tools), 19)
         names = set()
         numbers = set()
         ids = set()

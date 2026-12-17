@@ -30,7 +30,7 @@ class CatalogTest(unittest.TestCase):
 
     def test_starter_catalog_loads(self):
         tools = self.catalog.all_tools()
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(len(tools), 19)
         self.assertEqual(len(self.catalog._user), 0)
         self.assertTrue(self.catalog.is_builtin(tools[0]["id"]))
         self.assertEqual(tools[0]["name"], "EM-1200-4F")
@@ -39,7 +39,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(len(set(numbers)), len(numbers))
 
     def test_filter_and_search(self):
-        self.assertEqual(len(self.catalog.filter("all", "")), 15)
+        self.assertEqual(len(self.catalog.filter("all", "")), 19)
         self.assertEqual(len(self.catalog.filter("favorites", "")), 1)
         self.assertEqual(self.catalog.filter("favorites", "")[0]["name"], "EM-1000-4F")
         self.assertEqual(len(self.catalog.filter("drilling", "")), 4)
@@ -51,7 +51,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(len(self.catalog.filter("all", "canto arredondado")), 1)
         self.assertEqual(self.catalog.filter("all", "zzzz"), [])
         counts = self.catalog.category_counts()
-        self.assertEqual(counts["all"], 15)
+        self.assertEqual(counts["all"], 19)
         self.assertEqual(counts["favorites"], 1)
         self.assertEqual(counts["drilling"], 4)
 
@@ -61,7 +61,7 @@ class CatalogTest(unittest.TestCase):
         # Excluir a padrão em si continua proibido.
         with self.assertRaises(PermissionError):
             self.catalog.delete(self.catalog.all_tools()[1]["id"])
-        self.assertEqual(len(self.catalog.all_tools()), 15)
+        self.assertEqual(len(self.catalog.all_tools()), 19)
 
         edited = dict(builtin)
         edited["name"] = "EM-1200-4F afiada"
@@ -69,14 +69,14 @@ class CatalogTest(unittest.TestCase):
         saved = self.catalog.update(builtin_id, edited)
         self.assertEqual(saved["id"], builtin_id)
         self.assertEqual(saved["diameter"], 12.5)
-        self.assertEqual(len(self.catalog.all_tools()), 15)  # substitui, não duplica
+        self.assertEqual(len(self.catalog.all_tools()), 19)  # substitui, não duplica
         names = [t["name"] for t in self.catalog.all_tools()]
         self.assertIn("EM-1200-4F afiada", names)
         self.assertNotIn("EM-1200-4F", names)
         self.assertFalse(self.catalog.is_builtin(builtin_id))
         self.assertEqual(self.catalog.source_label(builtin_id), "Minha")
         self.assertEqual(self.catalog.get(builtin_id)["diameter"], 12.5)
-        self.assertEqual(self.catalog.category_counts()["all"], 15)
+        self.assertEqual(self.catalog.category_counts()["all"], 19)
         # O arquivo padrão original não muda.
         original = next(t for t in self.catalog._builtin if t["id"] == builtin_id)
         self.assertEqual(original["diameter"], 12.0)
@@ -84,7 +84,7 @@ class CatalogTest(unittest.TestCase):
 
         # A versão do usuário persiste entre sessões e continua substituindo a padrão.
         reloaded = ToolCatalog(user_path=self.user_path)
-        self.assertEqual(len(reloaded.all_tools()), 15)
+        self.assertEqual(len(reloaded.all_tools()), 19)
         self.assertFalse(reloaded.is_builtin(builtin_id))
         self.assertEqual(reloaded.get(builtin_id)["diameter"], 12.5)
         self.assertEqual(reloaded.get(builtin_id)["name"], "EM-1200-4F afiada")
@@ -93,7 +93,7 @@ class CatalogTest(unittest.TestCase):
 
         # Excluir a versão do usuário restaura a ferramenta padrão original.
         reloaded.delete(builtin_id)
-        self.assertEqual(len(reloaded.all_tools()), 15)
+        self.assertEqual(len(reloaded.all_tools()), 19)
         self.assertTrue(reloaded.is_builtin(builtin_id))
         self.assertEqual(reloaded.get(builtin_id)["diameter"], 12.0)
         self.assertEqual(reloaded.get(builtin_id)["name"], "EM-1200-4F")
@@ -112,10 +112,10 @@ class CatalogTest(unittest.TestCase):
         self.assertTrue(saved["id"])
         self.assertFalse(self.catalog.is_builtin(saved["id"]))
         self.assertTrue(self.user_path.exists())
-        self.assertEqual(len(self.catalog.all_tools()), 16)
+        self.assertEqual(len(self.catalog.all_tools()), 20)
 
         reloaded = ToolCatalog(user_path=self.user_path)
-        self.assertEqual(len(reloaded.all_tools()), 16)
+        self.assertEqual(len(reloaded.all_tools()), 20)
         self.assertEqual(reloaded.get(saved["id"])["name"], "Minha fresa Ø8")
 
         updated = dict(saved)
@@ -126,13 +126,13 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(ToolCatalog(user_path=self.user_path).get(saved["id"])["diameter"], 7.5)
 
         reloaded.delete(saved["id"])
-        self.assertEqual(len(ToolCatalog(user_path=self.user_path).all_tools()), 15)
+        self.assertEqual(len(ToolCatalog(user_path=self.user_path).all_tools()), 19)
 
     def test_validation_errors_leave_catalog_unchanged(self):
         tool = self._new_tool("Inválida", corner_radius=99.0)
         with self.assertRaises(models.ToolValidationError):
             self.catalog.add(tool)
-        self.assertEqual(len(self.catalog.all_tools()), 15)
+        self.assertEqual(len(self.catalog.all_tools()), 19)
         self.assertFalse(self.user_path.exists())
 
         # Nome duplicado de ferramenta padrão.
@@ -152,23 +152,23 @@ class CatalogTest(unittest.TestCase):
         copy_tool = self.catalog.duplicate(source["id"])
         self.assertNotEqual(copy_tool["id"], source["id"])
         self.assertEqual(copy_tool["name"], "EM-1000-4F (cópia)")
-        self.assertEqual(copy_tool["number"], 16)
+        self.assertEqual(copy_tool["number"], 20)
         second = self.catalog.duplicate(source["id"])
         self.assertEqual(second["name"], "EM-1000-4F (cópia) 2")
-        self.assertEqual(second["number"], 17)
+        self.assertEqual(second["number"], 21)
         self.assertFalse(second["favorite"])
 
     def test_export_import_with_conflicts(self):
         export_path = Path(self.tmp.name) / "export.fctools"
         count = self.catalog.export_tools(export_path)
-        self.assertEqual(count, 15)
+        self.assertEqual(count, 19)
         self.assertTrue(export_path.exists())
 
         # Importa tudo de novo no mesmo catálogo: nomes e números precisam ser ajustados.
         imported = self.catalog.import_tools(export_path)
-        self.assertEqual(len(imported), 15)
+        self.assertEqual(len(imported), 19)
         all_tools = self.catalog.all_tools()
-        self.assertEqual(len(all_tools), 30)
+        self.assertEqual(len(all_tools), 38)
         names = [t["name"].casefold() for t in all_tools]
         numbers = [t["number"] for t in all_tools]
         self.assertEqual(len(set(names)), len(names))
@@ -177,9 +177,9 @@ class CatalogTest(unittest.TestCase):
         self.assertTrue(all(not self.catalog.is_builtin(t["id"]) for t in imported))
         first_imported = imported[0]
         self.assertEqual(first_imported["name"], "EM-1200-4F 2")
-        self.assertEqual(first_imported["number"], 16)
+        self.assertEqual(first_imported["number"], 20)
         # Persistiu
-        self.assertEqual(len(ToolCatalog(user_path=self.user_path).all_tools()), 30)
+        self.assertEqual(len(ToolCatalog(user_path=self.user_path).all_tools()), 38)
 
     def test_import_same_names_within_file(self):
         payload = {
@@ -202,7 +202,7 @@ class CatalogTest(unittest.TestCase):
         bad.write_text("{ not json", encoding="utf-8")
         with self.assertRaises(LibraryError):
             self.catalog.import_tools(bad)
-        self.assertEqual(len(self.catalog.all_tools()), 15)
+        self.assertEqual(len(self.catalog.all_tools()), 19)
         self.assertEqual(len(self.catalog._user), 0)
 
         bad2 = Path(self.tmp.name) / "bad2.fctools"
@@ -219,14 +219,14 @@ class CatalogTest(unittest.TestCase):
         bad2.write_text(json.dumps(payload), encoding="utf-8")
         with self.assertRaises(models.ToolValidationError):
             self.catalog.import_tools(bad2)
-        self.assertEqual(len(self.catalog.all_tools()), 15)
+        self.assertEqual(len(self.catalog.all_tools()), 19)
 
     def test_corrupt_user_file_is_quarantined(self):
         self.user_path.parent.mkdir(parents=True, exist_ok=True)
         self.user_path.write_text("{ corrompido", encoding="utf-8")
         catalog = ToolCatalog(user_path=self.user_path)
         self.assertIsNotNone(catalog.load_error)
-        self.assertEqual(len(catalog.all_tools()), 15)
+        self.assertEqual(len(catalog.all_tools()), 19)
         backups = list(self.user_path.parent.glob("user.fctools.corrompido-*.bak"))
         self.assertEqual(len(backups), 1)
         # A biblioteca continua utilizável depois do incidente.
@@ -235,7 +235,7 @@ class CatalogTest(unittest.TestCase):
 
     def test_blank_tool_gets_free_number(self):
         blank = self.catalog.blank_tool("bull_nose_end_mill")
-        self.assertEqual(blank["number"], 16)
+        self.assertEqual(blank["number"], 20)
         self.assertEqual(blank["id"], "")
         self.assertEqual(blank["type"], "bull_nose_end_mill")
         self.assertTrue(blank["name"].startswith("Nova ferramenta"))

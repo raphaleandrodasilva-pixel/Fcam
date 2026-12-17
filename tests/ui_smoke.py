@@ -52,7 +52,7 @@ def main():
         app.processEvents()
 
         # 1. Estado inicial: biblioteca padrão carregada, somente leitura.
-        assert dialog.table.rowCount() == 15, dialog.table.rowCount()
+        assert dialog.table.rowCount() == 19, dialog.table.rowCount()
         # Ferramenta padrão já abre editável; salvar cria a versão em Minha biblioteca.
         assert dialog._editable and dialog.name_edit.isEnabled()
         assert not dialog.save_btn.isEnabled()  # sem alterações ainda
@@ -68,9 +68,9 @@ def main():
         dialog._on_duplicate()
         app.processEvents()
         assert dialog._editable and dialog._current_id
-        assert len(catalog.all_tools()) == 16
+        assert len(catalog.all_tools()) == 20
         assert dialog.name_edit.text() == "EM-1000-4F (cópia)", dialog.name_edit.text()
-        assert dialog._catalog.get(dialog._current_id)["number"] == 16
+        assert dialog._catalog.get(dialog._current_id)["number"] == 20
 
         # 3. Editar e salvar.
         dialog.name_edit.setText("Minha fresa 9mm")
@@ -115,7 +115,7 @@ def main():
         app.processEvents()
         new_drill = catalog.get(dialog._current_id)
         assert new_drill["name"] == "Broca 4mm" and new_drill["type"] == "drill"
-        assert new_drill["number"] == 17 and new_drill["tip_angle"] == 118.0
+        assert new_drill["number"] == 21 and new_drill["tip_angle"] == 118.0
         assert len(new_drill["cutting_data"]) == 1
 
         # 5. Validação: nome duplicado não salva e mantém o formulário.
@@ -138,7 +138,7 @@ def main():
         assert not dialog.search_edit.text() == ""
         dialog.search_edit.setText("")
         app.processEvents()
-        assert dialog.table.rowCount() == 17
+        assert dialog.table.rowCount() == 21
 
         # 7. Categoria.
         keys = dialog._category_keys
@@ -150,7 +150,7 @@ def main():
         assert dialog.table.rowCount() == 1
         dialog.category_list.setCurrentRow(keys.index("all"))
         app.processEvents()
-        assert dialog.table.rowCount() == 17
+        assert dialog.table.rowCount() == 21
 
         # 8. Exportar e importar pela interface.
         export_path = str(Path(tmp.name) / "export.fctools")
@@ -169,7 +169,7 @@ def main():
             app.processEvents()
             dialog._on_import()
             app.processEvents()
-            assert len(catalog.all_tools()) == 18, len(catalog.all_tools())
+            assert len(catalog.all_tools()) == 22, len(catalog.all_tools())
             imported_names = [t["name"] for t in catalog.filter("all", "Minha fresa")]
             assert sorted(imported_names) == ["Minha fresa 9mm", "Minha fresa 9mm 2"], imported_names
             names = [t["name"].casefold() for t in catalog.all_tools()]
@@ -207,7 +207,7 @@ def main():
         dialog._on_delete()
         app.processEvents()
         assert catalog.get(copy_id) is None
-        assert len(catalog.all_tools()) == 17
+        assert len(catalog.all_tools()) == 21
 
         dialog._dirty = False
         dialog.close()
@@ -1057,13 +1057,13 @@ def main_direct_edit():
         assert dialog.save_btn.isEnabled()
         assert dialog._save()
         app.processEvents()
-        assert len(catalog.all_tools()) == 15  # substitui, não cria linha extra
+        assert len(catalog.all_tools()) == 19  # substitui, não cria linha extra
         assert not catalog.is_builtin(builtin_id)
         saved = catalog.get(builtin_id)
         assert saved["name"] == "EM-1200 afiada" and saved["diameter"] == 12.5
         assert ToolCatalog(user_path=user_file).get(builtin_id)["name"] == "EM-1200 afiada"
         assert not ToolCatalog(user_path=user_file).is_builtin(builtin_id)
-        assert dialog.table.rowCount() == 15
+        assert dialog.table.rowCount() == 19
         row = dialog._row_for_id(builtin_id)
         assert dialog.table.item(row, 5).text() == "Minha"
         assert dialog.delete_btn.isEnabled()
@@ -1073,7 +1073,7 @@ def main_direct_edit():
         app.processEvents()
         assert catalog.is_builtin(builtin_id)
         assert catalog.get(builtin_id)["name"] == "EM-1200-4F"
-        assert dialog.table.rowCount() == 15
+        assert dialog.table.rowCount() == 19
         # Conflito de número ao editar uma padrão é barrado pela validação.
         second_id = catalog.filter("all", "EM-1000-4F")[0]["id"]
         dialog._refresh_table(select_id=second_id)
@@ -1110,7 +1110,7 @@ def main_multi_select():
         dialog._on_duplicate()
         app.processEvents()
         all_tools = catalog.all_tools()
-        assert len(all_tools) == 17, len(all_tools)
+        assert len(all_tools) == 21, len(all_tools)
         copies = [t for t in all_tools if t["id"] not in {x["id"] for x in tools}]
         assert len(copies) == 2 and all("(cópia)" in t["name"] for t in copies), [t["name"] for t in copies]
         assert not dialog._checked_ids  # marcação limpa depois de duplicar
@@ -1121,7 +1121,7 @@ def main_multi_select():
         assert dialog.delete_btn.isEnabled()
         dialog._on_delete()
         app.processEvents()
-        assert len(catalog.all_tools()) == 16, len(catalog.all_tools())
+        assert len(catalog.all_tools()) == 20, len(catalog.all_tools())
         assert catalog.get(copy_id) is None and catalog.get(id2) is not None
         assert id2 in dialog._checked_ids  # padrão marcada permanece
         # Inserir no documento as ferramentas marcadas (2 de uma vez).
