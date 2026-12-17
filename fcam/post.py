@@ -30,19 +30,73 @@ def _safe_comment(text: str) -> str:
     return str(text or "").replace("(", "[").replace(")", "]").replace("\n", " ").strip()
 
 
-def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
+_VALID_WCS = ("G54", "G55", "G56", "G57", "G58", "G59")
+
+
+def _resolve_post_fields(setup: Any, operation: Any, *, program_number: int | None,
+                         comment: str | None, wcs: str | None, unit: str | None,
+                         safe_z: float | None, default_label: str) -> dict[str, Any]:
+    if program_number is None:
+        try:
+            program_number = int(getattr(setup, "ProgramNumber", 0) or 0)
+        except Exception:
+            program_number = 0
+        if not program_number:
+            digits = "".join(ch for ch in str(getattr(operation, "Label", "") or "") if ch.isdigit())
+            program_number = int(digits[:4]) if digits else 1
+    program_number = max(1, min(9999, int(program_number)))
+    comment_value = comment
+    if comment_value is None:
+        setup_comment = str(getattr(setup, "ProgramComment", "") or "").strip()
+        comment_value = setup_comment or default_label
+    wcs_value = str(wcs or "").strip().upper()
+    if wcs_value not in _VALID_WCS:
+        wcs_value = str(getattr(setup, "WCSName", "G54") or "G54").strip().upper()
+    if wcs_value not in _VALID_WCS:
+        wcs_value = "G54"
+    unit_value = str(unit or "").strip().lower()
+    if unit_value not in ("mm", "in"):
+        unit_value = str(getattr(setup, "ProgramUnit", "mm") or "mm").strip().lower()
+    if unit_value not in ("mm", "in"):
+        unit_value = "mm"
+    factor = 1.0 if unit_value == "mm" else (1.0 / 25.4)
+    safe = None
+    if safe_z is not None:
+        try:
+            safe = float(safe_z)
+        except Exception:
+            safe = None
+    if safe is None:
+        try:
+            safe = float(getattr(setup, "SafeZ", 0.0)) if setup is not None and getattr(setup, "SafeZ", None) is not None else None
+        except Exception:
+            safe = None
+    return {
+        "program_number": program_number, "comment": str(comment_value or ""),
+        "wcs": wcs_value, "unit": unit_value, "factor": factor,
+        "unit_code": "G21" if unit_value == "mm" else "G20", "safe_z": safe,
+    }
+
+
+def fanuc_gcode(operation: Any, *, program_number: int | None = None,
+                comment: str | None = None, wcs: str | None = None,
+                unit: str | None = None, safe_z: float | None = None) -> str:
     """Devolve o programa G-code Fanuc da operação (estado Gerada obrigatório)."""
+    if getattr(operation, "Suppressed", False):
+        raise PostError("A operação está suprimida; reative-a antes de gerar G-code.")
     kind = str(getattr(operation, "Kind", ""))
     if kind.startswith("lathe_"):
         from .lathe.post import LathePostError, fanuc_lathe_gcode
         try:
-            return fanuc_lathe_gcode(operation, program_number=program_number)
+            return fanuc_lathe_gcode(operation, program_number=program_number, comment=comment,
+                                     wcs=wcs, unit=unit, safe_z=safe_z)
         except LathePostError as exc:
             raise PostError(str(exc)) from exc
     if kind.startswith("wire_"):
         from .wire.post import WirePostError, fanuc_wire_gcode
         try:
-            return fanuc_wire_gcode(operation, program_number=program_number)
+            return fanuc_wire_gcode(operation, program_number=program_number, comment=comment,
+                                    wcs=wcs, unit=unit, safe_z=safe_z)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
     if not kind:
@@ -80,11 +134,16 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
     feed_rate = max(1.0, float(cutting.get("rpm", 0)) * flutes * float(cutting.get("feed_per_tooth", 0.0)))
     plunge_feed = max(1.0, float(cutting.get("plunge_feed", 0.0)) or feed_rate * 0.5)
     ramp_feed = max(1.0, float(cutting.get("ramp_feed", 0.0)) or feed_rate * 0.6)
-    clearance = float(heights.get("clearance", 10.0))
-    retract = float(heights.get("retract", clearance))
-    wcs_name = str(getattr(setup, "WCSName", "G54") or "G54")
-    if wcs_name not in ("G54", "G55", "G56", "G57", "G58", "G59"):
-        wcs_name = "G54"
+    pf = _resolve_post_fields(setup, operation, program_number=program_number, comment=comment,
+                              wcs=wcs, unit=unit, safe_z=safe_z,
+                              default_label=str(getattr(operation, "Label", "Fcam")))
+    program_number = pf["program_number"]
+    wcs_name = pf["wcs"]
+    factor = pf["factor"]
+    clearance = float(pf["safe_z"]) if pf["safe_z"] is not None else float(heights.get("clearance", 10.0))
+    retract = float(heights.get("retract", clearance if pf["safe_z"] is None else float(heights.get("clearance", 10.0))))
+    def n(value: Any, decimals: int = 3) -> str:
+        return _num(float(value) * factor, decimals)
     tool_number = int(getattr(tool_obj, "Number", tool.get("number", 1)) or 1)
     rpm = max(0, int(cutting.get("rpm", 0)))
     coolant = str(cutting.get("coolant", "flood") or "off")
@@ -95,16 +154,12 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
         "through_tool": ("M08", "M09"),
         "off": ("", ""),
     }.get(coolant, ("M08", "M09"))
-    if program_number is None:
-        digits = "".join(ch for ch in str(getattr(operation, "Label", "")) if ch.isdigit())
-        program_number = int(digits[:4]) if digits else 1
-    program_number = max(1, min(9999, int(program_number)))
     lines: list[str] = ["%"]
-    lines.append(f"O{program_number:04d} ({_safe_comment(getattr(operation, 'Label', 'Fcam'))})")
+    lines.append(f"O{program_number:04d} ({_safe_comment(pf['comment'])})")
     lines.append(f"({_safe_comment(operations.op_type_label(kind))} - FCam)")
-    lines.append("G21 G17 G40 G49 G80 G90 G94")
-    lines.append(f"({_safe_comment(tool.get('name', 'Ferramenta'))} D{_num(tool.get('diameter', 0.0))} mm)")
-    lines.append(f"G00 Z{_num(clearance)}")
+    lines.append(f"{pf['unit_code']} G17 G40 G49 G80 G90 G94")
+    lines.append(f"({_safe_comment(tool.get('name', 'Ferramenta'))} D{n(tool.get('diameter', 0.0))} {pf['unit']})")
+    lines.append(f"G00 Z{n(clearance)}")
     lines.append(f"T{tool_number:02d} M06")
     lines.append(f"G43 H{tool_number:02d}")
     if rpm > 0:
@@ -136,8 +191,8 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
             x = float(hole.get("x", 0.0))
             y = float(hole.get("y", 0.0))
             z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
-            lines.append(f"G00 X{_num(x)} Y{_num(y)} Z{_num(clearance)}")
-            lines.append(f"G00 Z{_num(r_plane)}")
+            lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(clearance)}")
+            lines.append(f"G00 Z{n(r_plane)}")
             dwell_ms = int(round(max(0.0, float(passes_cfg.get("dwell_time", 0.0) or 0.0)) * 1000.0))
             template = str(passes_cfg.get("drill_template", "custom") or "custom")
             if template == "spot_drill":
@@ -147,24 +202,24 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
             elif template == "drill_counterbore":
                 dwell_ms = max(dwell_ms, 500)
             if cycle == "peck":
-                lines.append(f"G83 X{_num(x)} Y{_num(y)} Z{_num(z)} Q{_num(q)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+                lines.append(f"G83 X{n(x)} Y{n(y)} Z{n(z)} Q{n(q)} R{n(r_plane)} F{n(plunge_feed, 1)}")
             elif cycle == "chip_break":
-                lines.append(f"G73 X{_num(x)} Y{_num(y)} Z{_num(z)} Q{_num(q)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+                lines.append(f"G73 X{n(x)} Y{n(y)} Z{n(z)} Q{n(q)} R{n(r_plane)} F{n(plunge_feed, 1)}")
             elif cycle == "tap":
-                lines.append(f"G84 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(tap_feed, 1)}")
+                lines.append(f"G84 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)} F{n(tap_feed, 1)}")
             elif cycle == "ream":
-                lines.append(f"G85 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+                lines.append(f"G85 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)} F{n(plunge_feed, 1)}")
             elif cycle == "bore":
                 code = "G89" if dwell_ms > 0 else "G86"
                 extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"{code} X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
+                lines.append(f"{code} X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
             elif cycle == "counterbore":
                 extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"G82 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
+                lines.append(f"G82 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
             else:
                 extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"G81 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
-            lines.append(f"G00 Z{_num(clearance)}")
+                lines.append(f"G81 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
+            lines.append(f"G00 Z{n(clearance)}")
         lines.append("G80")
     else:
         comp_active = False
@@ -177,7 +232,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
                     lines.append(f"G04 P{ms}")
                 continue
             if mtype in ("rapid", "retract"):
-                lines.append(f"G00 X{_num(x)} Y{_num(y)} Z{_num(z)}")
+                lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(z)}")
                 continue
             if comp_code and mtype in ("cut", "lead_in", "ramp") and not comp_active:
                 lines.append(f"{comp_code} D{tool_number:02d}")
@@ -194,14 +249,14 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
                 ai = mv.get("i", mv.get("cx", 0.0))
                 aj = mv.get("j", mv.get("cy", 0.0))
                 lines.append(
-                    f"{code} X{_num(x)} Y{_num(y)} Z{_num(z)} I{_num(ai)} J{_num(aj)} F{_num(feed, 1)}"
+                    f"{code} X{n(x)} Y{n(y)} Z{n(z)} I{n(ai)} J{n(aj)} F{n(feed, 1)}"
                 )
             else:
-                lines.append(f"G01 X{_num(x)} Y{_num(y)} Z{_num(z)} F{_num(feed, 1)}")
+                lines.append(f"G01 X{n(x)} Y{n(y)} Z{n(z)} F{n(feed, 1)}")
         if comp_active:
             lines.append("G40")
 
-    lines.append(f"G00 Z{_num(clearance)}")
+    lines.append(f"G00 Z{n(clearance)}")
     if coolant_off:
         lines.append(coolant_off)
     if rpm > 0:
@@ -213,29 +268,39 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_gcode(operation: Any, path: str, *, program_number: int | None = None) -> str:
+def write_gcode(operation: Any, path: str, *, program_number: int | None = None,
+                comment: str | None = None, wcs: str | None = None,
+                unit: str | None = None, safe_z: float | None = None) -> str:
     kind = str(getattr(operation, "Kind", "") or "")
     if kind.startswith("lathe_"):
         from .lathe.post import write_lathe_gcode
-        return write_lathe_gcode(operation, path, program_number=program_number)
+        return write_lathe_gcode(operation, path, program_number=program_number, comment=comment,
+                                 wcs=wcs, unit=unit, safe_z=safe_z)
     if kind.startswith("wire_"):
         from .wire.post import WirePostError, write_wire_gcode
         try:
-            return write_wire_gcode(operation, path, program_number=program_number)
+            return write_wire_gcode(operation, path, program_number=program_number, comment=comment,
+                                    wcs=wcs, unit=unit, safe_z=safe_z)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
-    text = fanuc_gcode(operation, program_number=program_number)
+    text = fanuc_gcode(operation, program_number=program_number, comment=comment, wcs=wcs,
+                       unit=unit, safe_z=safe_z)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text
 
 
-def _operation_section(operation: Any, index: int | None = None) -> list[str]:
+def _operation_section(operation: Any, index: int | None = None, *,
+                       program_number: int | None = None, comment: str | None = None,
+                       wcs: str | None = None, unit: str | None = None,
+                       safe_z: float | None = None) -> list[str]:
     """Linhas de uma operação para o programa composto (sem cabeçalho/rodapé do programa)."""
     kind = str(getattr(operation, "Kind", ""))
     label = str(getattr(operation, "Label", "Operação"))
     if not kind:
         raise PostError(f"{label}: objeto selecionado não é uma operação CAM.")
+    if getattr(operation, "Suppressed", False):
+        raise PostError(f'Operação "{label}" está suprimida.')
     if kind.startswith("wire_"):
         from .wire.post import WirePostError, wire_section_lines
         try:
@@ -273,11 +338,14 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
     feed_rate = max(1.0, float(cutting.get("rpm", 0)) * flutes * float(cutting.get("feed_per_tooth", 0.0)))
     plunge_feed = max(1.0, float(cutting.get("plunge_feed", 0.0)) or feed_rate * 0.5)
     ramp_feed = max(1.0, float(cutting.get("ramp_feed", 0.0)) or feed_rate * 0.6)
-    clearance = float(heights.get("clearance", 10.0))
-    retract = float(heights.get("retract", clearance))
-    wcs_name = str(getattr(setup, "WCSName", "G54") or "G54")
-    if wcs_name not in ("G54", "G55", "G56", "G57", "G58", "G59"):
-        wcs_name = "G54"
+    pf = _resolve_post_fields(setup, operation, program_number=program_number, comment=comment,
+                              wcs=wcs, unit=unit, safe_z=safe_z, default_label=label)
+    wcs_name = pf["wcs"]
+    factor = pf["factor"]
+    clearance = float(pf["safe_z"]) if pf["safe_z"] is not None else float(heights.get("clearance", 10.0))
+    retract = float(heights.get("retract", clearance if pf["safe_z"] is None else float(heights.get("clearance", 10.0))))
+    def n(value: Any, decimals: int = 3) -> str:
+        return _num(float(value) * factor, decimals)
     tool_number = int(getattr(tool_obj, "Number", tool.get("number", 1)) or 1)
     rpm = max(0, int(cutting.get("rpm", 0)))
     coolant = str(cutting.get("coolant", "flood") or "off")
@@ -290,8 +358,8 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
     }.get(coolant, ("M08", "M09"))
     prefix = f"{index}. " if index is not None else ""
     lines = [f"({prefix}{_safe_comment(label)} - {_safe_comment(operations.op_type_label(kind))})"]
-    lines.append(f"({_safe_comment(tool.get('name', 'Ferramenta'))} D{_num(tool.get('diameter', 0.0))} mm)")
-    lines.append(f"G00 Z{_num(clearance)}")
+    lines.append(f"({_safe_comment(tool.get('name', 'Ferramenta'))} D{n(tool.get('diameter', 0.0))} mm)")
+    lines.append(f"G00 Z{n(clearance)}")
     lines.append(f"T{tool_number:02d} M06")
     lines.append(f"G43 H{tool_number:02d}")
     if rpm > 0:
@@ -320,8 +388,8 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
             x = float(hole.get("x", 0.0))
             y = float(hole.get("y", 0.0))
             z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
-            lines.append(f"G00 X{_num(x)} Y{_num(y)} Z{_num(clearance)}")
-            lines.append(f"G00 Z{_num(r_plane)}")
+            lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(clearance)}")
+            lines.append(f"G00 Z{n(r_plane)}")
             dwell_ms = int(round(max(0.0, float(passes_cfg.get("dwell_time", 0.0) or 0.0)) * 1000.0))
             template = str(passes_cfg.get("drill_template", "custom") or "custom")
             if template == "spot_drill":
@@ -331,24 +399,24 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
             elif template == "drill_counterbore":
                 dwell_ms = max(dwell_ms, 500)
             if cycle == "peck":
-                lines.append(f"G83 X{_num(x)} Y{_num(y)} Z{_num(z)} Q{_num(q)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+                lines.append(f"G83 X{n(x)} Y{n(y)} Z{n(z)} Q{n(q)} R{n(r_plane)} F{n(plunge_feed, 1)}")
             elif cycle == "chip_break":
-                lines.append(f"G73 X{_num(x)} Y{_num(y)} Z{_num(z)} Q{_num(q)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+                lines.append(f"G73 X{n(x)} Y{n(y)} Z{n(z)} Q{n(q)} R{n(r_plane)} F{n(plunge_feed, 1)}")
             elif cycle == "tap":
-                lines.append(f"G84 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(tap_feed, 1)}")
+                lines.append(f"G84 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)} F{n(tap_feed, 1)}")
             elif cycle == "ream":
-                lines.append(f"G85 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)} F{_num(plunge_feed, 1)}")
+                lines.append(f"G85 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)} F{n(plunge_feed, 1)}")
             elif cycle == "bore":
                 code = "G89" if dwell_ms > 0 else "G86"
                 extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"{code} X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
+                lines.append(f"{code} X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
             elif cycle == "counterbore":
                 extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"G82 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
+                lines.append(f"G82 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
             else:
                 extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"G81 X{_num(x)} Y{_num(y)} Z{_num(z)} R{_num(r_plane)}{extra} F{_num(plunge_feed, 1)}")
-            lines.append(f"G00 Z{_num(clearance)}")
+                lines.append(f"G81 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
+            lines.append(f"G00 Z{n(clearance)}")
         lines.append("G80")
     else:
         comp_active = False
@@ -361,7 +429,7 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
                     lines.append(f"G04 P{ms}")
                 continue
             if mtype in ("rapid", "retract"):
-                lines.append(f"G00 X{_num(x)} Y{_num(y)} Z{_num(z)}")
+                lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(z)}")
                 continue
             if comp_code and mtype in ("cut", "lead_in", "ramp") and not comp_active:
                 lines.append(f"{comp_code} D{tool_number:02d}")
@@ -378,13 +446,13 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
                 ai = mv.get("i", mv.get("cx", 0.0))
                 aj = mv.get("j", mv.get("cy", 0.0))
                 lines.append(
-                    f"{code} X{_num(x)} Y{_num(y)} Z{_num(z)} I{_num(ai)} J{_num(aj)} F{_num(feed, 1)}"
+                    f"{code} X{n(x)} Y{n(y)} Z{n(z)} I{n(ai)} J{n(aj)} F{n(feed, 1)}"
                 )
             else:
-                lines.append(f"G01 X{_num(x)} Y{_num(y)} Z{_num(z)} F{_num(feed, 1)}")
+                lines.append(f"G01 X{n(x)} Y{n(y)} Z{n(z)} F{n(feed, 1)}")
         if comp_active:
             lines.append("G40")
-    lines.append(f"G00 Z{_num(clearance)}")
+    lines.append(f"G00 Z{n(clearance)}")
     if coolant_off:
         lines.append(coolant_off)
     if rpm > 0:
@@ -393,22 +461,26 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
 
 
 def fanuc_program(operations_list: Any, *, job: Any | None = None,
-                  program_number: int | None = None) -> str:
+                  program_number: int | None = None, comment: str | None = None,
+                  wcs: str | None = None, unit: str | None = None,
+                  safe_z: float | None = None) -> str:
     """Gera um único programa Fanuc com as operações informadas, na ordem dada."""
-    ops = [o for o in (operations_list or [])]
+    ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if not ops:
-        raise PostError("Nenhuma operação selecionada para pós-processar.")
+        raise PostError("Nenhuma operação ativa selecionada para pós-processar (suprimidas são ignoradas).")
     kinds = [str(getattr(o, "Kind", "") or "") for o in ops]
     if all(k.startswith("wire_") for k in kinds):
         from .wire.post import WirePostError, fanuc_wire_program
         try:
-            return fanuc_wire_program(ops, job=job, program_number=program_number)
+            return fanuc_wire_program(ops, job=job, program_number=program_number, comment=comment,
+                                      wcs=wcs, unit=unit, safe_z=safe_z)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
     if all(k.startswith("lathe_") for k in kinds):
         from .lathe.post import LathePostError, fanuc_lathe_program
         try:
-            return fanuc_lathe_program(ops, job=job, program_number=program_number)
+            return fanuc_lathe_program(ops, job=job, program_number=program_number, comment=comment,
+                                       wcs=wcs, unit=unit, safe_z=safe_z)
         except LathePostError as exc:
             raise PostError(str(exc)) from exc
     if any(k.startswith("lathe_") for k in kinds):
@@ -416,24 +488,21 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     if any(k.startswith("wire_") for k in kinds) and not all(k.startswith("wire_") for k in kinds):
         raise PostError("Não misture operações de fio e fresamento no mesmo programa; gere arquivos separados.")
     # Valida todas antes de gerar qualquer saída (não sai programa parcial).
+    setup0 = getattr(ops[0], "Setup", None) or getattr(job, "ActiveSetup", None)
+    label = str(getattr(job, "Label", "") or "Programa Fcam")
+    pf = _resolve_post_fields(setup0, ops[0], program_number=program_number, comment=comment,
+                              wcs=wcs, unit=unit, safe_z=safe_z, default_label=label)
+    program_number = pf["program_number"]
     sections: list[tuple[Any, list[str]]] = []
     for idx, operation in enumerate(ops, start=1):
-        sections.append((operation, _operation_section(operation, idx)))
-    label = str(getattr(job, "Label", "") or "Programa Fcam")
-    if program_number is None:
-        digits = "".join(ch for ch in label if ch.isdigit())
-        if not digits:
-            for operation in ops:
-                digits = "".join(ch for ch in str(getattr(operation, "Label", "")) if ch.isdigit())
-                if digits:
-                    break
-        program_number = int(digits[:4]) if digits else 1
-    program_number = max(1, min(9999, int(program_number)))
+        sections.append((operation, _operation_section(
+            operation, idx, program_number=program_number, comment=pf["comment"],
+            wcs=pf["wcs"], unit=pf["unit"], safe_z=pf["safe_z"])))
     lines = [
         "%",
-        f"O{program_number:04d} ({_safe_comment(label)})",
+        f"O{program_number:04d} ({_safe_comment(pf['comment'])})",
         f"({len(ops)} OPERACAO(OES) - FCam)",
-        "G21 G17 G40 G49 G80 G90 G94",
+        f"{pf['unit_code']} G17 G40 G49 G80 G90 G94",
     ]
     for _op, section in sections:
         lines.extend(section)
@@ -445,15 +514,20 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
 
 
 def write_program(operations_list: Any, path: str, *, job: Any | None = None,
-                  program_number: int | None = None) -> str:
-    ops = [o for o in (operations_list or [])]
+                  program_number: int | None = None, comment: str | None = None,
+                  wcs: str | None = None, unit: str | None = None,
+                  safe_z: float | None = None) -> str:
+    ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if ops and all(str(getattr(o, "Kind", "") or "").startswith("lathe_") for o in ops):
         from .lathe.post import write_lathe_program
-        return write_lathe_program(ops, path, job=job, program_number=program_number)
+        return write_lathe_program(ops, path, job=job, program_number=program_number,
+                                   comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
     if ops and all(str(getattr(o, "Kind", "") or "").startswith("wire_") for o in ops):
         from .wire.post import write_wire_program
-        return write_wire_program(ops, path, job=job, program_number=program_number)
-    text = fanuc_program(operations_list, job=job, program_number=program_number)
+        return write_wire_program(ops, path, job=job, program_number=program_number,
+                                  comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
+    text = fanuc_program(operations_list, job=job, program_number=program_number,
+                         comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text

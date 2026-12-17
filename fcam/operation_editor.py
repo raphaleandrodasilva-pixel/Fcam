@@ -4287,11 +4287,16 @@ class OperationDialog(QtWidgets.QDialog):
             return
         try:
             from .post import PostError, fanuc_gcode, write_gcode
+            from .post_dialog import PostDialog
         except Exception as exc:
             self._set_status(f"Pós-processador indisponível: {exc}", "warn")
             return
         try:
-            fanuc_gcode(self._op)
+            dlg = PostDialog(self, operation=self._op)
+            if dlg.exec_() != QtWidgets.QDialog.Accepted:
+                return
+            post_opts = dlg.values()
+            fanuc_gcode(self._op, **post_opts)
         except PostError as exc:
             self._set_status(str(exc), "warn")
             return
@@ -4318,7 +4323,7 @@ class OperationDialog(QtWidgets.QDialog):
         if not path:
             return
         try:
-            write_gcode(self._op, path)
+            write_gcode(self._op, path, **post_opts)
             self._set_status(f"G-code Fanuc salvo em {path}.", "info")
         except Exception as exc:
             self._set_status(f"Não foi possível salvar o G-code: {exc}", "warn")

@@ -41,6 +41,29 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### P1-1 — Estado/suprimir operação e diálogo de pós-processamento
+
+**Feito**
+- `FcamOperation` ganhou `Suppressed` (bool) com menu de contexto “Suprimir/Reativar
+  operação”; a árvore mostra ícone `status_warning` e tooltip com “SUPRIMIDA”;
+  operação suprimida é recusada no pós direto e ignorada em `fanuc_program` /
+  programas de torno e fio. Estados existentes (Gerada/Desatualizada/Erro) seguem
+  com ícones `status_ok`/`status_stale`/`status_error`; alterar parâmetros/geometria
+  marca Desatualizada e regenerar volta a Gerada.
+- **Diálogo de pós-processamento** (`fcam/post_dialog.py`, `PostDialog`) com número
+  do programa (Oxxxx), comentário, deslocamento de trabalho G54–G59, unidade
+  (mm/G21 ou in/G20) e posição segura Z; valores persistem no Setup
+  (`ProgramNumber`, `ProgramComment`, `WCSName`, novo `ProgramUnit`, `SafeZ`). O
+  diálogo é usado no comando G-code, no painel da operação e no pós-programa da
+  árvore; Setup ganhou o campo de unidade na aba Pós-processamento.
+- Pós Fanuc de fresamento: opções entram no cabeçalho (O/comentário/WCS/G20-G21/
+  posição segura) e, em polegadas, coordenadas, arcos, avanços e diâmetro do
+  comentário são convertidos por 1/25,4. Torno e fio aceitam número/comentário/
+  unidade no cabeçalho (escala de coordenadas em polegadas fica simplificada).
+- **Testes**: `tests/test_p1_operations.py` prova que mudar programa/comentário/WCS/
+  unidade/posição segura altera o G-code e que suprimir remove a operação do
+  programa; `tests/ui_smoke.py` cobre o diálogo persistindo no Setup.
+
 ### Correção — abrir .FCStd salvo direto no FreeCAD (restore bloqueado de `fcam.document`)
 
 **Problema reproduzido**

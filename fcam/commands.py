@@ -398,8 +398,13 @@ class PostFanucCommand:
             return
         try:
             from .post import fanuc_gcode
+            from .post_dialog import PostDialog
 
-            fanuc_gcode(op)
+            dlg = PostDialog(None, operation=op)
+            if dlg.exec_() != QtWidgets.QDialog.Accepted:
+                return
+            opts = dlg.values()
+            fanuc_gcode(op, **opts)
         except PostError as exc:
             QtWidgets.QMessageBox.warning(None, "Não foi possível gerar o G-code", str(exc))
             return
@@ -429,7 +434,7 @@ class PostFanucCommand:
         if not path:
             return
         try:
-            write_gcode(op, path)
+            write_gcode(op, path, **opts)
             _status(f'G-code Fanuc de "{op.Label}" salvo em {path}.', 8000)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(None, "Não foi possível salvar o G-code", str(exc))

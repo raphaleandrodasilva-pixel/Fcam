@@ -46,6 +46,8 @@ def _validate(operation: Any) -> tuple[str, dict[str, Any]]:
         raise LathePostError(f'"{label}" não é uma operação de torneamento.')
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
     message = str(getattr(operation, "StatusMessage", "") or "")
+    if getattr(operation, "Suppressed", False):
+        raise LathePostError(f'"{label}" está suprimida; reative-a antes de gerar G-code.')
     if status == "Erro":
         raise LathePostError(
             f'"{label}" está com erro e não pode gerar G-code.'
@@ -146,15 +148,22 @@ def _operation_lines(operation: Any, index: int | None = None) -> tuple[list[str
     return lines, ts, data
 
 
-def fanuc_lathe_gcode(operation: Any, *, program_number: int | None = None) -> str:
+def fanuc_lathe_gcode(operation: Any, *, program_number: int | None = None,
+                      comment: str | None = None, wcs: str | None = None,
+                      unit: str | None = None, safe_z: float | None = None) -> str:
     kind, data = _validate(operation)
     ts = _tool_setup(operation)
+    setup = ts["setup"]
     if program_number is None:
-        num = int(getattr(ts["setup"], "ProgramNumber", 1001) or 1001)
+        num = int(getattr(setup, "ProgramNumber", 1001) or 1001)
         program_number = num
     program_number = max(1, min(9999, int(program_number)))
-    lines = ["%", f"O{program_number:04d}"]
-    lines.append("G21 G18 G40 G80 G99")
+    if comment is None:
+        comment = str(getattr(setup, "ProgramComment", "") or "").strip() or str(getattr(operation, "Label", "Fcam"))
+    unit_v = str(unit or getattr(setup, "ProgramUnit", "mm") or "mm").lower()
+    unit_code = "G20" if unit_v == "in" else "G21"
+    lines = ["%", f"O{program_number:04d} ({str(comment).replace('(', '[').replace(')', ']')})"]
+    lines.append(f"{unit_code} G18 G40 G80 G99")
     lines.append("G28 U0 W0")
     lines.append(ts["t_code"])
     force_rpm = int(data.get("rpm", 0)) if kind == "lathe_thread" else None
@@ -171,17 +180,26 @@ def fanuc_lathe_gcode(operation: Any, *, program_number: int | None = None) -> s
 
 
 def fanuc_lathe_program(operations_list: Any, *, job: Any | None = None,
-                        program_number: int | None = None) -> str:
-    ops = list(operations_list or [])
+                        program_number: int | None = None, comment: str | None = None,
+                        wcs: str | None = None, unit: str | None = None,
+                        safe_z: float | None = None) -> str:
+    ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if not ops:
-        raise LathePostError("Nenhuma operação selecionada para pós-processar.")
+        raise LathePostError("Nenhuma operação ativa selecionada para pós-processar.")
+    setup0 = getattr(ops[0], "Setup", None) or getattr(job, "ActiveSetup", None)
     if program_number is None:
-        digits = "".join(ch for ch in str(getattr(job, "Label", "") or "") if ch.isdigit())
-        program_number = int(digits[:4]) if digits else 1001
+        program_number = int(getattr(setup0, "ProgramNumber", 0) or 0)
+        if not program_number:
+            digits = "".join(ch for ch in str(getattr(job, "Label", "") or "") if ch.isdigit())
+            program_number = int(digits[:4]) if digits else 1001
     program_number = max(1, min(9999, int(program_number)))
+    if comment is None:
+        comment = str(getattr(setup0, "ProgramComment", "") or "").strip() or str(getattr(job, "Label", "Programa") or "Programa")
+    unit_v = str(unit or getattr(setup0, "ProgramUnit", "mm") or "mm").lower()
+    unit_code = "G20" if unit_v == "in" else "G21"
     # Valida todas antes de montar saída (não gera programa parcial).
-    lines = ["%", f"O{program_number:04d}"]
-    lines.append("G21 G18 G40 G80 G99")
+    lines = ["%", f"O{program_number:04d} ({str(comment).replace('(', '[').replace(')', ']')})"]
+    lines.append(f"{unit_code} G18 G40 G80 G99")
     lines.append("G28 U0 W0")
     for idx, op in enumerate(ops, start=1):
         if str(getattr(op, "Kind", "") or "").startswith("lathe_"):
@@ -195,16 +213,22 @@ def fanuc_lathe_program(operations_list: Any, *, job: Any | None = None,
     return "\n".join(lines) + "\n"
 
 
-def write_lathe_gcode(operation: Any, path: str, *, program_number: int | None = None) -> str:
-    text = fanuc_lathe_gcode(operation, program_number=program_number)
+def write_lathe_gcode(operation: Any, path: str, *, program_number: int | None = None,
+                      comment: str | None = None, wcs: str | None = None,
+                      unit: str | None = None, safe_z: float | None = None) -> str:
+    text = fanuc_lathe_gcode(operation, program_number=program_number, comment=comment,
+                             wcs=wcs, unit=unit, safe_z=safe_z)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text
 
 
 def write_lathe_program(operations_list: Any, path: str, *, job: Any | None = None,
-                        program_number: int | None = None) -> str:
-    text = fanuc_lathe_program(operations_list, job=job, program_number=program_number)
+                        program_number: int | None = None, comment: str | None = None,
+                        wcs: str | None = None, unit: str | None = None,
+                        safe_z: float | None = None) -> str:
+    text = fanuc_lathe_program(operations_list, job=job, program_number=program_number,
+                               comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text

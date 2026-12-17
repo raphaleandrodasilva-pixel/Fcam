@@ -1936,6 +1936,21 @@ def main_tolerance_boundary_open_chain():
             assert "Stock to Leave" in od_tips.stock_axial_spin.toolTip()
         finally:
             od_tips.close(); app.processEvents()
+        # P1-1: diálogo de pós-processamento edita/persiste dados do programa.
+        from fcam.post_dialog import PostDialog
+        pd = PostDialog(None, operation=op_e2)
+        pd.show(); app.processEvents()
+        pd.program_spin.setValue(2468)
+        pd.comment_edit.setText("Post UI P1")
+        pd.wcs_combo.setCurrentIndex(pd.wcs_combo.findData("G58"))
+        pd.unit_combo.setCurrentIndex(pd.unit_combo.findData("in"))
+        pd.safe_z_spin.setValue(27.5)
+        pd.accept(); app.processEvents()
+        assert pd.result() == QtWidgets.QDialog.Accepted
+        assert setup.ProgramNumber == 2468 and setup.ProgramComment == "Post UI P1"
+        assert setup.WCSName == "G58" and setup.ProgramUnit == "in"
+        assert abs(setup.SafeZ - 27.5) < 1e-9
+        pd.close(); app.processEvents()
         # Operação existente: título usa o tipo real da operação.
         edit_face = OperationDialog(doc, job, op_e2, freecad_gui=None)
         edit_face.show(); app.processEvents()

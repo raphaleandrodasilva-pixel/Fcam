@@ -1,0 +1,34 @@
+# PROGRESSO_OPERACOES.md
+
+Base: `f562331` (main sincronizado com `origin/main` antes desta execução).
+Baseline de testes: `scripts/test.sh` **138 testes OK**; `scripts/test_ui.sh` OK;
+`scripts/test_gui.sh` OK.
+
+| etapa | status | commit | teste que prova |
+|---|---|---|---|
+| P1-1 Estado da operação, suprimir/ativar e diálogo de pós (programa/comentário/WCS/unidade/posição segura) | feita (unidade G20/G21 com escala no fresamento; cabeçalho no torno/fio) | b52311b | `tests/test_p1_operations.py` `test_post_dialog_options_change_gcode`, `test_suppress_operation_state_icon_and_program`; `tests/ui_smoke.py` PostDialog |
+| P1-2 Aba Ligações no Facear, política de retração, distância de segurança, avanços de ligação e entrada/saída em Adaptive/3D | pendente | — | — |
+| P1-3 Plano de retorno G98/G99 no pós de fresa (furação) | pendente | — | — |
+| P1-4 Passes: Rest em cavidade/Adaptive/3D, profundidade de acabamento separada, áreas planas, raio mínimo de corte/carga ótima no Adaptive, cantos arredondados | pendente | — | — |
+| P1-5 Tempo estimado por operação/setup e folha de setup (HTML/PDF) | pendente | — | — |
+| P1-6 Estratégias 3D Aço e raso, Espiral, Radial; Rampa, Projeção e Cavidade 3D | pendente | — | — |
+| P1-7 Velocidade de corte (m/min) como alternativa ao RPM e presets de corte por ferramenta/material | pendente | — | — |
+| P1-8 Padrões de operações/pastas na árvore, duplicar/modelos e itens por operação da seção B | pendente | — | — |
+| P2-F1 Correção de seleções/fronteiras F1 | bloqueada | — | `docs/CORRECAO_SELECOES_FRONTEIRAS.md` não existe no repositório nem em `origin/main` |
+| P2-F2 Correção de seleções/fronteiras F2 | bloqueada | — | idem |
+| P2-F3 Correção de seleções/fronteiras F3 | bloqueada | — | idem |
+| P2-F7 Correção de seleções/fronteiras F7 | bloqueada | — | idem |
+| P2-F4 Correção de seleções/fronteiras F4 | bloqueada | — | idem |
+| P2-F5 Correção de seleções/fronteiras F5 | bloqueada | — | idem |
+| P2-F8 Correção de seleções/fronteiras F8 | bloqueada | — | idem |
+| P2-F6 Correção de seleções/fronteiras F6 | bloqueada | — | idem |
+| P3-E0 Testes de interface | feita | `ec50d27` | `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh` |
+| P3-E1 Confiança na colisão (subdivisão, torno contra bruto restante, cancelar) | feita | `81d99d5` | `tests/test_sim.py` `test_e1_turning_remaining_stock_rapid_and_cancel`; aleta 0,3 mm |
+| P3-E2 Editar geometrias item a item, grupos extras, ilhas aninhadas | feita | `1b76847` | `tests/test_nx_features.py` `test_e2_extra_geometry_pocket_masks`; `tests/ui_smoke.py` E2 |
+| P3-E3 Prévia ao vivo para operação nova | feita | `084d040` | `tests/ui_smoke.py` `main_e3_live_preview`; `tests/gui_smoke.py` |
+| P3-E4 Mover operação para outro setup | feita | `db4f8f5` | `tests/test_document.py` mover setup; `tests/ui_smoke.py` menu |
+| P3-E5 Comparação com a peça (verde/azul/vermelho, tolerância) | feita | `1e6c3a4` | `tests/test_sim.py` `test_e5_heightmap_compare...` e `test_e5_lathe_compare...` |
+| P3-E6 Fio: sincronismo, canto cônico, marca no viewport, no-core incompleto | feita | `fe5ed4e` | `tests/test_wire.py` `test_e6_nocore_incomplete_and_gcode_warning`; `tests/ui_smoke.py` |
+| P3-E7 Estratégias simplificadas (Rest 2D, pré-furo, normal Trace/Engrave, Pencil/Sobra, tolerância, editor de furos) | feita (com simplificações registradas) | `8f9b5ed` | `tests/test_e7.py` (4 casos); `test_p6`, `test_mill3d`, `test_wire` |
+| P3-E8 Interface: faixa rolável, ícones 40 px, Tasks oculto | feita (com simplificações registradas) | `89bf776` | `tests/gui_smoke.py` janela 1093×614 e Tasks |
+| P3-E9 Preparar addon: LICENSE, package.xml, README, limitações na tela | feita (com simplificações registradas) | `7173c74` | `tests/test_e9.py` (3 casos); `tests/ui_smoke.py` aviso OCL |

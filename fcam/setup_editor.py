@@ -941,11 +941,15 @@ class SetupDialog(QtWidgets.QDialog):
         self.program_comment_edit = self._line_edit("Ex.: Setup 1 — face superior")
         self.program_comment_edit.textChanged.connect(self._on_changed)
         form.addRow("Comentário do programa", self.program_comment_edit)
+        self.program_unit_combo = QtWidgets.QComboBox()
+        self.program_unit_combo.addItem("Milímetros (G21)", "mm")
+        self.program_unit_combo.addItem("Polegadas (G20)", "in")
+        form.addRow("Unidade do programa", self.program_unit_combo)
         self.post_combo = QtWidgets.QComboBox()
-        self.post_combo.addItem("Fanuc (pós-processador entra em fase posterior)", "fanuc")
+        self.post_combo.addItem("Fanuc (fresa, torno e fio)", "fanuc")
         self.post_combo.setEnabled(False)
         form.addRow("Pós-processador", self.post_combo)
-        hint = QtWidgets.QLabel("Os dados do programa ficam guardados no setup e serão usados quando o pós-processador for implementado.")
+        hint = QtWidgets.QLabel("Os dados do programa ficam guardados no setup e são usados no diálogo de pós-processamento e no G-code.")
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
         form.addRow(hint)
@@ -989,6 +993,7 @@ class SetupDialog(QtWidgets.QDialog):
                 "side": 2.0, "top": 1.0, "bottom": 1.0, "safe_z": 10.0, "safe_x": 0.0, "face_offset": 0.0, "chuck": 0.0,
                 "wire_thickness": 20.0, "wire_zero_z": 0.0, "wire_guide_upper": 30.0, "wire_guide_lower": -25.0,
                 "program": 1001,
+                "program_unit": "mm",
                 "comment": self.name_edit.text(),
                 "tolerance_finish": 0.01,
                 "tolerance_rough": 0.03,
@@ -1021,6 +1026,7 @@ class SetupDialog(QtWidgets.QDialog):
                 "wire_guide_upper": float(getattr(setup, "WireGuideUpperZ", 30.0)),
                 "wire_guide_lower": float(getattr(setup, "WireGuideLowerZ", -25.0)),
                 "program": int(getattr(setup, "ProgramNumber", 1001) or 1001),
+                "program_unit": str(getattr(setup, "ProgramUnit", "mm") or "mm"),
                 "comment": str(getattr(setup, "ProgramComment", "") or ""),
                 "tolerance_finish": op.setup_tolerances(setup)[0],
                 "tolerance_rough": op.setup_tolerances(setup)[1],
@@ -1058,6 +1064,9 @@ class SetupDialog(QtWidgets.QDialog):
         self.bottom_offset_spin.setValue(values["bottom"])
         self.program_number_spin.setValue(values["program"])
         self.program_comment_edit.setText(values["comment"] or self.name_edit.text())
+        unit_idx = self.program_unit_combo.findData(values.get("program_unit", "mm"))
+        if unit_idx >= 0:
+            self.program_unit_combo.setCurrentIndex(unit_idx)
         self.tolerance_finish_spin.setValue(values.get("tolerance_finish", 0.01))
         self.tolerance_rough_spin.setValue(values.get("tolerance_rough", 0.03))
         self._setup_height_faces = {}
@@ -1522,6 +1531,8 @@ class SetupDialog(QtWidgets.QDialog):
             setup.WireGuideLowerZ = float(self.wire_guide_lower_spin.value())
             setup.ProgramNumber = int(self.program_number_spin.value())
             setup.ProgramComment = self.program_comment_edit.text().strip()
+            if hasattr(setup, "ProgramUnit"):
+                setup.ProgramUnit = str(self.program_unit_combo.currentData() or "mm")
             setup.DefaultTolerance = float(self.tolerance_finish_spin.value())
             setup.RoughingTolerance = float(self.tolerance_rough_spin.value())
             setup.Notes = self.notes_edit.toPlainText().strip()

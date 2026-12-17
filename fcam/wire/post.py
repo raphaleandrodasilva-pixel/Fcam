@@ -39,6 +39,8 @@ def _validate_wire(operation: Any) -> dict[str, Any]:
         raise WirePostError("Objeto selecionado não é uma operação de fio.")
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
     msg = str(getattr(operation, "StatusMessage", "") or "")
+    if getattr(operation, "Suppressed", False):
+        raise WirePostError("A operação de fio está suprimida; reative-a antes de gerar G-code.")
     if status == "Erro":
         raise WirePostError(
             "A operação de fio está com erro e não pode gerar G-code."
@@ -159,19 +161,28 @@ def wire_section_lines(operation: Any, index: int | None = None) -> list[str]:
     return lines
 
 
-def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None) -> str:
+def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None,
+                     comment: str | None = None, wcs: str | None = None,
+                     unit: str | None = None, safe_z: float | None = None) -> str:
     data = _validate_wire(operation)
     meta = data.get("wire") or {}
+    setup = getattr(operation, "Setup", None)
     label = _safe(getattr(operation, "Label", "Fcam Fio"))
     kind = str(getattr(operation, "Kind", "") or "")
     if program_number is None:
-        digits = "".join(ch for ch in str(getattr(operation, "Label", "")) if ch.isdigit())
-        program_number = int(digits[:4]) if digits else 1
+        program_number = int(getattr(setup, "ProgramNumber", 0) or 0)
+        if not program_number:
+            digits = "".join(ch for ch in str(getattr(operation, "Label", "")) if ch.isdigit())
+            program_number = int(digits[:4]) if digits else 1
     program_number = max(1, min(9999, int(program_number)))
+    if comment is None:
+        comment = str(getattr(setup, "ProgramComment", "") or "").strip() or str(getattr(operation, "Label", "Fcam Fio"))
+    unit_v = str(unit or getattr(setup, "ProgramUnit", "mm") or "mm").lower()
+    unit_code = "G20" if unit_v == "in" else "G21"
     lines = ["%"]
-    lines.append(f"O{program_number:04d} ({label})")
+    lines.append(f"O{program_number:04d} ({_safe(str(comment))})")
     lines.append(f"({_safe(operations.op_type_label(kind))} - FCam FIO)")
-    lines.append("G21 G17 G49 G80 G90 G94")
+    lines.append(f"{unit_code} G17 G49 G80 G90 G94")
     lines.extend(wire_section_lines(operation))
     lines.append("G00 X0 Y0")
     lines.append("M30")
@@ -179,30 +190,42 @@ def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None) -> st
     return "\n".join(lines) + "\n"
 
 
-def write_wire_gcode(operation: Any, path: str, *, program_number: int | None = None) -> str:
-    text = fanuc_wire_gcode(operation, program_number=program_number)
+def write_wire_gcode(operation: Any, path: str, *, program_number: int | None = None,
+                     comment: str | None = None, wcs: str | None = None,
+                     unit: str | None = None, safe_z: float | None = None) -> str:
+    text = fanuc_wire_gcode(operation, program_number=program_number, comment=comment,
+                            wcs=wcs, unit=unit, safe_z=safe_z)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text
 
 
 def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
-                       program_number: int | None = None) -> str:
-    ops = list(operations_list or [])
+                       program_number: int | None = None, comment: str | None = None,
+                       wcs: str | None = None, unit: str | None = None,
+                       safe_z: float | None = None) -> str:
+    ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if not ops:
-        raise WirePostError("Nenhuma operação de fio selecionada para pós-processar.")
+        raise WirePostError("Nenhuma operação ativa de fio selecionada para pós-processar.")
+    setup0 = getattr(ops[0], "Setup", None) or getattr(job, "ActiveSetup", None)
     if program_number is None:
-        digits = "".join(ch for ch in str(getattr(job, "Label", "") or "") if ch.isdigit())
-        if not digits:
-            for o in ops:
-                digits = "".join(ch for ch in str(getattr(o, "Label", "")) if ch.isdigit())
-                if digits:
-                    break
-        program_number = int(digits[:4]) if digits else 1
+        program_number = int(getattr(setup0, "ProgramNumber", 0) or 0)
+        if not program_number:
+            digits = "".join(ch for ch in str(getattr(job, "Label", "") or "") if ch.isdigit())
+            if not digits:
+                for o in ops:
+                    digits = "".join(ch for ch in str(getattr(o, "Label", "")) if ch.isdigit())
+                    if digits:
+                        break
+            program_number = int(digits[:4]) if digits else 1
     program_number = max(1, min(9999, int(program_number)))
-    label = _safe(getattr(job, "Label", "Programa Fio") or "Programa Fio")
+    if comment is None:
+        comment = str(getattr(setup0, "ProgramComment", "") or "").strip() or str(getattr(job, "Label", "Programa Fio") or "Programa Fio")
+    unit_v = str(unit or getattr(setup0, "ProgramUnit", "mm") or "mm").lower()
+    unit_code = "G20" if unit_v == "in" else "G21"
+    label = _safe(str(comment))
     lines = ["%", f"O{program_number:04d} ({label})", f"({len(ops)} OPERACAO(OES) - FCam FIO)",
-             "G21 G17 G49 G80 G90 G94"]
+             f"{unit_code} G17 G49 G80 G90 G94"]
     for idx, operation in enumerate(ops, start=1):
         lines.extend(wire_section_lines(operation, index=idx))
     lines.extend(["G00 X0 Y0", "M30", "%"])
@@ -210,8 +233,11 @@ def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
 
 
 def write_wire_program(operations_list: Any, path: str, *, job: Any | None = None,
-                       program_number: int | None = None) -> str:
-    text = fanuc_wire_program(operations_list, job=job, program_number=program_number)
+                       program_number: int | None = None, comment: str | None = None,
+                       wcs: str | None = None, unit: str | None = None,
+                       safe_z: float | None = None) -> str:
+    text = fanuc_wire_program(operations_list, job=job, program_number=program_number,
+                              comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text

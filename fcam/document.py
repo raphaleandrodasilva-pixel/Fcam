@@ -314,6 +314,11 @@ class FcamSetup:
             obj.RoughingTolerance = 0.03
         ensure("App::PropertyInteger", "ProgramNumber", "Número do programa NC")
         ensure("App::PropertyString", "ProgramComment", "Comentário do programa NC")
+        if not hasattr(obj, "ProgramUnit"):
+            obj.addProperty("App::PropertyEnumeration", "ProgramUnit", "Fcam", "Unidade do programa NC (mm = G21, in = G20)")
+            obj.ProgramUnit = ["mm", "in"]
+        if not str(getattr(obj, "ProgramUnit", "") or ""):
+            obj.ProgramUnit = "mm"
         ensure("App::PropertyLink", "ToolsGroup", "Pasta de ferramentas do setup")
         ensure("App::PropertyString", "DefaultHeightsJson", "Alturas padrão das operações (JSON)")
         if not getattr(obj, "DefaultHeightsJson", ""):
@@ -387,6 +392,9 @@ class FcamOperation:
             obj.ToolpathJson = "[]"
         if not hasattr(obj, "PreviewGroup"):
             obj.addProperty("App::PropertyLink", "PreviewGroup", "Fcam", "Grupo da prévia da trajetória no viewport")
+        if not hasattr(obj, "Suppressed"):
+            obj.addProperty("App::PropertyBool", "Suppressed", "Fcam", "Operação suprimida (não entra no G-code/simulação)")
+            obj.Suppressed = False
 
     # Acesso estruturado aos parâmetros e à geometria --------------------
     def get_parameters(self, obj: Any) -> dict[str, Any]:
@@ -576,9 +584,11 @@ class FcamJobViewProvider(_BaseViewProvider):
         try:
             from PySide6 import QtWidgets
             from .post import PostError, fanuc_program, write_program
+            from .post_dialog import PostDialog
         except ImportError:  # pragma: no cover
             from PySide2 import QtWidgets  # type: ignore
             from .post import PostError, fanuc_program, write_program
+            from .post_dialog import PostDialog
         job = self.Object
         if selected_only:
             ops = selected_job_operations(job)
@@ -601,9 +611,20 @@ class FcamJobViewProvider(_BaseViewProvider):
                 return False
             base = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(job.Label or "programa"))
             default_name = f"{base}.nc"
+        active_ops = [o for o in ops if not getattr(o, "Suppressed", False)]
+        if not active_ops:
+            QtWidgets.QMessageBox.information(
+                None, "Pós-processar", "Todas as operações selecionadas estão suprimidas."
+            )
+            return False
+        dlg = PostDialog(None, job=job, setup=getattr(active_ops[0], "Setup", None)
+                         or getattr(job, "ActiveSetup", None))
+        if dlg.exec_() != QtWidgets.QDialog.Accepted:
+            return False
+        post_opts = dlg.values()
         try:
             # Valida todas as operações antes de pedir o caminho do arquivo.
-            fanuc_program(ops, job=job)
+            fanuc_program(ops, job=job, **post_opts)
         except PostError as exc:
             QtWidgets.QMessageBox.warning(None, "Não foi possível pós-processar", str(exc))
             return False
@@ -617,7 +638,7 @@ class FcamJobViewProvider(_BaseViewProvider):
         if not path:
             return False
         try:
-            write_program(ops, path, job=job)
+            write_program(ops, path, job=job, **post_opts)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(None, "Não foi possível salvar o G-code", str(exc))
             return False
@@ -734,6 +755,8 @@ class FcamOperationViewProvider(_BaseViewProvider):
         status = getattr(obj, "Status", "Rascunho") if obj is not None else "Rascunho"
         if status == "Erro":
             return "status_error"
+        if getattr(obj, "Suppressed", False):
+            return "status_warning"
         if status == "Desatualizada":
             return "status_stale"
         if status == "Gerada":
@@ -756,6 +779,8 @@ class FcamOperationViewProvider(_BaseViewProvider):
         status = str(getattr(obj, "Status", "Rascunho") or "Rascunho")
         message = str(getattr(obj, "StatusMessage", "") or "")
         text = f"{getattr(obj, 'Label', 'Operação')} — {operations.op_type_label(getattr(obj, 'Kind', ''))} · {status}"
+        if getattr(obj, "Suppressed", False):
+            text += " · SUPRIMIDA"
         if message:
             text += f": {message}"
         return text
@@ -816,6 +841,9 @@ class FcamOperationViewProvider(_BaseViewProvider):
         dup_action.triggered.connect(lambda _checked=False: self._duplicate_operation())
         regen_action = menu.addAction("Regenerar trajetória")
         regen_action.triggered.connect(lambda _checked=False: self._regenerate_operation())
+        suppressed = bool(getattr(self.Object, "Suppressed", False)) if self.Object is not None else False
+        sup_action = menu.addAction("Reativar operação" if suppressed else "Suprimir operação")
+        sup_action.triggered.connect(lambda _checked=False: self._toggle_suppressed())
         # E4: mover para outro Setup compatível do mesmo trabalho.
         candidates: list[Any] = []
         try:
@@ -838,6 +866,17 @@ class FcamOperationViewProvider(_BaseViewProvider):
         delete_action.setShortcut(QtGui.QKeySequence("Delete"))
         delete_action.triggered.connect(lambda _checked=False: self._delete_operation())
         return True
+
+    def _toggle_suppressed(self) -> bool:
+        if self.Object is None:
+            return False
+        ok = set_operation_suppressed(self.Object, not bool(getattr(self.Object, "Suppressed", False)))
+        try:
+            if ok and hasattr(self.Object, "ViewObject"):
+                self.Object.ViewObject.update()
+        except Exception:
+            pass
+        return ok
 
     def _duplicate_operation(self) -> bool:
         if self.Object is None:
@@ -1109,6 +1148,25 @@ def setup_compatible(setup: Any, family: str) -> bool:
 
 def compatible_setups(job: Any, family: str) -> list[Any]:
     return [s for s in job_setups(job) if setup_compatible(s, family)]
+
+
+def operation_is_suppressed(operation: Any) -> bool:
+    return bool(getattr(operation, "Suppressed", False))
+
+
+def set_operation_suppressed(operation: Any, suppressed: bool) -> bool:
+    if not _is_operation(operation):
+        return False
+    operation.Suppressed = bool(suppressed)
+    try:
+        operation.Document.recompute()
+    except Exception:
+        pass
+    return True
+
+
+def active_operations(operations_list: list[Any]) -> list[Any]:
+    return [o for o in operations_list if not operation_is_suppressed(o)]
 
 
 def _is_tool_group(obj: Any) -> bool:
