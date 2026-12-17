@@ -41,6 +41,54 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### Ajustes pós-E9 — Cabeçalho por tipo, Geometrias para usinar × evitar e Adaptive 2D (Fusion)
+
+**Feito**
+- **Cabeçalho do painel com o tipo da operação**: `OperationDialog.title_label` e a
+  barra de título deixam de mostrar apenas “Nova operação / Fcam — Operação” e passam
+  a exibir o tipo real (`operations.op_type_label(kind)`), p. ex. **Adaptive 2D** /
+  **Fcam — Adaptive 2D**, com ícone da estratégia. O subtítulo mantém o estado
+  (“Nova operação” / “Editando operação”) + descrição. Atualiza ao trocar a estratégia
+  em operação nova; ao editar, usa o `Kind` real da operação.
+- **Aba Geometria reorganizada em dois cartões independentes**:
+  - **GEOMETRIAS PARA USINAR**: um único local com combo de tipo (`Geometria principal`,
+    `Cut Area`, `Paredes`, `Trim Boundary` conforme suporte da estratégia), botões
+    `Selecionar…`/`Limpar`, checkbox de Walls automáticas só no tipo Paredes, lista
+    única com prefixo do grupo (`Principal:`, `Cut Area:`, `Paredes:`, `Trim Boundary:`),
+    e `Remover item`/`Substituir item…` funcionando inclusive para a geometria principal.
+  - **GEOMETRIAS A EVITAR (Check / Avoid)**: cartão separado, com botão próprio de
+    seleção/limpeza, lista própria (somente grupo `check`) e remover/substituir item;
+    não se mistura com a lista de usinagem.
+  - Chaves persistidas mantidas (`contour`, `cut_area`, `wall_geometry`, `check`,
+    `trim_boundary`, `stock_boundary`).
+  - Aba Geometria passou a ter rolagem vertical (sem horizontal), com listas compactas
+    para caber na janela mínima.
+- **Seletor sem duplicidade**: removidos de `ContourSelectionBar` o combo “Grupo de
+  geometria” e o checkbox duplicado de paredes; o diálogo recebe o grupo escolhido no
+  painel (título/instrução: “Selecionar Cut Area”, “Selecionar geometrias a evitar
+  (Check)” etc.) e só escolhe a geometria/tipo de seleção/lado/sentido.
+- **Adaptive 2D conforme referência Fusion**: dica de seleção específica para
+  `Dentro da área` (face/arestas do bolsão; furos internos viram ilhas protegidas) e
+  `Fora da área` (contorno externo/inferior como ilha protegida, limpeza ao redor);
+  dica da carga radial renomeada para **Carga radial (Optimal Load)** com orientação
+  típica de 10–30% do Ø (0,1–0,3 × D), mantendo valores salvos existentes.
+- **Testes**: novo `tests/test_adaptive_geometry.py` cobre face com furo (furo vira
+  ilha protegida, ferramenta R3 não invade R4) e perfil externo (`Fora da área` limpa
+  ao redor da peça dentro do bruto); `tests/ui_smoke.py` atualizado para cartões
+  separados, cabeçalho/título, instruções Adaptive, ausência do combo duplicado no
+  seletor e edição/persistência das geometrias a evitar.
+  `scripts/test.sh`: **135 testes OK** (137 s); `scripts/test_ui.sh` OK;
+  `scripts/test_gui.sh` OK.
+
+**Parcial / não feito**
+- A referência Fusion foi aplicada ao Adaptive 2D; as demais estratégias ainda têm
+  seus campos/dicas próprios (próxima etapa: revisar os PDFs de Fusion para as outras
+  operações).
+- No Adaptive, o cartão de Paredes continua disponível por ser comum às estratégias
+  de fresamento, mas a geração ainda não usa `wall_geometry` (só o Facear usa).
+- Captura visual offscreen conferida em `docs/capturas/_e10_adaptive_geometry.png`
+  (arquivo temporário removido); sem captura GL do viewport 3D.
+
 ### E9 — Preparar o addon (FEITO com parciais)
 
 **Feito**

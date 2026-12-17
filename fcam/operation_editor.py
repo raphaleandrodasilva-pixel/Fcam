@@ -57,6 +57,18 @@ def extra_groups_for_kind(kind: str) -> list[str]:
     return []
 
 
+MACHINING_EXTRA_KEYS = ("cut_area", "wall_geometry", "trim_boundary")
+
+
+def machining_groups_for_kind(kind: str) -> list[str]:
+    groups = extra_groups_for_kind(kind)
+    return [key for key in MACHINING_EXTRA_KEYS if key in groups]
+
+
+def avoid_groups_for_kind(kind: str) -> list[str]:
+    return ["check"] if "check" in extra_groups_for_kind(kind) else []
+
+
 def supports_extra_geometry(kind: str) -> bool:
     return bool(extra_groups_for_kind(kind))
 
@@ -268,24 +280,11 @@ class ContourSelectionBar(QtWidgets.QDialog):
         self.mode_combo.currentIndexChanged.connect(lambda _i: self._poll(force=True))
         grid.addWidget(self.mode_combo, row, 1, 1, 3)
         row += 1
+        # O grupo é escolhido no painel de operação (cartões “Geometrias para
+        # usinar” / “Geometrias a evitar”); o seletor só escolhe a geometria.
         self._group_refs = dict(self._options.get("group_refs") or {})
         self.target_combo = None
         self.auto_walls_check = None
-        if self._options.get("extra_groups"):
-            grid.addWidget(QtWidgets.QLabel("Grupo de geometria"), row, 0)
-            self.target_combo = QtWidgets.QComboBox()
-            self.target_combo.addItem("Geometria principal (contorno / face / furo)", "primary")
-            for key, label in EXTRA_GEOMETRY_GROUPS.items():
-                self.target_combo.addItem(label, key)
-            self._set_combo(self.target_combo, str(self._options.get("group", "primary") or "primary"))
-            self.target_combo.currentIndexChanged.connect(self._on_target_changed)
-            grid.addWidget(self.target_combo, row, 1, 1, 3)
-            row += 1
-            self.auto_walls_check = QtWidgets.QCheckBox("Detectar paredes automaticamente (adjacentes à Cut Area)")
-            self.auto_walls_check.setChecked(bool(self._options.get("auto_walls", True)))
-            self.auto_walls_check.setVisible(str(self._options.get("group", "primary")) == "wall_geometry")
-            grid.addWidget(self.auto_walls_check, row, 1, 1, 3)
-            row += 1
         if "side" in self._options:
             grid.addWidget(QtWidgets.QLabel("Lado do corte (limite)"), row, 0)
             self.side_combo = QtWidgets.QComboBox()
@@ -380,9 +379,7 @@ class ContourSelectionBar(QtWidgets.QDialog):
         layout.addLayout(buttons)
 
         style_all_combos(self)
-        initial_group = str(self._options.get("group", "primary") or "primary")
-        initial_refs = self._group_refs.get(initial_group, existing_refs or [])
-        self._preload(initial_refs or [])
+        self._preload(existing_refs or [])
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(150)
         self._timer.timeout.connect(self._poll)
@@ -553,17 +550,6 @@ class ContourSelectionBar(QtWidgets.QDialog):
             return [r for r in rows if r["kind"] in ("closed", "open", "edge")]
         return rows
 
-    def _on_target_changed(self, *_args: Any) -> None:
-        if self.target_combo is None:
-            return
-        target = str(self.target_combo.currentData() or "primary")
-        if self.auto_walls_check is not None:
-            self.auto_walls_check.setVisible(target == "wall_geometry")
-        self._preload(self._group_refs.get(target, []) or [])
-        self._last_raw_key = None
-        self._last_emitted = []
-        self._poll(force=True)
-
     def _poll(self, force: bool = False) -> None:
         raw = self._raw_selected_refs()
         key = tuple(tuple(r) for r in raw)
@@ -617,13 +603,8 @@ class ContourSelectionBar(QtWidgets.QDialog):
             if combo is not None:
                 res[key] = str(combo.currentData() or "")
         res["selection_mode"] = str(self.mode_combo.currentData() or "all")
-        if self.target_combo is not None:
-            res["group"] = str(self.target_combo.currentData() or "primary")
-        else:
-            res["group"] = str(self._options.get("group", "primary") or "primary")
-        if self.auto_walls_check is not None:
-            res["auto_walls"] = bool(self.auto_walls_check.isChecked())
-        elif "auto_walls" in self._options:
+        res["group"] = str(self._options.get("group", "primary") or "primary")
+        if "auto_walls" in self._options:
             res["auto_walls"] = bool(self._options.get("auto_walls"))
         return res
 
@@ -750,8 +731,34 @@ class OperationDialog(QtWidgets.QDialog):
         self._ensure_tooltips()
         style_all_combos(self)
         self._load_initial()
+        self._refresh_header_title()
         self._loading = False
         self._on_changed()
+
+    def _refresh_header_title(self) -> None:
+        """Mostra o tipo real da operação no cabeçalho e na barra de título."""
+        try:
+            kind = str(self.kind_combo.currentData() or self._initial_kind or operations.DEFAULT_OPERATION_KIND)
+        except Exception:
+            kind = str(self._initial_kind or operations.DEFAULT_OPERATION_KIND)
+        type_label = operations.op_type_label(kind)
+        state = "Nova operação" if self._op is None else "Editando operação"
+        try:
+            self.title_label.setText(type_label)
+            self.subtitle_label.setText(
+                f"{state} · Ferramenta, geometria, alturas, passes e ligações no mesmo painel."
+            )
+        except Exception:
+            pass
+        try:
+            self.setWindowTitle(f"Fcam — {type_label}")
+        except Exception:
+            pass
+        try:
+            spec = operations.OP_TYPES.get(kind, {}) or {}
+            self.setWindowIcon(QtGui.QIcon(icon_path(str(spec.get("icon", "fcam_operation")))))
+        except Exception:
+            pass
 
     # ====================================================== ciclo modal + seleção
     def exec_(self) -> int:
@@ -824,6 +831,8 @@ class OperationDialog(QtWidgets.QDialog):
                 "check": "Selecione faces, corpos ou contornos a EVITAR (fixação, garras, ilhas de segurança).",
                 "trim_boundary": "Selecione o contorno fechado que RESTRINGE (limita) a região usinável.",
             }
+            if target == "check":
+                return ("Selecionar geometrias a evitar (Check)", hints["check"])
             return (f"Selecionar {EXTRA_GEOMETRY_GROUPS[target].split(' (')[0]}", hints.get(target, "Selecione a geometria."))
         if getattr(self, "_select_target", "contour") == "stock_boundary":
             return (
@@ -847,6 +856,22 @@ class OperationDialog(QtWidgets.QDialog):
                 "Selecionar cavidade",
                 "Clique na face do fundo da cavidade (os furos/contornos internos viram ilhas), em um sketch fechado "
                 "ou nas arestas de um contorno fechado. Gire e dê zoom à vontade; depois clique em “Concluir seleção”.",
+            )
+        if kind == "mill_adaptive":
+            if hasattr(self, "boundary_side_combo"):
+                side = str(self.boundary_side_combo.currentData() or "inside")
+            else:
+                side = str(self._options.get("boundary_side", "inside") or "inside")
+            if side == "outside":
+                return (
+                    "Selecionar perfil externo (Adaptive)",
+                    "Fora da área: selecione o contorno externo/inferior, face ou sketch que será a ilha protegida; "
+                    "o Adaptive limpa o bruto ao redor dentro da fronteira do estoque. Use Ctrl para vários.",
+                )
+            return (
+                "Selecionar bolsão (Adaptive)",
+                "Dentro da área: selecione a face ou as arestas do bolsão a desbastar. Furos e contornos internos "
+                "viram ilhas protegidas (sem mergulhar no furo). Use Ctrl para várias arestas.",
             )
         return (
             "Selecionar contorno",
@@ -889,7 +914,6 @@ class OperationDialog(QtWidgets.QDialog):
             target = str(getattr(self, "_select_target", "contour") or "contour")
             if target not in EXTRA_GEOMETRY_GROUPS:
                 target = "primary"
-            opts["extra_groups"] = True
             opts["group"] = target
             opts["group_refs"] = self._geometry_group_refs_map()
             opts["auto_walls"] = bool(self.extra_auto_walls_check.isChecked())
@@ -1025,6 +1049,23 @@ class OperationDialog(QtWidgets.QDialog):
                 else "Seleção vazia: fronteira do bruto continua automática.", "info",
             )
             return
+        rep_idx = getattr(self, "_extra_replace_index", None)
+        rep_group = getattr(self, "_extra_replace_group", None)
+        if rep_idx is not None and rep_group == "primary":
+            existing = self._selection_refs()
+            clean = [[str(r[0]), str(r[1])] for r in (refs or [])
+                     if isinstance(r, (list, tuple)) and len(r) == 2]
+            if clean:
+                if 0 <= int(rep_idx) < len(existing):
+                    existing[int(rep_idx)] = clean[0]
+                else:
+                    existing.append(clean[0])
+            else:
+                if 0 <= int(rep_idx) < len(existing):
+                    existing.pop(int(rep_idx))
+            self._extra_replace_index = None
+            self._extra_replace_group = None
+            refs = existing
         if not refs:
             self._set_status("Nenhuma face, sketch ou aresta foi selecionada. Repita a seleção no modelo.", "warn")
             self._on_changed()
@@ -1403,38 +1444,68 @@ class OperationDialog(QtWidgets.QDialog):
         pb_layout.addWidget(self.clear_pocket_boundary_btn)
         layout.addWidget(self.pocket_boundary_widget)
 
-        info = QtWidgets.QFrame()
-        info.setStyleSheet("QFrame { background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; }")
-        info_layout = QtWidgets.QVBoxLayout(info)
-        info_layout.setContentsMargins(12, 10, 12, 10)
-        info_layout.setSpacing(6)
-        info_title = QtWidgets.QLabel("CONTORNO SELECIONADO")
-        info_title.setObjectName("Section")
-        info_layout.addWidget(info_title)
-        self.contour_list = QtWidgets.QListWidget()
-        self.contour_list.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
-        self.contour_list.setMinimumHeight(82)
-        self.contour_list.setMaximumHeight(120)
-        info_layout.addWidget(self.contour_list)
-        buttons = QtWidgets.QHBoxLayout()
-        buttons.setSpacing(8)
-        self.select_contour_btn = QtWidgets.QPushButton("Selecionar no modelo")
-        self.select_contour_btn.setIcon(QtGui.QIcon(icon_path("mill_contour")))
-        self.select_contour_btn.setToolTip("Abre a seleção no viewport 3D do FreeCAD; escolha as arestas de um laço fechado e conclua.")
-        self.select_contour_btn.clicked.connect(self._on_select_contour_button)
-        buttons.addWidget(self.select_contour_btn)
-        self.clear_contour_btn = QtWidgets.QPushButton("Limpar")
-        self.clear_contour_btn.setToolTip("Remover o contorno selecionado desta operação")
-        self.clear_contour_btn.clicked.connect(self._on_clear_contour)
-        buttons.addWidget(self.clear_contour_btn)
-        buttons.addStretch(1)
-        info_layout.addLayout(buttons)
+        # Cartão 1 — Geometrias para usinar (principal + Cut Area / Paredes / Trim).
+        self.extra_geometry_widget = QtWidgets.QFrame()
+        self.extra_geometry_widget.setObjectName("MachiningGeometryCard")
+        self.extra_geometry_widget.setStyleSheet(
+            "QFrame#MachiningGeometryCard { background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; }"
+        )
+        extra_layout = QtWidgets.QVBoxLayout(self.extra_geometry_widget)
+        extra_layout.setContentsMargins(10, 8, 10, 8)
+        extra_layout.setSpacing(5)
+        extra_title = QtWidgets.QLabel("GEOMETRIAS PARA USINAR")
+        extra_title.setObjectName("Section")
+        extra_layout.addWidget(extra_title)
+        extra_row = QtWidgets.QHBoxLayout()
+        extra_row.setSpacing(6)
+        self.extra_group_combo = QtWidgets.QComboBox()
+        self.extra_group_combo.addItem("Geometria principal (contorno / face)", "primary")
+        for key in MACHINING_EXTRA_KEYS:
+            self.extra_group_combo.addItem(EXTRA_GEOMETRY_GROUPS[key], key)
+        self.extra_group_combo.currentIndexChanged.connect(self._on_extra_group_changed)
+        extra_row.addWidget(self.extra_group_combo, 1)
+        self.extra_select_btn = QtWidgets.QPushButton("Selecionar…")
+        self.extra_select_btn.setIcon(QtGui.QIcon(icon_path("mill_contour")))
+        self.extra_select_btn.setToolTip("Seleciona no modelo a geometria do tipo escolhido acima (usinar).")
+        self.extra_select_btn.clicked.connect(self._on_machining_select_clicked)
+        extra_row.addWidget(self.extra_select_btn)
+        self.extra_clear_btn = QtWidgets.QPushButton("Limpar")
+        self.extra_clear_btn.setToolTip("Remover a geometria do tipo escolhido acima.")
+        self.extra_clear_btn.clicked.connect(self._on_machining_clear_clicked)
+        extra_row.addWidget(self.extra_clear_btn)
+        extra_layout.addLayout(extra_row)
+        self.extra_auto_walls_check = QtWidgets.QCheckBox("Walls automáticas (faces adjacentes à Cut Area)")
+        self.extra_auto_walls_check.setChecked(True)
+        self.extra_auto_walls_check.setToolTip("Detecta as faces de parede adjacentes à área de corte (Cut Area).")
+        extra_layout.addWidget(self.extra_auto_walls_check)
+        self.extra_geometry_list = QtWidgets.QListWidget()
+        self.extra_geometry_list.setMinimumHeight(54)
+        self.extra_geometry_list.setMaximumHeight(88)
+        self.extra_geometry_list.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.extra_geometry_list.itemSelectionChanged.connect(self._on_geometry_item_selection_changed)
+        extra_layout.addWidget(self.extra_geometry_list)
+        item_btns = QtWidgets.QHBoxLayout()
+        item_btns.setSpacing(6)
+        self.extra_remove_item_btn = QtWidgets.QPushButton("Remover item")
+        self.extra_remove_item_btn.setToolTip("Remover o item marcado na lista de geometrias para usinar.")
+        self.extra_remove_item_btn.clicked.connect(self._on_remove_machining_item)
+        item_btns.addWidget(self.extra_remove_item_btn)
+        self.extra_replace_item_btn = QtWidgets.QPushButton("Substituir item…")
+        self.extra_replace_item_btn.setToolTip("Escolher outra geometria no modelo para substituir o item marcado.")
+        self.extra_replace_item_btn.clicked.connect(self._on_replace_machining_item)
+        item_btns.addWidget(self.extra_replace_item_btn)
+        item_btns.addStretch(1)
+        extra_layout.addLayout(item_btns)
         self.geometry_info = QtWidgets.QLabel("")
         self.geometry_info.setWordWrap(True)
         self.geometry_info.setStyleSheet("color:#33475E;")
-        info_layout.addWidget(self.geometry_info)
-        self._geometry_info_frame = info
-        layout.addWidget(info)
+        extra_layout.addWidget(self.geometry_info)
+        layout.addWidget(self.extra_geometry_widget)
+        # Compatibilidade de atributos usados por testes/outros trechos.
+        self._geometry_info_frame = self.extra_geometry_widget
+        self.select_contour_btn = self.extra_select_btn
+        self.clear_contour_btn = self.extra_clear_btn
+        self.contour_list = self.extra_geometry_list
         self.facear_info_label = QtWidgets.QLabel(
             "Facear usa geometria automática: o corte vai do topo do bruto até o topo do modelo, "
             "sem seleção obrigatória de faces. Ajuste direção do passe, passo lateral, sobremetal "
@@ -1445,54 +1516,49 @@ class OperationDialog(QtWidgets.QDialog):
             "background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; padding:12px; color:#33475E;"
         )
         layout.addWidget(self.facear_info_label)
-        # Geometrias extras NX/Fusion: Cut Area, Wall Geometry, Check e Trim Boundary.
-        self.extra_geometry_widget = QtWidgets.QFrame()
-        self.extra_geometry_widget.setStyleSheet(
-            "QFrame { background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; }"
+        # Cartão 2 — Geometrias a evitar (Check / Avoid), separado da usinagem.
+        self.avoid_geometry_widget = QtWidgets.QFrame()
+        self.avoid_geometry_widget.setObjectName("AvoidGeometryCard")
+        self.avoid_geometry_widget.setStyleSheet(
+            "QFrame#AvoidGeometryCard { background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; }"
         )
-        extra_layout = QtWidgets.QVBoxLayout(self.extra_geometry_widget)
-        extra_layout.setContentsMargins(10, 8, 10, 8)
-        extra_layout.setSpacing(5)
-        extra_title = QtWidgets.QLabel("OUTRAS GEOMETRIAS (Cut Area / Paredes / Check / Trim)")
-        extra_title.setObjectName("Section")
-        extra_layout.addWidget(extra_title)
-        extra_row = QtWidgets.QHBoxLayout()
-        extra_row.setSpacing(6)
-        self.extra_group_combo = QtWidgets.QComboBox()
-        for key, label in EXTRA_GEOMETRY_GROUPS.items():
-            self.extra_group_combo.addItem(label, key)
-        self.extra_group_combo.currentIndexChanged.connect(self._on_extra_group_changed)
-        extra_row.addWidget(self.extra_group_combo, 1)
-        self.extra_select_btn = QtWidgets.QPushButton("Selecionar…")
-        self.extra_select_btn.setToolTip("Abre o seletor não modal para o grupo escolhido (Cut Area, Paredes, Check ou Trim).")
-        self.extra_select_btn.clicked.connect(self._on_select_extra_group)
-        extra_row.addWidget(self.extra_select_btn)
-        self.extra_clear_btn = QtWidgets.QPushButton("Limpar grupo")
-        self.extra_clear_btn.clicked.connect(self._on_extra_clear)
-        extra_row.addWidget(self.extra_clear_btn)
-        extra_layout.addLayout(extra_row)
-        self.extra_auto_walls_check = QtWidgets.QCheckBox("Walls automáticas (faces adjacentes à Cut Area)")
-        self.extra_auto_walls_check.setChecked(True)
-        self.extra_auto_walls_check.setToolTip("Como no NX Automatic Walls: detecta as faces de parede adjacentes à área de corte.")
-        extra_layout.addWidget(self.extra_auto_walls_check)
-        self.extra_geometry_list = QtWidgets.QListWidget()
-        self.extra_geometry_list.setMaximumHeight(96)
-        self.extra_geometry_list.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        self.extra_geometry_list.itemSelectionChanged.connect(self._on_extra_item_selection_changed)
-        extra_layout.addWidget(self.extra_geometry_list)
-        item_btns = QtWidgets.QHBoxLayout()
-        item_btns.setSpacing(6)
-        self.extra_remove_item_btn = QtWidgets.QPushButton("Remover item")
-        self.extra_remove_item_btn.setToolTip("Remover a seleção marcada na lista acima.")
-        self.extra_remove_item_btn.clicked.connect(self._on_remove_extra_item)
-        item_btns.addWidget(self.extra_remove_item_btn)
-        self.extra_replace_item_btn = QtWidgets.QPushButton("Substituir item…")
-        self.extra_replace_item_btn.setToolTip("Escolher outra geometria no modelo para substituir o item marcado.")
-        self.extra_replace_item_btn.clicked.connect(self._on_replace_extra_item)
-        item_btns.addWidget(self.extra_replace_item_btn)
-        item_btns.addStretch(1)
-        extra_layout.addLayout(item_btns)
-        layout.addWidget(self.extra_geometry_widget)
+        avoid_layout = QtWidgets.QVBoxLayout(self.avoid_geometry_widget)
+        avoid_layout.setContentsMargins(10, 8, 10, 8)
+        avoid_layout.setSpacing(5)
+        avoid_title = QtWidgets.QLabel("GEOMETRIAS A EVITAR (Check / Avoid)")
+        avoid_title.setObjectName("Section")
+        avoid_layout.addWidget(avoid_title)
+        avoid_row = QtWidgets.QHBoxLayout()
+        avoid_row.setSpacing(6)
+        self.avoid_select_btn = QtWidgets.QPushButton("Selecionar geometrias a evitar…")
+        self.avoid_select_btn.setIcon(QtGui.QIcon(icon_path("mill_contour")))
+        self.avoid_select_btn.setToolTip("Seleciona faces, corpos ou contornos que a ferramenta deve EVITAR.")
+        self.avoid_select_btn.clicked.connect(self._on_avoid_select_clicked)
+        avoid_row.addWidget(self.avoid_select_btn, 1)
+        self.avoid_clear_btn = QtWidgets.QPushButton("Limpar")
+        self.avoid_clear_btn.setToolTip("Remover todas as geometrias a evitar desta operação.")
+        self.avoid_clear_btn.clicked.connect(self._on_avoid_clear_clicked)
+        avoid_row.addWidget(self.avoid_clear_btn)
+        avoid_layout.addLayout(avoid_row)
+        self.avoid_geometry_list = QtWidgets.QListWidget()
+        self.avoid_geometry_list.setMinimumHeight(42)
+        self.avoid_geometry_list.setMaximumHeight(56)
+        self.avoid_geometry_list.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.avoid_geometry_list.itemSelectionChanged.connect(self._on_avoid_item_selection_changed)
+        avoid_layout.addWidget(self.avoid_geometry_list)
+        avoid_item_btns = QtWidgets.QHBoxLayout()
+        avoid_item_btns.setSpacing(6)
+        self.avoid_remove_item_btn = QtWidgets.QPushButton("Remover item")
+        self.avoid_remove_item_btn.setToolTip("Remover o item marcado da lista de geometrias a evitar.")
+        self.avoid_remove_item_btn.clicked.connect(self._on_remove_avoid_item)
+        avoid_item_btns.addWidget(self.avoid_remove_item_btn)
+        self.avoid_replace_item_btn = QtWidgets.QPushButton("Substituir item…")
+        self.avoid_replace_item_btn.setToolTip("Escolher outra geometria no modelo para substituir o item marcado.")
+        self.avoid_replace_item_btn.clicked.connect(self._on_replace_avoid_item)
+        avoid_item_btns.addWidget(self.avoid_replace_item_btn)
+        avoid_item_btns.addStretch(1)
+        avoid_layout.addLayout(avoid_item_btns)
+        layout.addWidget(self.avoid_geometry_widget)
         # E6: ponto de sincronismo dos 4 eixos escolhido no modelo.
         self.wire_sync_widget = QtWidgets.QWidget()
         sync_layout = QtWidgets.QHBoxLayout(self.wire_sync_widget)
@@ -1535,7 +1601,20 @@ class OperationDialog(QtWidgets.QDialog):
         trim_layout.addWidget(self.lathe_trim_clear_btn)
         layout.addWidget(self.lathe_trim_widget)
         layout.addStretch(1)
-        self.tabs.addTab(page, "Geometria")
+        geom_scroll = QtWidgets.QScrollArea()
+        geom_scroll.setObjectName("GeometryScroll")
+        geom_scroll.setWidgetResizable(True)
+        geom_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        geom_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        geom_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        page.setStyleSheet("background: transparent;")
+        geom_scroll.setWidget(page)
+        geom_outer = QtWidgets.QWidget()
+        geom_outer_layout = QtWidgets.QVBoxLayout(geom_outer)
+        geom_outer_layout.setContentsMargins(0, 0, 0, 0)
+        geom_outer_layout.setSpacing(0)
+        geom_outer_layout.addWidget(geom_scroll)
+        self.tabs.addTab(geom_outer, "Geometria")
 
     def _build_heights_tab(self) -> None:
         page = QtWidgets.QWidget()
@@ -1746,8 +1825,11 @@ class OperationDialog(QtWidgets.QDialog):
         self.engrave_width_spin.setToolTip("Largura da gravação em V (0 = não limita pela ponta da ferramenta).")
         form.addRow("Largura do Engrave", self.engrave_width_spin)
         self.adaptive_load_spin = self._spin(1.0, 90.0, 1, 5.0, " %")
-        self.adaptive_load_spin.setToolTip("Carga radial constante do Adaptive em % do diâmetro da ferramenta.")
-        form.addRow("Carga radial (Adaptive)", self.adaptive_load_spin)
+        self.adaptive_load_spin.setToolTip(
+            "Optimal Load: engajamento radial máximo constante do Adaptive em % do diâmetro da ferramenta. "
+            "Para desbaste, o típico é 10–30% do Ø (0,1–0,3 × D), conforme material e rigidez."
+        )
+        form.addRow("Carga radial (Optimal Load)", self.adaptive_load_spin)
         # --- Parâmetros 3D e de torneamento (campos próprios por estratégia)
         self.stock_3d_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
         self.stock_3d_spin.setToolTip("Sobremetal 3D (mesmo valor em XY e Z).")
@@ -3114,6 +3196,7 @@ class OperationDialog(QtWidgets.QDialog):
             self.name_edit.blockSignals(True)
             self.name_edit.setText(self._auto_name)
             self.name_edit.blockSignals(False)
+        self._refresh_header_title()
         self._on_changed()
 
     def _on_boundary_mode_changed(self, *_args: Any) -> None:
@@ -3573,10 +3656,30 @@ class OperationDialog(QtWidgets.QDialog):
                 selected.append(hole)
         return selected, d_min, d_max, valid
 
+    def _ref_display_text(self, ref: list[str]) -> tuple[str, bool]:
+        obj_name, sub = str(ref[0]), str(ref[1])
+        obj = self._doc.getObject(obj_name) if hasattr(self._doc, "getObject") else None
+        if obj is None:
+            return f"{obj_name}  ·  {sub}  (referência perdida)", False
+        nm = str(getattr(obj, "Label", obj_name))
+        return (nm if sub == "Sketch" else f"{nm}  ·  {sub}"), True
+
     def _refresh_geometry_list(self) -> None:
-        if not hasattr(self, "contour_list"):
+        self._fill_machining_geometry_list()
+        self._fill_avoid_geometry_list()
+        self._update_geometry_info()
+
+    def _refresh_extra_geometry_list(self) -> None:
+        # Mantido como alias: atualiza as duas listas sem reentrar em _update_geometry_info.
+        self._fill_machining_geometry_list()
+        self._fill_avoid_geometry_list()
+
+    def _fill_machining_geometry_list(self) -> None:
+        if not hasattr(self, "extra_geometry_list"):
             return
-        self.contour_list.clear()
+        list_w = self.extra_geometry_list
+        list_w.blockSignals(True)
+        list_w.clear()
         kind = self._kind()
         if kind == "mill_drill":
             refs = self._selection_refs()
@@ -3584,17 +3687,17 @@ class OperationDialog(QtWidgets.QDialog):
             if not refs:
                 item = QtWidgets.QListWidgetItem("Nenhuma face ou aresta selecionada para furação")
                 item.setForeground(QtGui.QColor("#77889B"))
-                self.contour_list.addItem(item)
+                list_w.addItem(item)
             elif not all_holes:
                 item = QtWidgets.QListWidgetItem("Nenhum furo detectado na seleção (use face com furos internos ou aresta circular)")
                 item.setForeground(QtGui.QColor("#A15C00"))
-                self.contour_list.addItem(item)
+                list_w.addItem(item)
             elif not selected:
                 item = QtWidgets.QListWidgetItem(
                     f"Nenhum furo na faixa Ø {d_min:.2f}–Ø {d_max:.2f} mm ({len(all_holes)} detectado(s))"
                 )
                 item.setForeground(QtGui.QColor("#A15C00"))
-                self.contour_list.addItem(item)
+                list_w.addItem(item)
             else:
                 ctx = self._stock_context()
                 ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
@@ -3608,26 +3711,85 @@ class OperationDialog(QtWidgets.QDialog):
                             text += f"   ({hole.get('label')})"
                     except (TypeError, ValueError):
                         text = str(hole)
-                    self.contour_list.addItem(QtWidgets.QListWidgetItem(text))
-            self._update_geometry_info()
+                    list_w.addItem(QtWidgets.QListWidgetItem(text))
+            list_w.blockSignals(False)
+            group = str(self.extra_group_combo.currentData() or "primary") if hasattr(self, "extra_group_combo") else "primary"
+            has = bool(refs) or bool(self._geometry.get("holes"))
+            if hasattr(self, "extra_clear_btn"):
+                self.extra_clear_btn.setEnabled(bool(has))
+            if hasattr(self, "extra_auto_walls_check"):
+                self.extra_auto_walls_check.setVisible(False)
+            self._on_geometry_item_selection_changed()
             return
 
-        refs = self._contour_refs()
-        if not refs:
+        count = 0
+        # Geometria principal
+        for idx, ref in enumerate(self._contour_refs()):
+            target, ok = self._ref_display_text(ref)
+            item = QtWidgets.QListWidgetItem(f"Principal: {target}")
+            if not ok:
+                item.setForeground(QtGui.QColor("#C0273A"))
+            item.setData(QtCore.Qt.UserRole, ("primary", idx, [ref[0], ref[1]]))
+            list_w.addItem(item)
+            count += 1
+        # Geometrias extras de usinagem (Cut Area / Paredes / Trim); Check fica no outro cartão.
+        for key in MACHINING_EXTRA_KEYS:
+            refs = self._extra_group_refs(key)
+            block = self._geometry.get(key) if isinstance(self._geometry, dict) else None
+            auto = bool(block.get("auto")) if isinstance(block, dict) else False
+            short = EXTRA_GEOMETRY_GROUPS[key].split(" (")[0]
+            for idx, ref in enumerate(refs):
+                target, ok = self._ref_display_text(ref)
+                item = QtWidgets.QListWidgetItem(f"{short}: {target}")
+                if not ok:
+                    item.setForeground(QtGui.QColor("#C0273A"))
+                item.setData(QtCore.Qt.UserRole, (key, idx, [ref[0], ref[1]]))
+                list_w.addItem(item)
+                count += 1
+            if auto and not refs:
+                item = QtWidgets.QListWidgetItem(f"{short}: automáticas (use Cut Area)")
+                item.setForeground(QtGui.QColor("#77889B"))
+                list_w.addItem(item)
+        if count == 0:
             item = QtWidgets.QListWidgetItem("Nenhuma geometria selecionada")
             item.setForeground(QtGui.QColor("#77889B"))
-            self.contour_list.addItem(item)
+            list_w.addItem(item)
+        list_w.blockSignals(False)
+        group = str(self.extra_group_combo.currentData() or "primary") if hasattr(self, "extra_group_combo") else "primary"
+        if group == "primary":
+            has = bool(self._selection_refs())
         else:
-            for obj_name, sub in refs:
-                obj = self._doc.getObject(obj_name) if hasattr(self._doc, "getObject") else None
-                if obj is None:
-                    item = QtWidgets.QListWidgetItem(f"{obj_name}  ·  {sub}  (referência perdida)")
-                    item.setForeground(QtGui.QColor("#C0273A"))
-                else:
-                    item = QtWidgets.QListWidgetItem(f"{obj.Label}  ·  {sub}")
-                self.contour_list.addItem(item)
-        self._refresh_extra_geometry_list()
-        self._update_geometry_info()
+            block = self._geometry.get(group) if isinstance(self._geometry, dict) else None
+            auto = bool(block.get("auto")) if isinstance(block, dict) else False
+            has = bool(self._extra_group_refs(group)) or (group == "wall_geometry" and auto)
+        if hasattr(self, "extra_clear_btn"):
+            self.extra_clear_btn.setEnabled(bool(has))
+        if hasattr(self, "extra_auto_walls_check"):
+            self.extra_auto_walls_check.setVisible(group == "wall_geometry")
+        self._on_geometry_item_selection_changed()
+
+    def _fill_avoid_geometry_list(self) -> None:
+        if not hasattr(self, "avoid_geometry_list"):
+            return
+        list_w = self.avoid_geometry_list
+        list_w.blockSignals(True)
+        list_w.clear()
+        refs = self._extra_group_refs("check")
+        for idx, ref in enumerate(refs):
+            target, ok = self._ref_display_text(ref)
+            item = QtWidgets.QListWidgetItem(f"Check: {target}")
+            if not ok:
+                item.setForeground(QtGui.QColor("#C0273A"))
+            item.setData(QtCore.Qt.UserRole, ("check", idx, [ref[0], ref[1]]))
+            list_w.addItem(item)
+        if not refs:
+            item = QtWidgets.QListWidgetItem("Nenhuma geometria a evitar definida")
+            item.setForeground(QtGui.QColor("#77889B"))
+            list_w.addItem(item)
+        list_w.blockSignals(False)
+        if hasattr(self, "avoid_clear_btn"):
+            self.avoid_clear_btn.setEnabled(bool(refs))
+        self._on_avoid_item_selection_changed()
 
     def _geometry_info_text(self) -> str:
         kind = self._kind()
@@ -3684,6 +3846,7 @@ class OperationDialog(QtWidgets.QDialog):
         hints = {
             "mill_chamfer_2d": "Selecione a face, o sketch fechado ou as arestas do contorno a chanfrar (mesma base do Contorno 2D, com offset da ponta da ferramenta).",
             "mill_pocket_2d": "Selecione a face do fundo da cavidade (os furos internos e contornos fechados dentro dela viram ilhas) ou um sketch/contorno fechado.",
+            "mill_adaptive": "Adaptive 2D: escolha o tipo em “Geometrias para usinar” e selecione face, arestas ou contorno. Dentro da área, furos internos viram ilhas protegidas; fora da área, a face/contorno é a ilha protegida e o bruto ao redor é desbastado. Use o cartão “Geometrias a evitar” para regiões proibidas.",
             "mill_slot": "Selecione as arestas do canal (abertas ou fechadas) ou um sketch do canal.",
         }
         refs = self._contour_refs()
@@ -3886,11 +4049,10 @@ class OperationDialog(QtWidgets.QDialog):
             if show_sync:
                 self._refresh_wire_sync_label()
         if hasattr(self, "extra_geometry_widget"):
-            show_extra = supports_extra_geometry(kind)
-            self.extra_geometry_widget.setVisible(show_extra)
-            if show_extra:
-                self._populate_extra_groups()
-                self._refresh_extra_geometry_list()
+            self.extra_geometry_widget.setVisible(True)
+            self._populate_extra_groups()
+        if hasattr(self, "avoid_geometry_widget"):
+            self.avoid_geometry_widget.setVisible("check" in extra_groups_for_kind(kind))
         self._update_arrow_button()
 
     def _update_geometry_info(self, *_args: Any) -> None:
@@ -3900,8 +4062,6 @@ class OperationDialog(QtWidgets.QDialog):
         if hasattr(self, "geometry_info"):
             self.geometry_info.setText(self._geometry_info_text())
         facear_selection = kind == "mill_face" and str(self.boundary_mode_combo.currentData()) == "selection"
-        if hasattr(self, "_geometry_info_frame"):
-            self._geometry_info_frame.setVisible(kind != "mill_face" or facear_selection)
         if hasattr(self, "facear_info_label"):
             self.facear_info_label.setVisible(kind == "mill_face" and not facear_selection)
             if kind == "mill_face" and facear_selection:
@@ -3916,14 +4076,13 @@ class OperationDialog(QtWidgets.QDialog):
                     "Para limitar a uma região, escolha Fronteira = Seleção."
                 )
         if hasattr(self, "select_contour_btn"):
-            self.select_contour_btn.setEnabled((kind in MILLING_KINDS or kind.startswith("wire_")) and (kind != "mill_face" or facear_selection))
+            self.select_contour_btn.setEnabled(bool(kind in MILLING_KINDS or kind.startswith("wire_")))
             if is_drill:
                 self.select_contour_btn.setText("Selecionar faces / furos…")
             elif kind == "mill_pocket_2d":
                 self.select_contour_btn.setText("Selecionar face do fundo / contorno…")
             else:
-                self.select_contour_btn.setText("Selecionar no modelo")
-            self.clear_contour_btn.setEnabled(bool(has_geometry))
+                self.select_contour_btn.setText("Selecionar…")
             self.contour_list.setEnabled(True)
         if hasattr(self, "diameter_filter_widget"):
             self.diameter_filter_widget.setVisible(is_drill)
@@ -4364,24 +4523,39 @@ class OperationDialog(QtWidgets.QDialog):
     def _populate_extra_groups(self) -> None:
         if not hasattr(self, "extra_group_combo"):
             return
-        groups = extra_groups_for_kind(self._kind())
+        kind = self._kind()
+        groups = machining_groups_for_kind(kind)
         cur = str(self.extra_group_combo.currentData() or "")
         self.extra_group_combo.blockSignals(True)
         self.extra_group_combo.clear()
+        self.extra_group_combo.addItem("Geometria principal (contorno / face)", "primary")
         for key in groups:
             self.extra_group_combo.addItem(EXTRA_GEOMETRY_GROUPS[key], key)
-        if groups:
-            idx = self.extra_group_combo.findData(cur)
-            self.extra_group_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        desired = cur
+        if desired and self.extra_group_combo.findData(desired) < 0:
+            desired = ""
+        if not desired:
+            desired = "primary"
+        if kind == "mill_face" and cur in ("", "primary") and self.extra_group_combo.findData("cut_area") >= 0:
+            desired = "cut_area"
+        idx = self.extra_group_combo.findData(desired)
+        self.extra_group_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self.extra_group_combo.blockSignals(False)
-        key = str(self.extra_group_combo.currentData() or "")
+        self.extra_group_combo.setVisible(bool(groups))
+        key = str(self.extra_group_combo.currentData() or "primary")
         if hasattr(self, "extra_auto_walls_check"):
             self.extra_auto_walls_check.setVisible(key == "wall_geometry")
+        if hasattr(self, "avoid_geometry_widget"):
+            self.avoid_geometry_widget.setVisible("check" in extra_groups_for_kind(kind))
+        self._fill_machining_geometry_list()
+        self._fill_avoid_geometry_list()
 
     def _on_extra_group_changed(self, *_args: Any) -> None:
-        key = str(self.extra_group_combo.currentData() or "cut_area")
-        self.extra_auto_walls_check.setVisible(key == "wall_geometry")
-        self._refresh_extra_geometry_list()
+        key = str(self.extra_group_combo.currentData() or "primary")
+        if hasattr(self, "extra_auto_walls_check"):
+            self.extra_auto_walls_check.setVisible(key == "wall_geometry")
+        self._fill_machining_geometry_list()
+        self._fill_avoid_geometry_list()
 
     def _extra_group_refs(self, group: str) -> list[list[str]]:
         if not isinstance(self._geometry, dict):
@@ -4394,45 +4568,10 @@ class OperationDialog(QtWidgets.QDialog):
                 out.append([str(ref[0]), str(ref[1])])
         return out
 
-    def _refresh_extra_geometry_list(self) -> None:
-        if not hasattr(self, "extra_geometry_list"):
-            return
-        self.extra_geometry_list.blockSignals(True)
-        self.extra_geometry_list.clear()
-        count = 0
-        for key, label in EXTRA_GEOMETRY_GROUPS.items():
-            refs = self._extra_group_refs(key)
-            block = self._geometry.get(key) if isinstance(self._geometry, dict) else None
-            auto = bool(block.get("auto")) if isinstance(block, dict) else False
-            for idx, ref in enumerate(refs):
-                obj_name, sub = ref
-                obj = self._doc.getObject(obj_name) if hasattr(self._doc, "getObject") else None
-                nm = str(getattr(obj, "Label", obj_name)) if obj is not None else obj_name
-                target = nm if sub == "Sketch" else f"{nm} · {sub}"
-                item = QtWidgets.QListWidgetItem(f"{label.split(' (')[0]}: {target}")
-                item.setData(QtCore.Qt.UserRole, (key, idx, [obj_name, sub]))
-                self.extra_geometry_list.addItem(item)
-                count += 1
-            if auto and not refs:
-                item = QtWidgets.QListWidgetItem(f"{label.split(' (')[0]}: automáticas (use Cut Area)")
-                item.setForeground(QtGui.QColor("#77889B"))
-                self.extra_geometry_list.addItem(item)
-        if count == 0:
-            item = QtWidgets.QListWidgetItem("Nenhuma geometria extra definida")
-            item.setForeground(QtGui.QColor("#77889B"))
-            self.extra_geometry_list.addItem(item)
-        self.extra_geometry_list.blockSignals(False)
-        cur_key = str(self.extra_group_combo.currentData() or "cut_area")
-        self.extra_clear_btn.setEnabled(bool(self._extra_group_refs(cur_key)) or (
-            cur_key == "wall_geometry" and bool((self._geometry.get("wall_geometry") or {}).get("auto"))
-        ))
-        self.extra_auto_walls_check.setVisible(cur_key == "wall_geometry")
-        self._on_extra_item_selection_changed()
-
-    def _selected_extra_item(self) -> tuple[str, int, list[str]] | None:
-        if not hasattr(self, "extra_geometry_list"):
+    def _selected_item_in(self, list_widget: Any) -> tuple[str, int, list[str]] | None:
+        if list_widget is None:
             return None
-        item = self.extra_geometry_list.currentItem()
+        item = list_widget.currentItem()
         if item is None:
             return None
         data = item.data(QtCore.Qt.UserRole)
@@ -4443,9 +4582,22 @@ class OperationDialog(QtWidgets.QDialog):
         except Exception:
             return None
 
-    def _on_extra_item_selection_changed(self) -> None:
-        has_item = self._selected_extra_item() is not None
+    def _selected_extra_item(self) -> tuple[str, int, list[str]] | None:
+        return self._selected_item_in(getattr(self, "extra_geometry_list", None))
+
+    def _on_geometry_item_selection_changed(self) -> None:
+        has_item = self._selected_item_in(getattr(self, "extra_geometry_list", None)) is not None
         for attr in ("extra_remove_item_btn", "extra_replace_item_btn"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setEnabled(bool(has_item))
+
+    def _on_extra_item_selection_changed(self) -> None:
+        self._on_geometry_item_selection_changed()
+
+    def _on_avoid_item_selection_changed(self) -> None:
+        has_item = self._selected_item_in(getattr(self, "avoid_geometry_list", None)) is not None
+        for attr in ("avoid_remove_item_btn", "avoid_replace_item_btn"):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setEnabled(bool(has_item))
@@ -4453,66 +4605,128 @@ class OperationDialog(QtWidgets.QDialog):
     def _write_extra_group_refs(self, key: str, refs: list[list[str]]) -> None:
         if not isinstance(self._geometry, dict):
             self._geometry = {}
-        if not hasattr(self, "extra_auto_walls_check"):
-            old = self._geometry.get(key)
-            auto = bool(old.get("auto")) if isinstance(old, dict) else False
-        else:
-            old = self._geometry.get(key)
-            auto = bool(old.get("auto")) if isinstance(old, dict) else False
+        old = self._geometry.get(key)
+        auto = bool(old.get("auto")) if isinstance(old, dict) else False
         if refs or (key == "wall_geometry" and auto):
             self._geometry[key] = {"refs": [list(r) for r in refs], "auto": bool(auto and key == "wall_geometry")}
         else:
             self._geometry.pop(key, None)
 
-    def _on_remove_extra_item(self) -> None:
-        info = self._selected_extra_item()
+    def _remove_geometry_item_in(self, list_widget: Any) -> None:
+        info = self._selected_item_in(list_widget)
         if info is None:
             return
-        key, idx, _ref = info
-        refs = self._extra_group_refs(key)
-        if 0 <= idx < len(refs):
-            refs.pop(idx)
-        self._write_extra_group_refs(key, refs)
+        group, idx, _ref = info
+        if group == "primary":
+            refs = self._contour_refs()
+            if 0 <= idx < len(refs):
+                refs.pop(idx)
+            contour_cfg = self._geometry.get("contour") if isinstance(self._geometry, dict) else None
+            chain_mode = str(contour_cfg.get("chain_mode", "") or "") if isinstance(contour_cfg, dict) else ""
+            self._set_contour_refs(refs, chain_mode=("open" if chain_mode == "open" else None))
+            remaining = len(refs)
+            label = "Geometria principal"
+        else:
+            refs = self._extra_group_refs(group)
+            if 0 <= idx < len(refs):
+                refs.pop(idx)
+            self._write_extra_group_refs(group, refs)
+            remaining = len(refs)
+            label = EXTRA_GEOMETRY_GROUPS.get(group, group)
         self._extra_replace_index = None
         self._extra_replace_group = None
-        self._refresh_extra_geometry_list()
         self._refresh_geometry_list()
-        self._update_geometry_info()
         self._on_changed()
-        self._set_status(
-            f"{EXTRA_GEOMETRY_GROUPS[key]}: item removido; {len(refs)} restante(s).", "info"
-        )
+        self._set_status(f"{label}: item removido; {remaining} restante(s).", "info")
+
+    def _replace_geometry_item_in(self, list_widget: Any) -> None:
+        info = self._selected_item_in(list_widget)
+        if info is None:
+            return
+        group, idx, _ref = info
+        if group == "primary":
+            self._select_target = "contour"
+        else:
+            self._select_target = group
+        self._extra_replace_index = idx
+        self._extra_replace_group = group
+        try:
+            combo_group = "primary" if group == "primary" else group
+            j = self.extra_group_combo.findData(combo_group)
+            if j >= 0:
+                self.extra_group_combo.blockSignals(True)
+                self.extra_group_combo.setCurrentIndex(j)
+                self.extra_group_combo.blockSignals(False)
+        except Exception:
+            pass
+        self._on_select_contour()
+
+    def _on_remove_machining_item(self) -> None:
+        self._remove_geometry_item_in(getattr(self, "extra_geometry_list", None))
+
+    def _on_replace_machining_item(self) -> None:
+        self._replace_geometry_item_in(getattr(self, "extra_geometry_list", None))
+
+    def _on_remove_avoid_item(self) -> None:
+        self._remove_geometry_item_in(getattr(self, "avoid_geometry_list", None))
+
+    def _on_replace_avoid_item(self) -> None:
+        self._replace_geometry_item_in(getattr(self, "avoid_geometry_list", None))
+
+    def _on_remove_extra_item(self) -> None:
+        self._on_remove_machining_item()
 
     def _on_replace_extra_item(self) -> None:
-        info = self._selected_extra_item()
-        if info is None:
-            return
-        key, idx, _ref = info
-        self._select_target = key
-        self._extra_replace_index = idx
-        self._extra_replace_group = key
-        idx_combo = self.extra_group_combo.findData(key)
-        if idx_combo >= 0:
-            self.extra_group_combo.blockSignals(True)
-            self.extra_group_combo.setCurrentIndex(idx_combo)
-            self.extra_group_combo.blockSignals(False)
-        self._on_select_contour()
+        self._on_replace_machining_item()
 
-    def _on_select_extra_group(self) -> None:
-        self._select_target = str(self.extra_group_combo.currentData() or "cut_area")
+    def _current_machining_group(self) -> str:
+        if not hasattr(self, "extra_group_combo"):
+            return "primary"
+        return str(self.extra_group_combo.currentData() or "primary")
+
+    def _on_machining_select_clicked(self) -> None:
+        group = self._current_machining_group()
+        self._select_target = "contour" if group == "primary" else group
         self._extra_replace_index = None
         self._extra_replace_group = None
         self._on_select_contour()
 
-    def _on_extra_clear(self) -> None:
-        key = str(self.extra_group_combo.currentData() or "cut_area")
+    def _on_avoid_select_clicked(self) -> None:
+        self._select_target = "check"
+        self._extra_replace_index = None
+        self._extra_replace_group = None
+        self._on_select_contour()
+
+    def _clear_machining_group(self) -> None:
+        group = self._current_machining_group()
+        if group == "primary":
+            self._on_clear_contour()
+            return
         self._extra_replace_index = None
         self._extra_replace_group = None
         if isinstance(self._geometry, dict):
-            self._geometry.pop(key, None)
-        self._refresh_extra_geometry_list()
-        self._update_geometry_info()
+            self._geometry.pop(group, None)
+        self._refresh_geometry_list()
         self._on_changed()
+        self._set_status(f"{EXTRA_GEOMETRY_GROUPS.get(group, group)}: grupo limpo.", "info")
+
+    def _on_machining_clear_clicked(self) -> None:
+        self._clear_machining_group()
+
+    def _on_avoid_clear_clicked(self) -> None:
+        self._extra_replace_index = None
+        self._extra_replace_group = None
+        if isinstance(self._geometry, dict):
+            self._geometry.pop("check", None)
+        self._refresh_geometry_list()
+        self._on_changed()
+        self._set_status("Geometrias a evitar: grupo limpo.", "info")
+
+    def _on_select_extra_group(self) -> None:
+        self._on_machining_select_clicked()
+
+    def _on_extra_clear(self) -> None:
+        self._clear_machining_group()
 
     def _geometry_group_refs_map(self) -> dict[str, list[list[str]]]:
         out = {"primary": self._selection_refs()}

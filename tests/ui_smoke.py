@@ -944,7 +944,8 @@ def main_stage_ui():
         assert not dialog.side_combo.isVisible()
         assert not dialog.direction_combo.isVisible()
         assert not dialog.arrow_row_widget.isVisible()
-        assert not dialog._geometry_info_frame.isVisible()
+        assert dialog.extra_geometry_widget.isVisible()
+        assert dialog.extra_group_combo.currentData() == "cut_area"
         assert dialog.facear_info_label.isVisible()
         assert dialog.facear_info_label.text().startswith("Facear usa a fronteira do bruto")
         assert dialog.boundary_mode_combo.isVisible()
@@ -1432,15 +1433,19 @@ def main_p1_live_selection_and_linking_visibility():
                                        family="milling", freecad_gui=None)
             face_dlg.show(); face_dlg.tabs.setCurrentIndex(1); app.processEvents()
             assert face_dlg.extra_geometry_widget.isVisible()
+            assert face_dlg.avoid_geometry_widget.isVisible()
             keys = [face_dlg.extra_group_combo.itemData(i)
                     for i in range(face_dlg.extra_group_combo.count())]
-            assert keys == ["cut_area", "wall_geometry", "check", "trim_boundary"], keys
+            assert keys == ["primary", "cut_area", "wall_geometry", "trim_boundary"], keys
             face_dlg._apply_selected_contour_refs([["Bloco", "Face1"]], group="check")
             app.processEvents()
             assert face_dlg._extra_group_refs("check") == [["Bloco", "Face1"]]
-            txt = " | ".join(face_dlg.extra_geometry_list.item(i).text()
-                             for i in range(face_dlg.extra_geometry_list.count()))
-            assert "Check" in txt and "Bloco" in txt, txt
+            txt_mach = " | ".join(face_dlg.extra_geometry_list.item(i).text()
+                                  for i in range(face_dlg.extra_geometry_list.count()))
+            assert "Check" not in txt_mach, txt_mach
+            txt_avoid = " | ".join(face_dlg.avoid_geometry_list.item(i).text()
+                                   for i in range(face_dlg.avoid_geometry_list.count()))
+            assert "Check" in txt_avoid and "Bloco" in txt_avoid, txt_avoid
             face_dlg.tabs.setCurrentIndex(3); app.processEvents()
             assert face_dlg.blank_distance_spin.isVisible()
             assert face_dlg.floor_stock_spin.isVisible()
@@ -1735,23 +1740,26 @@ def main_tolerance_boundary_open_chain():
         de._apply_selected_contour_refs([refs_e2[0], refs_e2[1]], group="check")
         app.processEvents()
         assert de._extra_group_refs("check") == [refs_e2[0], refs_e2[1]]
-        check_items = [de.extra_geometry_list.item(i) for i in range(de.extra_geometry_list.count())
-                       if de.extra_geometry_list.item(i).data(QtCore.Qt.UserRole) is not None]
+        check_items = [de.avoid_geometry_list.item(i) for i in range(de.avoid_geometry_list.count())
+                       if de.avoid_geometry_list.item(i).data(QtCore.Qt.UserRole) is not None]
         assert len(check_items) == 2, len(check_items)
-        de.extra_geometry_list.setCurrentItem(check_items[0])
+        de.avoid_geometry_list.setCurrentItem(check_items[0])
         app.processEvents()
-        assert de.extra_remove_item_btn.isEnabled()
-        de._on_remove_extra_item()
+        assert de.avoid_remove_item_btn.isEnabled()
+        de._on_remove_avoid_item()
         app.processEvents()
         assert de._extra_group_refs("check") == [refs_e2[1]], de._extra_group_refs("check")
+        # Remover da lista de usinagem não deve afetar as geometrias a evitar.
+        assert all("Check" not in de.extra_geometry_list.item(i).text()
+                   for i in range(de.extra_geometry_list.count()))
         # Substituir o item restante: simula a escolha no modelo.
-        remaining_item = next(de.extra_geometry_list.item(i) for i in range(de.extra_geometry_list.count())
-                              if de.extra_geometry_list.item(i).data(QtCore.Qt.UserRole) is not None)
-        de.extra_geometry_list.setCurrentItem(remaining_item)
+        remaining_item = next(de.avoid_geometry_list.item(i) for i in range(de.avoid_geometry_list.count())
+                              if de.avoid_geometry_list.item(i).data(QtCore.Qt.UserRole) is not None)
+        de.avoid_geometry_list.setCurrentItem(remaining_item)
         orig_select = de._on_select_contour
         de._on_select_contour = lambda: None
         try:
-            de._on_replace_extra_item()
+            de._on_replace_avoid_item()
         finally:
             de._on_select_contour = orig_select
         assert de._extra_replace_index == 0 and de._extra_replace_group == "check"
@@ -1778,8 +1786,10 @@ def main_tolerance_boundary_open_chain():
         app.processEvents()
         assert re._extra_group_refs("check") == [refs_e2[2]], re._extra_group_refs("check")
         assert "Check" in " | ".join(
-            re.extra_geometry_list.item(i).text() for i in range(re.extra_geometry_list.count())
+            re.avoid_geometry_list.item(i).text() for i in range(re.avoid_geometry_list.count())
         )
+        assert all("Check" not in re.extra_geometry_list.item(i).text()
+                   for i in range(re.extra_geometry_list.count()))
         re.close()
         app.processEvents()
         # E7: editor de modelos de furação com vários passos e botão no painel.
@@ -1825,6 +1835,64 @@ def main_tolerance_boundary_open_chain():
         finally:
             de9.close()
             app.processEvents()
+        # E10: título com tipo da operação, cartões usinar/evitar e seletor sem combo duplicado.
+        ad = OperationDialog(doc, job, None, initial_kind="mill_adaptive", family="milling",
+                             freecad_gui=None)
+        ad.show(); ad.tabs.setCurrentIndex(1); app.processEvents()
+        try:
+            assert ad.title_label.text() == "Adaptive 2D", ad.title_label.text()
+            assert ad.windowTitle() == "Fcam — Adaptive 2D", ad.windowTitle()
+            assert "Nova operação" in ad.subtitle_label.text()
+            mkeys = [ad.extra_group_combo.itemData(i) for i in range(ad.extra_group_combo.count())]
+            assert mkeys == ["primary", "cut_area", "wall_geometry", "trim_boundary"], mkeys
+            assert ad.avoid_geometry_widget.isVisible()
+            assert "Optimal Load" in ad.adaptive_load_spin.toolTip()
+            ad._apply_selected_contour_refs([["Placa", "Face1"]], group="cut_area")
+            ad._apply_selected_contour_refs([["Placa", "Face2"]], group="check")
+            app.processEvents()
+            mach_txt = " | ".join(ad.extra_geometry_list.item(i).text()
+                                  for i in range(ad.extra_geometry_list.count()))
+            avoid_txt = " | ".join(ad.avoid_geometry_list.item(i).text()
+                                   for i in range(ad.avoid_geometry_list.count()))
+            assert "Cut Area" in mach_txt and "Check" not in mach_txt, mach_txt
+            assert "Check" in avoid_txt and "Placa" in avoid_txt and "Cut Area" not in avoid_txt, avoid_txt
+            # Instruções específicas do Adaptive conforme o lado da boundary.
+            ad._select_target = "contour"
+            ad.boundary_side_combo.setCurrentIndex(ad.boundary_side_combo.findData("inside"))
+            app.processEvents()
+            _t, hint_in = ad._selection_bar_texts()
+            assert "bolsão" in hint_in.lower(), hint_in
+            ad.boundary_side_combo.setCurrentIndex(ad.boundary_side_combo.findData("outside"))
+            app.processEvents()
+            _t, hint_out = ad._selection_bar_texts()
+            assert "externo" in hint_out.lower() or "perfil" in hint_out.lower(), hint_out
+            # Trocar o tipo atualiza o título do painel/janela.
+            ad.kind_combo.setCurrentIndex(ad.kind_combo.findData("mill_pocket_2d"))
+            app.processEvents()
+            assert ad.title_label.text() == "Cavidade 2D", ad.title_label.text()
+            assert ad.windowTitle() == "Fcam — Cavidade 2D", ad.windowTitle()
+            # Seletor não duplica o combo "Grupo de geometria".
+            bar_a = ContourSelectionBar(
+                doc, [], parent=None,
+                freecad_gui=types.SimpleNamespace(Selection=None, getMainWindow=lambda: None),
+                kind="mill_adaptive", title="Selecionar Cut Area",
+                options={"group": "cut_area", "boundary_side": "inside", "direction": "climb",
+                         "extra_groups": True, "auto_walls": True},
+            )
+            bar_a.show(); app.processEvents()
+            assert bar_a.target_combo is None and bar_a.auto_walls_check is None
+            assert bar_a.selected_result()["group"] == "cut_area"
+            bar_a.close(); app.processEvents()
+        finally:
+            ad.close(); app.processEvents()
+        # Operação existente: título usa o tipo real da operação.
+        edit_face = OperationDialog(doc, job, op_e2, freecad_gui=None)
+        edit_face.show(); app.processEvents()
+        try:
+            assert edit_face.title_label.text() == "Facear"
+            assert "Editando operação" in edit_face.subtitle_label.text()
+        finally:
+            edit_face.close(); app.processEvents()
     finally:
         QtWidgets.QMessageBox.warning = orig_warning
         if doc.Name in App.listDocuments():
