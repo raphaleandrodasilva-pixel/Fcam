@@ -95,10 +95,19 @@ def _tool_setup(operation: Any) -> dict[str, Any]:
 def _spindle_lines(ts: dict[str, Any], force_rpm: int | None = None,
                    *, unit: str = "mm") -> list[str]:
     cd = ts["cd"]
+    mode = str(cd.get("speed_mode", "css") or "css").lower()
+    if mode not in ("css", "rpm"):
+        raise LathePostError(
+            f"Modo de velocidade do torno inválido: {cd.get('speed_mode')!r} (use 'css' ou 'rpm')."
+        )
     lines = [f"G50 S{int(cd['max_rpm'])}"]
     if force_rpm is not None:
         lines.append(f"G97 S{int(force_rpm)} M03")
-    elif cd["speed_mode"] == "rpm" and cd["rpm"] > 0:
+    elif mode == "rpm":
+        if cd["rpm"] <= 0:
+            raise LathePostError(
+                "Modo RPM fixo (G97) sem RPM configurado; informe o RPM ou use velocidade constante (G96)."
+            )
         lines.append(f"G97 S{int(cd['rpm'])} M03")
     else:
         speed = unit_util.surface_speed_to_unit(cd["surface_speed"], unit)

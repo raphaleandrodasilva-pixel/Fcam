@@ -395,3 +395,95 @@ class M1ThreadG76Test(M1UnitsTest):
             self.assertIn("G76 X8.16 Z-20.0 P920 Q300 F1.5", legacy)
         finally:
             App.closeDocument(doc.Name)
+
+
+class M1FeedModesTest(unittest.TestCase):
+    def test_lathe_g99_g96_g97_modes_and_invalid_speed_clear_error(self):
+        doc = App.newDocument("FcamM1LatheModes")
+        try:
+            c1 = Part.makeCylinder(20.0, 30.0, App.Vector(0, 0, -30.0))
+            model = doc.addObject("Part::Feature", "Eixo")
+            model.Shape = c1
+            doc.recompute()
+            job = camdoc.create_job(doc)
+            setup = camdoc.add_setup(doc, job, model=model, stock=(50.0, 50.0, 60.0))
+            setup.OperationType = "Turning"
+            setup.StockDiameter = 45.0
+            setup.StockLength = 55.0
+            setup.StockFaceOffset = 2.0
+            setup.ChuckPlane = -60.0
+            setup.SafeZ = 5.0
+            setup.SafeX = 26.0
+            doc.recompute()
+            tool = camdoc.add_tool(doc, lathe_tool_data(), job, setup=setup)
+            params = opp.default_parameters(tool.Proxy.get_tool_data(tool))
+            op = camdoc.add_operation(doc, "lathe_face", job=job, setup=setup,
+                                      tool=tool, parameters=params)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            text = post.fanuc_gcode(op)
+            self.assertIn("G21 G18 G40 G80 G99", text)
+            self.assertIn("G96 S180 M03", text)
+            self.assertIn("F0.2", text)
+            # Troca para G97 (RPM fixo) no dado de corte da ferramenta.
+            td = tool.Proxy.get_tool_data(tool)
+            td["cutting_data"][0]["speed_mode"] = "rpm"
+            td["cutting_data"][0]["rpm"] = 1200
+            tool.Proxy.apply_tool_data(tool, td)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            rpm_text = post.fanuc_gcode(op)
+            self.assertIn("G99", rpm_text)
+            self.assertIn("G97 S1200 M03", rpm_text)
+            self.assertNotIn("G96", rpm_text)
+            # Avanço por rotação continua em mm/rev (G99), e escala em G20.
+            td["cutting_data"][0]["feed_per_rev"] = 0.1
+            tool.Proxy.apply_tool_data(tool, td)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            mm = post.fanuc_gcode(op, unit="mm")
+            inch = post.fanuc_gcode(op, unit="in")
+            self.assertIn("F0.1", mm)
+            self.assertIn("F0.004", inch)
+            # RPM fixo zerado não vira G96 silenciosamente.
+            td["cutting_data"][0]["rpm"] = 0
+            tool.Proxy.apply_tool_data(tool, td)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            from fcam.lathe import post as lpost
+            with self.assertRaises(lpost.LathePostError) as ctx:
+                lpost.fanuc_lathe_gcode(op)
+            self.assertIn("G97", str(ctx.exception))
+            # Modo inválido também é bloqueado com mensagem clara.
+            td["cutting_data"][0]["speed_mode"] = "invalido"
+            td["cutting_data"][0]["rpm"] = 1000
+            tool.Proxy.apply_tool_data(tool, td)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            with self.assertRaises(lpost.LathePostError) as ctx2:
+                lpost.fanuc_lathe_gcode(op)
+            self.assertIn("modo de velocidade", str(ctx2.exception).lower())
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_mill_g94_feed_per_minute_and_wire_g94_consistency(self):
+        doc = App.newDocument("FcamM1MillModes")
+        try:
+            box = doc.addObject("Part::Feature", "Bloco")
+            box.Shape = Part.makeBox(60.0, 40.0, 10.0)
+            doc.recompute()
+            job = camdoc.create_job(doc)
+            setup = camdoc.add_setup(doc, job, model=box, stock=(64.0, 44.0, 12.0))
+            tool = camdoc.add_tool(doc, flat_tool(), job, setup=setup)
+            refs = []
+            for i, edge in enumerate(box.Shape.Edges):
+                zs = [v.Point.z for v in edge.Vertexes]
+                if zs and all(abs(z - 10.0) < 1e-6 for z in zs):
+                    refs.append(["Bloco", f"Edge{i + 1}"])
+            params = opp.default_parameters(tool.Proxy.get_tool_data(tool),
+                                            tpv.stock_context_for_setup(setup))
+            op = camdoc.add_operation(doc, "mill_contour_2d", job=job, setup=setup,
+                                      tool=tool, parameters=params)
+            op.Proxy.set_geometry(op, {"contour": {"refs": refs}})
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            g = post.fanuc_gcode(op)
+            self.assertIn("G94", g)
+            self.assertNotIn("G95", g)
+            self.assertIn("F600", g)  # 6000 RPM * 2 canais * 0,05 mm/dente
+        finally:
+            App.closeDocument(doc.Name)
