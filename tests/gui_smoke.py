@@ -378,13 +378,27 @@ try:
     objects_before = [o.Name for o in doc.Objects]
     verify_session = sim_verify.verify_position(ops[0], parent=window, ask_holder=False, install_events=True)
     assert verify_session.info_bar is not None
-    assert verify_session._widget is not None and verify_session._event_installed
-    mid = verify_session.project((5.0, 0.0, 5.0))
-    assert mid is not None, "projeção do percurso deveria funcionar no viewport"
-    assert 0 <= mid[0] <= verify_session._widget.width()
-    assert 0 <= mid[1] <= verify_session._widget.height()
-    assert verify_session.pick_at_screen(mid[0], mid[1])
-    assert abs(verify_session.current_world[0] - 5.0) < 0.5 and abs(verify_session.current_world[2] - 5.0) < 0.5
+    # Em ambiente sem viewport 3D (offscreen sem GL pode não criar ActiveView),
+    # o widget/clique não existem; com a vista gráfica presente, a projeção e o
+    # clique têm de funcionar (evita esconder regressão real do código).
+    has_graphics_view = False
+    try:
+        active_view = Gui.ActiveDocument.ActiveView if Gui.ActiveDocument is not None else None
+        has_graphics_view = active_view is not None and active_view.graphicsView() is not None
+    except Exception:
+        has_graphics_view = False
+    if has_graphics_view:
+        assert verify_session._widget is not None and verify_session._event_installed, (
+            "vista 3D disponível mas o widget/eventos do verificador não foram ligados"
+        )
+        mid = verify_session.project((5.0, 0.0, 5.0))
+        assert mid is not None, "projeção do percurso deveria funcionar no viewport"
+        assert 0 <= mid[0] <= verify_session._widget.width()
+        assert 0 <= mid[1] <= verify_session._widget.height()
+        assert verify_session.pick_at_screen(mid[0], mid[1])
+        assert abs(verify_session.current_world[0] - 5.0) < 0.5 and abs(verify_session.current_world[2] - 5.0) < 0.5
+    else:
+        assert verify_session._widget is None and not verify_session._event_installed
     verify_session.set_point(2)
     txt = verify_session.info_text()
     for expected in (ops[0].Label, "Ponto 3/", "Corte", "X", "Y", "Z", "F", "S", "Sem colisão"):

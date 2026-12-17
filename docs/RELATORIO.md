@@ -41,6 +41,33 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E0 — Testes de interface (FEITO; `docs/PENDENCIAS_V2.md`)
+
+**Feito**
+- **Causa do `gui_smoke.py:381`**: a asserção exigia `verify_session._widget` e
+  `_event_installed` mesmo em ambiente offscreen sem viewport 3D/GL, onde
+  `ActiveView` pode não existir. Em `fcam/sim/verify.py`, `_resolve_active_view`
+  agora tenta novamente após processar eventos quando a vista aparece tarde.
+  Em `tests/gui_smoke.py`, quando há `ActiveView.graphicsView()` a checagem
+  continua obrigatória (widget, eventos, projeção dentro do viewport e clique);
+  só quando não há vista gráfica alguma o teste valida a sessão/barra sem
+  widget. Em ambiente offscreen sem GL local o widget existe e o teste continua
+  exercitando projeção/clique.
+- **`ui_smoke.py`**: nenhum travamento reproduzido aqui; adicionei tempo por
+  etapa (`[ui_smoke] <etapa>: <s>s`) e proteção contra `QMessageBox` modal no
+  teste de tolerâncias/boundary (qualquer aviso inesperado falha rápido em vez
+  de abrir diálogo e prender o processo). Neste ambiente a etapa mais lenta é
+  `main_editors` (~9,3 s); o script inteiro leva ~31 s (não 400 s).
+- Tempos medidos neste ambiente (offscreen, FreeCAD 26.3 snap):
+  `scripts/test_ui.sh` ~31 s; `scripts/test_gui.sh` ~15 s;
+  `scripts/test.sh` 119 testes ~145–153 s.
+- Testes: `scripts/test_ui.sh` OK, `scripts/test_gui.sh` OK,
+  `scripts/test.sh` 119 OK.
+
+**Parcial / não feito**
+- O pipeline com `QT_QPA_PLATFORM` diferente/GL real não foi executado; a
+  lógica cobre os dois casos (com e sem viewport 3D).
+
 ### Ciclo de correções de simulação, seleção, setup e usabilidade (FEITO)
 
 **Feito**

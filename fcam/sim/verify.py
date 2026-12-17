@@ -61,10 +61,7 @@ class VerifyPositionSession(QtCore.QObject):
         self.stock_shape = simscene.stock_shape_for_setup(self.setup) if self.setup is not None else None
         self.view = view
         if self.view is None:
-            try:
-                self.view = Gui.ActiveDocument.ActiveView if Gui.ActiveDocument is not None else None
-            except Exception:
-                self.view = None
+            self.view = self._resolve_active_view()
         self._widget = self._find_view_widget()
         self.scene = simscene.CoinScene(self.view) if self.view is not None else None
         self._event_installed = False
@@ -95,6 +92,23 @@ class VerifyPositionSession(QtCore.QObject):
             self.set_point(0)
 
     # ---------------------------------------------------------------- view
+    def _resolve_active_view(self) -> Any:
+        """Obtém a vista 3D ativa; em ambientes sem GL pode aparecer após eventos."""
+        try:
+            v = Gui.ActiveDocument.ActiveView if Gui.ActiveDocument is not None else None
+            if v is not None:
+                return v
+        except Exception:
+            pass
+        try:
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                app.processEvents()
+                return Gui.ActiveDocument.ActiveView if Gui.ActiveDocument is not None else None
+        except Exception:
+            pass
+        return None
+
     def _find_view_widget(self) -> Any:
         if self.view is None:
             return None

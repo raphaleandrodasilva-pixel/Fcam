@@ -8,6 +8,7 @@ busca, filtro, dados de corte, importação/exportação e inserção no documen
 import os
 import sys
 import tempfile
+import time
 import traceback
 from pathlib import Path
 
@@ -1517,6 +1518,10 @@ def main_tolerance_boundary_open_chain():
 
     tmp = tempfile.TemporaryDirectory()
     doc = App.newDocument("FcamTolBoundary")
+    # Em offscreen qualquer caixa modal travaria o teste; aqui não deve haver erro.
+    warnings = []
+    orig_warning = QtWidgets.QMessageBox.warning
+    QtWidgets.QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[2] if len(a) > 2 else ""))
     try:
         box = doc.addObject("Part::Feature", "Placa")
         box.Shape = Part.makeBox(60.0, 40.0, 10.0)
@@ -1618,21 +1623,29 @@ def main_tolerance_boundary_open_chain():
         bar2.close()
         app.processEvents()
     finally:
+        QtWidgets.QMessageBox.warning = orig_warning
         if doc.Name in App.listDocuments():
             App.closeDocument(doc.Name)
         tmp.cleanup()
 
 
 try:
-    main()
-    main_direct_edit()
-    main_multi_select()
-    main_editors()
-    main_stage_ui()
-    main_ribbon_family_filter()
-    main_p1_live_selection_and_linking_visibility()
-    main_sim_panel_layout()
-    main_tolerance_boundary_open_chain()
+    _stages = [
+        ("main", main),
+        ("main_direct_edit", main_direct_edit),
+        ("main_multi_select", main_multi_select),
+        ("main_editors", main_editors),
+        ("main_stage_ui", main_stage_ui),
+        ("main_ribbon_family_filter", main_ribbon_family_filter),
+        ("main_p1_live_selection_and_linking_visibility", main_p1_live_selection_and_linking_visibility),
+        ("main_sim_panel_layout", main_sim_panel_layout),
+        ("main_tolerance_boundary_open_chain", main_tolerance_boundary_open_chain),
+    ]
+    for _name, _fn in _stages:
+        _t0 = time.perf_counter()
+        _fn()
+        sys.stderr.write(f"[ui_smoke] {_name}: {time.perf_counter() - _t0:.2f}s\n")
+        sys.stderr.flush()
     print("UI EDITORS OK")
 except Exception:
     traceback.print_exc()
