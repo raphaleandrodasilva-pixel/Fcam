@@ -971,6 +971,99 @@ class ToolpathTest(unittest.TestCase):
         self.assertLess(b1[0], b0[0] - 1.0, (b0, b1))
         self.assertGreater(b1[3], b0[3] + 1.0, (b0, b1))
 
+    def test_loteC_pocket_patterns_stepover_bounds_stock_boundary_and_facear(self):
+        # Cavidade 30x20 no bloco com ferramenta Ø6.
+        base = Part.makeBox(60.0, 40.0, 10.0)
+        pocket = Part.makeBox(30.0, 20.0, 5.0, App.Vector(15.0, 10.0, 5.0))
+        shape = base.cut(pocket)
+        self.box.Shape = shape
+        self.doc.recompute()
+        floor = None
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if abs(c.z - 5.0) < 1e-6 and abs(face.normalAt(0, 0).z - 1.0) < 1e-6:
+                floor = ["Bloco", f"Face{i + 1}"]
+        tool6 = self._make_tool(6.0, "EM-0600 C", 40)
+        p = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))
+        p["passes"].update({"multiple_depths": False, "stepover": 4.0, "bottom_finish_passes": 0})
+
+        def make(extra_pass=None, extra_geom=None):
+            pp = opp.merge_parameters(p)
+            if extra_pass:
+                pp["passes"].update(extra_pass)
+            o = camdoc.add_operation(self.doc, "mill_pocket_2d", job=self.job, setup=self.setup, tool=tool6, parameters=pp)
+            geom = {"contour": {"refs": [floor]}}
+            if extra_geom:
+                geom.update(extra_geom)
+            o.Proxy.set_geometry(o, geom)
+            rr = tpv.generate_operation(o)
+            return o, rr
+
+        _, base_r = make()
+        self.assertTrue(base_r["ok"], base_r.get("error"))
+        # Limites de passo lateral (mín/máx) afetam a trajetória.
+        _, max_r = make({"stepover_max": 2.0})
+        self.assertTrue(max_r["ok"], max_r.get("error"))
+        self.assertGreater(max_r["loops"], base_r["loops"])
+        _, s2_r = make({"stepover": 2.0})
+        _, min_r = make({"stepover": 2.0, "stepover_min": 3.5})
+        self.assertTrue(min_r["ok"], min_r.get("error"))
+        self.assertLess(min_r["loops"], s2_r["loops"])
+        self.assertAlmostEqual(min_r["cut_length"], make({"stepover": 3.5})[1]["cut_length"], places=2)
+        # Padrões: espiral/morph diferem do deslocamento e entre si.
+        _, spiral_r = make({"pocket_pattern": "spiral"})
+        _, morph_r = make({"pocket_pattern": "morph"})
+        self.assertTrue(spiral_r["ok"] and morph_r["ok"], (spiral_r.get("error"), morph_r.get("error")))
+        self.assertTrue(any(m["type"] == "link" for m in spiral_r["moves"]), spiral_r["moves"][:8])
+        self.assertNotEqual(base_r["moves"], spiral_r["moves"])
+        self.assertNotEqual(spiral_r["moves"], morph_r["moves"])
+        # Fronteira do bruto selecionada: contorno 20x12 (WCS) exclui o laço externo (24x14) e mantém o interno.
+        area = self.doc.addObject("Part::Feature", "BrutoCavidade")
+        area.Shape = Part.makePlane(20.0, 12.0, App.Vector(20.0, 14.0, 10.0))
+        self.doc.recompute()
+        _, sb_r = make(extra_geom={"stock_boundary": {"refs": [["BrutoCavidade", "Face1"]]}})
+        self.assertTrue(sb_r["ok"], sb_r.get("error"))
+        self.assertTrue(any("fora da fronteira do bruto" in w for w in sb_r["warnings"]), sb_r["warnings"])
+        for m in sb_r["moves"]:
+            if m["type"] in ("cut", "ramp", "plunge"):
+                self.assertTrue(-10.0 - 1e-3 <= m["x"] <= 10.0 + 1e-3, m)
+                self.assertTrue(-6.0 - 1e-3 <= m["y"] <= 6.0 + 1e-3, m)
+
+        # Facear: ângulo do passe e extensão além do bruto.
+        params = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({"stepover": 4.0, "multiple_depths": True, "max_stepdown": 2.0,
+                                 "pass_angle": 0.0, "stock_extension": 2.0})
+        o = camdoc.add_operation(self.doc, "mill_face", job=self.job, setup=self.setup, tool=tool6, parameters=params)
+        r0 = tpv.generate_operation(o)
+        self.assertTrue(r0["ok"], r0.get("error"))
+        max_x0 = max(abs(m["x"]) for m in r0["moves"] if m["type"] == "cut")
+        pp = opp.merge_parameters(params)
+        pp["passes"]["stock_extension"] = 10.0
+        o.Proxy.set_parameters(o, pp)
+        r_ext = tpv.generate_operation(o)
+        self.assertGreater(max(abs(m["x"]) for m in r_ext["moves"] if m["type"] == "cut"), max_x0 + 7.0)
+        pp["passes"]["stock_extension"] = 2.0
+        pp["passes"]["pass_angle"] = 45.0
+        o.Proxy.set_parameters(o, pp)
+        r_ang = tpv.generate_operation(o)
+        self.assertTrue(r_ang["ok"], r_ang.get("error"))
+        cuts = [m for m in r_ang["moves"] if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        # Com 45°, os passes têm componente X e Y variando (não são apenas horizontais).
+        slopes = []
+        all_moves = r_ang["moves"]
+        for i, m in enumerate(all_moves):
+            if m["type"] != "cut":
+                continue
+            for j in range(i - 1, max(-1, i - 6), -1):
+                a = all_moves[j]
+                if abs(a["z"] - m["z"]) < 1e-6 and a["type"] in ("plunge", "link", "cut"):
+                    dx, dy = m["x"] - a["x"], m["y"] - a["y"]
+                    if abs(dx) + abs(dy) > 1e-3:
+                        slopes.append(abs(dy) / max(abs(dx), 1e-9))
+                    break
+        self.assertTrue(slopes and any(0.5 < sl < 2.0 for sl in slopes), slopes[:5])
+
 
 
 class DrillToolpathTest(unittest.TestCase):

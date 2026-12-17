@@ -66,6 +66,12 @@ TAB_SHAPES: dict[str, str] = {
     "triangular": "Triangular",
 }
 
+POCKET_PATTERNS: dict[str, str] = {
+    "offset": "Deslocamento (concêntrico)",
+    "spiral": "Espiral",
+    "morph": "Morph",
+}
+
 BOUNDARY_MODES: dict[str, str] = {
     "stock": "Bruto",
     "selection": "Seleção",
@@ -142,6 +148,9 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "multiple_depths": True,
         "max_stepdown": 2.0,
         "stepover": 5.0,
+        "stepover_min": 0.0,
+        "stepover_max": 0.0,
+        "pocket_pattern": "offset",
         "stock_to_leave_radial": 0.0,
         "stock_to_leave_axial": 0.0,
         "finish_passes": 1,
@@ -168,6 +177,8 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "rest_tool_diameter": 0.0,
         "pass_direction": "x",
         "pass_mode": "zigzag",
+        "pass_angle": 0.0,
+        "stock_extension": 2.0,
         "drill_cycle": "drill",
         "peck_depth": 2.0,
         "chip_break_retract": 1.0,
@@ -231,6 +242,10 @@ _FLOAT_FIELDS = {
     ("passes", "open_extension_start"),
     ("passes", "open_extension_end"),
     ("passes", "rest_tool_diameter"),
+    ("passes", "stepover_min"),
+    ("passes", "stepover_max"),
+    ("passes", "pass_angle"),
+    ("passes", "stock_extension"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -408,7 +423,8 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
         params["linking"]["lead_out_type"] = params["linking"]["lead_in_type"]
     for key, options in (("pass_direction", PASS_DIRECTIONS), ("pass_mode", PASS_MODES),
                          ("depth_order", DEPTH_ORDERS), ("tab_mode", TAB_MODES),
-                         ("tab_shape", TAB_SHAPES), ("drill_cycle", DRILL_CYCLES)):
+                         ("tab_shape", TAB_SHAPES), ("pocket_pattern", POCKET_PATTERNS),
+                         ("drill_cycle", DRILL_CYCLES)):
         if params["passes"].get(key) not in options:
             params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
     return params
@@ -621,6 +637,19 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A extensão final do contorno aberto não pode ser negativa.")
     if float(passes.get("rest_tool_diameter", 0.0)) < 0.0:
         errors.append("O diâmetro da ferramenta anterior (usinagem de sobra) não pode ser negativo.")
+    if float(passes.get("stepover_min", 0.0)) < 0.0:
+        errors.append("O passo lateral mínimo não pode ser negativo.")
+    if float(passes.get("stepover_max", 0.0)) < 0.0:
+        errors.append("O passo lateral máximo não pode ser negativo.")
+    if (float(passes.get("stepover_max", 0.0)) > 0.0
+            and float(passes.get("stepover_min", 0.0)) > float(passes.get("stepover_max", 0.0)) + 1e-9):
+        errors.append("O passo lateral mínimo não pode ser maior que o máximo.")
+    if passes.get("pocket_pattern", "offset") not in POCKET_PATTERNS:
+        errors.append("Padrão de cavidade inválido.")
+    if not (-360.0 <= float(passes.get("pass_angle", 0.0)) <= 360.0):
+        errors.append("O ângulo do passe de Facear precisa estar entre -360° e 360°.")
+    if float(passes.get("stock_extension", 2.0)) < 0.0:
+        errors.append("A extensão além do bruto não pode ser negativa.")
     if passes.get("pass_direction") not in PASS_DIRECTIONS:
         errors.append("Direção do passe inválida.")
     if passes.get("pass_mode") not in PASS_MODES:

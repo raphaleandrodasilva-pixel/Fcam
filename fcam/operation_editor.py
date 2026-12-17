@@ -290,6 +290,7 @@ class OperationDialog(QtWidgets.QDialog):
         self._geometry: dict[str, Any] = {}
         self._selection_bar: Any | None = None
         self._pending_select = False
+        self._select_target = "contour"
         self._pending_pick: Any | None = None
         self._point_widgets: dict[str, dict[str, Any]] = {}
         self._point_refs: dict[str, dict[str, Any]] = {}
@@ -349,6 +350,11 @@ class OperationDialog(QtWidgets.QDialog):
 
     def _selection_bar_texts(self) -> tuple[str, str]:
         kind = self._kind()
+        if getattr(self, "_select_target", "contour") == "stock_boundary":
+            return (
+                "Selecionar contorno do bruto",
+                "Clique nas arestas, sketch ou face fechada que delimitam o bruto usinável da cavidade e conclua.",
+            )
         if kind == "mill_face":
             return (
                 "Selecionar fronteira",
@@ -428,6 +434,20 @@ class OperationDialog(QtWidgets.QDialog):
     def _apply_selected_contour_refs(self, refs: list[Any]) -> None:
         """Recebe a seleção do viewport e distribui conforme a estratégia."""
         kind = self._kind()
+        if getattr(self, "_select_target", "contour") == "stock_boundary":
+            self._select_target = "contour"
+            clean = [[str(r[0]), str(r[1])] for r in refs if isinstance(r, (list, tuple)) and len(r) == 2]
+            if isinstance(self._geometry, dict):
+                self._geometry["stock_boundary"] = {"refs": clean}
+            self.tabs.setCurrentIndex(1)
+            self._refresh_geometry_list()
+            self._update_geometry_info()
+            self._on_changed()
+            self._set_status(
+                f"Fronteira do bruto definida com {len(clean)} elemento(s)." if clean
+                else "Seleção vazia: fronteira do bruto continua automática.", "info",
+            )
+            return
         if not refs:
             self._set_status("Nenhuma face, sketch ou aresta foi selecionada. Repita a seleção no modelo.", "warn")
             self._on_changed()
@@ -766,6 +786,24 @@ class OperationDialog(QtWidgets.QDialog):
         )
         layout.addWidget(self.diameter_filter_widget)
 
+        self.pocket_boundary_widget = QtWidgets.QWidget()
+        pb_layout = QtWidgets.QHBoxLayout(self.pocket_boundary_widget)
+        pb_layout.setContentsMargins(12, 2, 12, 2)
+        pb_layout.setSpacing(8)
+        self.pocket_boundary_label = QtWidgets.QLabel("Fronteira do bruto: automática")
+        self.pocket_boundary_label.setObjectName("Muted")
+        self.pocket_boundary_label.setWordWrap(True)
+        pb_layout.addWidget(self.pocket_boundary_label, 1)
+        self.select_pocket_boundary_btn = QtWidgets.QPushButton("Selecionar bruto…")
+        self.select_pocket_boundary_btn.setToolTip("Seleciona um contorno fechado no modelo que limita a área usinável da cavidade.")
+        self.select_pocket_boundary_btn.clicked.connect(self._on_select_pocket_boundary)
+        pb_layout.addWidget(self.select_pocket_boundary_btn)
+        self.clear_pocket_boundary_btn = QtWidgets.QPushButton("Limpar")
+        self.clear_pocket_boundary_btn.setToolTip("Voltar a usar a fronteira automática do bruto.")
+        self.clear_pocket_boundary_btn.clicked.connect(self._on_clear_pocket_boundary)
+        pb_layout.addWidget(self.clear_pocket_boundary_btn)
+        layout.addWidget(self.pocket_boundary_widget)
+
         info = QtWidgets.QFrame()
         info.setStyleSheet("QFrame { background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; }")
         info_layout = QtWidgets.QVBoxLayout(info)
@@ -784,7 +822,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.select_contour_btn = QtWidgets.QPushButton("Selecionar no modelo")
         self.select_contour_btn.setIcon(QtGui.QIcon(icon_path("mill_contour")))
         self.select_contour_btn.setToolTip("Abre a seleção no viewport 3D do FreeCAD; escolha as arestas de um laço fechado e conclua.")
-        self.select_contour_btn.clicked.connect(self._on_select_contour)
+        self.select_contour_btn.clicked.connect(self._on_select_contour_button)
         buttons.addWidget(self.select_contour_btn)
         self.clear_contour_btn = QtWidgets.QPushButton("Limpar")
         self.clear_contour_btn.setToolTip("Remover o contorno selecionado desta operação")
@@ -882,6 +920,15 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Profundidade máxima por passe", self.max_stepdown_spin)
         self.stepover_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
         form.addRow("Passo lateral", self.stepover_spin)
+        self.stepover_min_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
+        self.stepover_min_spin.setToolTip("Passo lateral mínimo da cavidade: limita o passo efetivo por baixo.")
+        form.addRow("Passo lateral mínimo", self.stepover_min_spin)
+        self.stepover_max_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.stepover_max_spin.setToolTip("Passo lateral máximo da cavidade (0 = usar o passo lateral informado).")
+        form.addRow("Passo lateral máximo", self.stepover_max_spin)
+        self.pocket_pattern_combo = self._combo(op.POCKET_PATTERNS)
+        self.pocket_pattern_combo.setToolTip("Padrão dos laços da cavidade: offsets concêntricos, espiral contínua ou morph.")
+        form.addRow("Padrão da cavidade", self.pocket_pattern_combo)
         self.stock_radial_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
         form.addRow("Sobremetal radial", self.stock_radial_spin)
         self.stock_axial_spin = self._spin(0.0, 100.0, 2, 0.1, " mm")
@@ -962,6 +1009,12 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Direção do passe", self.pass_direction_combo)
         self.pass_mode_combo = self._combo(op.PASS_MODES)
         form.addRow("Modo do passe", self.pass_mode_combo)
+        self.pass_angle_spin = self._spin(-360.0, 360.0, 2, 5.0, "°")
+        self.pass_angle_spin.setToolTip("Ângulo dos passes de Facear em relação ao eixo X (0 = ao longo de X).")
+        form.addRow("Ângulo do passe", self.pass_angle_spin)
+        self.stock_extension_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
+        self.stock_extension_spin.setToolTip("Extensão dos passes além das bordas do bruto no Facear.")
+        form.addRow("Extensão além do bruto", self.stock_extension_spin)
         self.drill_cycle_combo = self._combo(op.DRILL_CYCLES)
         form.addRow("Ciclo de furação", self.drill_cycle_combo)
         self.peck_depth_spin = self._spin(0.1, 1000.0, 2, 0.5, " mm")
@@ -1423,6 +1476,9 @@ class OperationDialog(QtWidgets.QDialog):
         self.multiple_depths_check.setChecked(bool(params["passes"]["multiple_depths"]))
         self.max_stepdown_spin.setValue(float(params["passes"]["max_stepdown"]))
         self.stepover_spin.setValue(float(params["passes"]["stepover"]))
+        self.stepover_min_spin.setValue(float(params["passes"].get("stepover_min", 0.0)))
+        self.stepover_max_spin.setValue(float(params["passes"].get("stepover_max", 0.0)))
+        self._set_combo(self.pocket_pattern_combo, params["passes"].get("pocket_pattern", "offset"))
         self.stock_radial_spin.setValue(float(params["passes"]["stock_to_leave_radial"]))
         self.stock_axial_spin.setValue(float(params["passes"]["stock_to_leave_axial"]))
         self.finish_passes_spin.setValue(int(params["passes"]["finish_passes"]))
@@ -1449,6 +1505,8 @@ class OperationDialog(QtWidgets.QDialog):
         self.rest_tool_diameter_spin.setValue(float(params["passes"].get("rest_tool_diameter", 0.0)))
         self._set_combo(self.pass_direction_combo, params["passes"].get("pass_direction", "x"))
         self._set_combo(self.pass_mode_combo, params["passes"].get("pass_mode", "zigzag"))
+        self.pass_angle_spin.setValue(float(params["passes"].get("pass_angle", 0.0)))
+        self.stock_extension_spin.setValue(float(params["passes"].get("stock_extension", 2.0)))
         self._set_combo(self.drill_cycle_combo, params["passes"].get("drill_cycle", "drill"))
         self.peck_depth_spin.setValue(float(params["passes"].get("peck_depth", 2.0)))
         self.chip_break_retract_spin.setValue(float(params["passes"].get("chip_break_retract", 1.0)))
@@ -1697,6 +1755,9 @@ class OperationDialog(QtWidgets.QDialog):
                 "multiple_depths": bool(self.multiple_depths_check.isChecked()),
                 "max_stepdown": float(self.max_stepdown_spin.value()),
                 "stepover": float(self.stepover_spin.value()),
+                "stepover_min": float(self.stepover_min_spin.value()),
+                "stepover_max": float(self.stepover_max_spin.value()),
+                "pocket_pattern": str(self.pocket_pattern_combo.currentData()),
                 "stock_to_leave_radial": float(self.stock_radial_spin.value()),
                 "stock_to_leave_axial": float(self.stock_axial_spin.value()),
                 "finish_passes": int(self.finish_passes_spin.value()),
@@ -1723,6 +1784,8 @@ class OperationDialog(QtWidgets.QDialog):
                 "rest_tool_diameter": float(self.rest_tool_diameter_spin.value()),
                 "pass_direction": str(self.pass_direction_combo.currentData()),
                 "pass_mode": str(self.pass_mode_combo.currentData()),
+                "pass_angle": float(self.pass_angle_spin.value()),
+                "stock_extension": float(self.stock_extension_spin.value()),
                 "drill_cycle": str(self.drill_cycle_combo.currentData()),
                 "peck_depth": float(self.peck_depth_spin.value()),
                 "chip_break_retract": float(self.chip_break_retract_spin.value()),
@@ -2067,6 +2130,30 @@ class OperationDialog(QtWidgets.QDialog):
                 out.append([str(ref[0]), str(ref[1])])
         return out
 
+    def _stock_boundary_refs(self) -> list[list[str]]:
+        sb = self._geometry.get("stock_boundary") if isinstance(self._geometry, dict) else None
+        refs = sb.get("refs") if isinstance(sb, dict) else []
+        out: list[list[str]] = []
+        for ref in refs or []:
+            if isinstance(ref, (list, tuple)) and len(ref) == 2:
+                out.append([str(ref[0]), str(ref[1])])
+        return out
+
+    def _on_select_contour_button(self) -> None:
+        self._select_target = "contour"
+        self._on_select_contour()
+
+    def _on_select_pocket_boundary(self) -> None:
+        self._select_target = "stock_boundary"
+        self._on_select_contour()
+
+    def _on_clear_pocket_boundary(self) -> None:
+        if isinstance(self._geometry, dict):
+            self._geometry.pop("stock_boundary", None)
+        self._refresh_geometry_list()
+        self._update_geometry_info()
+        self._on_changed()
+
     def _selection_refs(self) -> list[list[str]]:
         if self._kind() == "mill_drill":
             source = self._geometry.get("holes_source") if isinstance(self._geometry, dict) else None
@@ -2259,6 +2346,19 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "pass_direction_combo", None), is_face)
         self._set_row_visible(pform, getattr(self, "pass_mode_combo", None), is_face)
         self._set_row_visible(pform, getattr(self, "stepover_spin", None), is_face or is_pocket)
+        self._set_row_visible(pform, getattr(self, "stepover_min_spin", None), is_pocket)
+        self._set_row_visible(pform, getattr(self, "stepover_max_spin", None), is_pocket)
+        self._set_row_visible(pform, getattr(self, "pocket_pattern_combo", None), is_pocket)
+        self._set_row_visible(pform, getattr(self, "pass_angle_spin", None), is_face)
+        self._set_row_visible(pform, getattr(self, "stock_extension_spin", None), is_face)
+        if hasattr(self, "pocket_boundary_widget"):
+            self.pocket_boundary_widget.setVisible(is_pocket)
+            refs = self._stock_boundary_refs()
+            if refs:
+                self.pocket_boundary_label.setText(f"Fronteira do bruto: {len(refs)} elemento(s) selecionado(s)")
+            else:
+                self.pocket_boundary_label.setText("Fronteira do bruto: automática (bruto do setup)")
+            self.clear_pocket_boundary_btn.setEnabled(bool(refs))
         self._set_row_visible(pform, getattr(self, "stock_radial_spin", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "finish_passes_spin", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "finish_stepover_spin", None), is_contour_like)
@@ -2515,11 +2615,13 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_status("Geometria removida da operação.", "info")
 
     def _on_select_contour(self) -> None:
+        if self._select_target == "contour":
+            pass
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("A seleção no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
             return
         kind = self._kind()
-        if kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
+        if self._select_target != "stock_boundary" and kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
             self._set_status("Facear com Fronteira = Bruto usa a geometria automática; mude a Fronteira para Seleção para escolher faces.", "info")
             return
         if self.isModal():

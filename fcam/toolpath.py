@@ -183,6 +183,11 @@ def _apply_smoothing(points: list[tuple[float, float]], tolerance: float,
     return _simplify_path(_smooth_path(points, smoothing, closed), tolerance, closed)
 
 
+def _rotate_pt(p: tuple[float, float], angle_rad: float) -> tuple[float, float]:
+    c, sn = math.cos(angle_rad), math.sin(angle_rad)
+    return (p[0] * c - p[1] * sn, p[0] * sn + p[1] * c)
+
+
 def _lead_arc_data(p0: tuple[float, float], p_prev: tuple[float, float], side: str,
                    radius: float, sweep_deg: float, orientation_sign: float) -> tuple[float, float, float, float, str]:
     """Arco tangente de lead (G02/G03): devolve fim x,y, I, J (relativos de p0) e tipo."""
@@ -1939,6 +1944,9 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         )
     pass_direction = str(passes_cfg.get("pass_direction", "x"))
     pass_mode = str(passes_cfg.get("pass_mode", "zigzag"))
+    pass_angle = float(passes_cfg.get("pass_angle", 0.0) or 0.0)
+    stock_extension = float(passes_cfg.get("stock_extension", 2.0) if passes_cfg.get("stock_extension") is not None else 2.0)
+    angle_rad = math.radians(pass_angle)
     boundary_mode = str(geom_cfg.get("boundary_mode", "stock"))
     tool_position = str(geom_cfg.get("tool_position", "inside"))
     boundary_offset = float(geom_cfg.get("boundary_offset", 0.0) or 0.0)
@@ -1962,16 +1970,20 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
 
     def emit_line(a: tuple[float, float], b: tuple[float, float], z: float, first: bool) -> None:
         nonlocal cut_length
+        if abs(angle_rad) > 1e-12:
+            wa, wb = _rotate_pt(a, angle_rad), _rotate_pt(b, angle_rad)
+        else:
+            wa, wb = a, b
         if first:
-            _add_rapid(moves, a[0], a[1], clearance)
-        _add_rapid(moves, a[0], a[1], retract)
+            _add_rapid(moves, wa[0], wa[1], clearance)
+        _add_rapid(moves, wa[0], wa[1], retract)
         if retract > feed_z + 1e-9:
-            _add_move(moves, "plunge", a[0], a[1], feed_z)
+            _add_move(moves, "plunge", wa[0], wa[1], feed_z)
         if max(feed_z, retract) > z + 1e-9:
-            _add_move(moves, "plunge", a[0], a[1], z)
-        _add_move(moves, "cut", b[0], b[1], z)
-        cut_length += math.hypot(b[0] - a[0], b[1] - a[1])
-        _add_move(moves, "retract", b[0], b[1], retract)
+            _add_move(moves, "plunge", wa[0], wa[1], z)
+        _add_move(moves, "cut", wb[0], wb[1], z)
+        cut_length += math.hypot(wb[0] - wa[0], wb[1] - wa[1])
+        _add_move(moves, "retract", wb[0], wb[1], retract)
 
     def emit_clipped_lines(outer_polys: list[list[tuple[float, float]]],
                            island_polys: list[list[tuple[float, float]]]) -> None:
@@ -2034,12 +2046,16 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 warnings.append("Contorno aberto da fronteira foi ignorado (a fronteira precisa ser fechada).")
                 continue
             pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
+            if abs(angle_rad) > 1e-12:
+                pts = [_rotate_pt(pt, -angle_rad) for pt in pts]
             if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
                 warnings.append("Contorno degenerado da fronteira foi ignorado.")
                 continue
             loops.append((abs(_signed_area(pts)), pts))
             for isl in chain.get("islands", []) or []:
                 ipts = [(x - origin_x, y - origin_y) for x, y in isl]
+                if abs(angle_rad) > 1e-12:
+                    ipts = [_rotate_pt(pt, -angle_rad) for pt in ipts]
                 if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
                     loops.append((abs(_signed_area(ipts)), ipts))
         if not loops:
@@ -2060,7 +2076,8 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         outer_eff: list[list[tuple[float, float]]] = []
         island_eff: list[list[tuple[float, float]]] = []
         for reg in regions:
-            boundaries.append([[round(x, 4), round(y, 4)] for x, y in reg["outer"]])
+            outer_world = [_rotate_pt(pt, angle_rad) for pt in reg["outer"]] if abs(angle_rad) > 1e-12 else reg["outer"]
+            boundaries.append([[round(x, 4), round(y, 4)] for x, y in outer_world])
             try:
                 outer_eff.append(offset_contour(reg["outer"], delta))
             except ToolpathError:
@@ -2069,7 +2086,8 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 )
                 continue
             for island in reg["islands"]:
-                boundaries.append([[round(x, 4), round(y, 4)] for x, y in island])
+                isl_world = [_rotate_pt(pt, angle_rad) for pt in island] if abs(angle_rad) > 1e-12 else island
+                boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl_world])
                 try:
                     island_eff.append(offset_contour(island, max(0.0, tool_radius - boundary_offset)))
                 except ToolpathError:
@@ -2098,6 +2116,8 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 cx_m = cy_m = 0.0
             cx = cx_m - origin_x
             cy = cy_m - origin_y
+            if abs(angle_rad) > 1e-12:
+                cx, cy = _rotate_pt((cx, cy), -angle_rad)
             diameter = float(getattr(setup, "StockDiameter", 0.0) or 0.0)
             if diameter <= 0.0:
                 length = float(getattr(setup, "StockLength", 0.0) or 0.0)
@@ -2116,39 +2136,49 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         else:
             xmin, xmax, ymin, ymax = _stock_xy_bounds_wcs(setup, ctx)
             boundaries.append([[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]])
-            inset = ({"inside": tool_radius, "center": 0.0, "outside": -tool_radius}.get(tool_position, tool_radius)
-                     - boundary_offset)
-            cx_lo, cx_hi = xmin + inset, xmax - inset
-            cy_lo, cy_hi = ymin + inset, ymax - inset
-            if cx_lo > cx_hi + 1e-9 or cy_lo > cy_hi + 1e-9:
-                raise ToolpathError("A posição/offset da ferramenta não deixa área usinável no bruto.")
-            if cx_lo > cx_hi:
-                cx_lo = cx_hi = (xmin + xmax) / 2.0
-            if cy_lo > cy_hi:
-                cy_lo = cy_hi = (ymin + ymax) / 2.0
-            margin = tool_radius + 2.0
-            first_move = True
-            if pass_direction == "y":
-                for fixed in axis_lines(cx_lo, cx_hi):
-                    forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
-                    a = (fixed, ymin - margin if forward else ymax + margin)
-                    b = (fixed, ymax + margin if forward else ymin - margin)
-                    for li, z in enumerate(levels):
-                        emit_line(a, b, z, first=first_move and li == 0)
-                        if first_move and li == 0:
-                            first_move = False
-                        line_index += 1
+            if abs(angle_rad) > 1e-12:
+                rect = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+                rect_scan = [_rotate_pt(pt, -angle_rad) for pt in rect]
+                try:
+                    outer_eff = [offset_contour(rect_scan, delta)]
+                except ToolpathError as exc:
+                    raise ToolpathError("A posição/offset da ferramenta não deixa área usinável no bruto.") from exc
+                emit_clipped_lines(outer_eff, [])
+                region_bounds = [xmin, xmax, ymin, ymax]
             else:
-                for fixed in axis_lines(cy_lo, cy_hi):
-                    forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
-                    a = (xmin - margin if forward else xmax + margin, fixed)
-                    b = (xmax + margin if forward else xmin - margin, fixed)
-                    for li, z in enumerate(levels):
-                        emit_line(a, b, z, first=first_move and li == 0)
-                        if first_move and li == 0:
-                            first_move = False
-                        line_index += 1
-            region_bounds = [xmin, xmax, ymin, ymax]
+                inset = ({"inside": tool_radius, "center": 0.0, "outside": -tool_radius}.get(tool_position, tool_radius)
+                         - boundary_offset)
+                cx_lo, cx_hi = xmin + inset, xmax - inset
+                cy_lo, cy_hi = ymin + inset, ymax - inset
+                if cx_lo > cx_hi + 1e-9 or cy_lo > cy_hi + 1e-9:
+                    raise ToolpathError("A posição/offset da ferramenta não deixa área usinável no bruto.")
+                if cx_lo > cx_hi:
+                    cx_lo = cx_hi = (xmin + xmax) / 2.0
+                if cy_lo > cy_hi:
+                    cy_lo = cy_hi = (ymin + ymax) / 2.0
+                margin = tool_radius + stock_extension
+                first_move = True
+                if pass_direction == "y":
+                    for fixed in axis_lines(cx_lo, cx_hi):
+                        forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
+                        a = (fixed, ymin - margin if forward else ymax + margin)
+                        b = (fixed, ymax + margin if forward else ymin - margin)
+                        for li, z in enumerate(levels):
+                            emit_line(a, b, z, first=first_move and li == 0)
+                            if first_move and li == 0:
+                                first_move = False
+                            line_index += 1
+                else:
+                    for fixed in axis_lines(cy_lo, cy_hi):
+                        forward = True if pass_mode == "one_way" else (line_index % 2 == 0)
+                        a = (xmin - margin if forward else xmax + margin, fixed)
+                        b = (xmax + margin if forward else xmin - margin, fixed)
+                        for li, z in enumerate(levels):
+                            emit_line(a, b, z, first=first_move and li == 0)
+                            if first_move and li == 0:
+                                first_move = False
+                            line_index += 1
+                region_bounds = [xmin, xmax, ymin, ymax]
         boundary_z = round(z_stock_top, 4)
 
     if moves:
@@ -2251,10 +2281,17 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     heights = op.resolved_heights(params, ctx, setup)
     clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
     regions, geom_warnings = _pocket_geometry(operation, doc, params, ctx, heights)
+    geometry = operation.Proxy.get_geometry(operation)
     passes_cfg = params.get("passes", {})
     stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
     stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
     stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
+    stepover_min = float(passes_cfg.get("stepover_min", 0.0) or 0.0)
+    stepover_max = float(passes_cfg.get("stepover_max", 0.0) or 0.0)
+    if stepover_max > 0.0:
+        stepover = min(stepover, stepover_max)
+    if stepover_min > 0.0:
+        stepover = max(stepover, stepover_min)
     if stepover <= 1e-9:
         raise ToolpathError("O passo lateral precisa ser maior que zero para Cavidade 2D.")
     tool_radius = float(tool.get("diameter", 0.0)) / 2.0
@@ -2264,6 +2301,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         raise ToolpathError(
             f"O passo lateral ({stepover:.2f} mm) precisa ser menor que o diâmetro da ferramenta ({2.0 * tool_radius:.2f} mm)."
         )
+    pocket_pattern = str(passes_cfg.get("pocket_pattern", "offset") or "offset")
     clearance_margin = tool_radius + stock_radial
     multiple = bool(passes_cfg.get("multiple_depths", True))
     max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
@@ -2291,6 +2329,26 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         except (TypeError, ValueError):
             entry_xy = None
     warnings = list(geom_warnings)
+    stock_boundary_poly: list[tuple[float, float]] | None = None
+    geometry_cfg = geometry if isinstance(geometry, dict) else {}
+    stock_boundary = geometry_cfg.get("stock_boundary") if isinstance(geometry_cfg, dict) else None
+    sb_refs = stock_boundary.get("refs") if isinstance(stock_boundary, dict) else None
+    if sb_refs:
+        try:
+            sb_chains = resolve_chains(doc, sb_refs, origin_z=float(ctx.get("origin_z", 0.0)), expand=True)
+            candidates: list[list[tuple[float, float]]] = []
+            for ch in sb_chains:
+                if not ch.get("closed"):
+                    warnings.append("Contorno do bruto aberto foi ignorado na contenção da cavidade.")
+                    continue
+                poly = [(px - origin_x, py - origin_y) for px, py in ch.get("points", [])]
+                if len(poly) >= 3 and abs(_signed_area(poly)) > 1e-6:
+                    candidates.append(poly)
+            if candidates:
+                candidates.sort(key=lambda poly: -abs(_signed_area(poly)))
+                stock_boundary_poly = candidates[0]
+        except ToolpathError as exc:
+            warnings.append(f"Fronteira do bruto selecionada não pôde ser lida: {exc}")
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
@@ -2413,6 +2471,20 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 if best:
                     lp = lp[best:] + lp[:best]
             scheduled.append(lp)
+        if stock_boundary_poly is not None:
+            kept_loops = []
+            for lp in scheduled:
+                if all(_point_in_polygon(pt, stock_boundary_poly) for pt in lp):
+                    kept_loops.append(lp)
+                else:
+                    warnings.append(
+                        f"{prefix}: um laço ficou fora da fronteira do bruto selecionada e foi omitido."
+                    )
+            scheduled = kept_loops
+            if not scheduled:
+                raise ToolpathError(
+                    f"{prefix}: nenhum laço da cavidade ficou dentro da fronteira do bruto selecionada."
+                )
         target_bottom = _effective_bottom(top, floor_z, stock_axial, "cavidade")
         levels = _depth_levels(top, target_bottom, multiple, max_stepdown)
         all_levels.extend(levels)
@@ -2421,18 +2493,31 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             "target_bottom": target_bottom,
         })
 
+    pattern_cont = pocket_pattern in ("spiral", "morph")
+
     def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
         nonlocal cut_length, initialized, last_x, last_y, last_z
+        if pocket_pattern == "morph" and initialized and len(loop) > 1:
+            best = min(range(len(loop)),
+                       key=lambda i: (loop[i][0] - last_x) ** 2 + (loop[i][1] - last_y) ** 2)
+            if best:
+                loop = loop[best:] + loop[:best]
         start = loop[0]
         if not initialized:
             _add_rapid(moves, start[0], start[1], clearance)
             initialized = True
         can_keep = (
-            keep_down and last_z != 0.0
-            and math.hypot(start[0] - last_x, start[1] - last_y) <= keep_down_distance + 1e-9
+            (keep_down or (pattern_cont and last_z != 0.0 and abs(last_z - z) < 1e-9))
+            and last_z != 0.0
+            and (pattern_cont or math.hypot(start[0] - last_x, start[1] - last_y) <= keep_down_distance + 1e-9)
         )
+        if last_z != 0.0 and not can_keep and pattern_cont and last_z < retract - 1e-9:
+            _add_move(moves, "retract", last_x, last_y, retract)
+            last_z = retract
         if can_keep:
             lift_z = min(retract, max(last_z, z_from) + keep_down_lift)
+            if pattern_cont and not keep_down:
+                lift_z = max(last_z, z_from)
             if abs(lift_z - last_z) > 1e-9:
                 _add_move(moves, "link", last_x, last_y, lift_z)
             _add_move(moves, "link", start[0], start[1], lift_z)
@@ -2452,7 +2537,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 _add_move(moves, "plunge", start[0], start[1], z)
             ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, True, z, 0.0)
             cut_length += ln
-        if not keep_down:
+        if not keep_down and not pattern_cont:
             _add_move(moves, "retract", ex, ey, retract)
             last_z = retract
         else:
@@ -2507,6 +2592,8 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
 
     if not initialized:
         raise ToolpathError("Nenhum percurso de cavidade foi gerado.")
+    if last_z < retract - 1e-9:
+        _add_move(moves, "retract", last_x, last_y, retract)
     _add_rapid(moves, last_x, last_y, clearance)
     _audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
