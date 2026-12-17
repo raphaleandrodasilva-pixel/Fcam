@@ -282,6 +282,74 @@ class LatheBaseTest(unittest.TestCase):
         self.assertTrue(rc2["ok"], rc2.get("error"))
         self.assertIn("Z-18.0", lpost.fanuc_lathe_gcode(opc))
 
+    def test_p2_profile_trim_norev_undercut_and_rough_exit(self):
+        # Escolher início e fim do trecho no perfil + extensões.
+        op = self._op("lathe_profile", passes={
+            "max_stepdown": 5.0, "stock_to_leave_radial": 0.0, "stock_to_leave_axial": 0.0,
+            "finish_passes": 1, "lathe_profile_start_ext": 0.0, "lathe_profile_end_ext": 0.0,
+        }, linking={"lead_in_type": "none", "lead_out_type": "none"})
+        op.Proxy.set_geometry(op, {"contour": {"refs": []}, "lathe_profile_trim": {
+            "start": {"r": 20.0, "z": -10.0}, "end": {"r": 10.0, "z": -40.0},
+        }})
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        prof = res["profile"]
+        pts = lgeo.primitives_points(prof)
+        self.assertAlmostEqual(pts[0][1], -10.0, places=2)
+        self.assertAlmostEqual(pts[-1][1], -40.0, places=2)
+        # Extensão em cada ponta encurta/estende o trecho.
+        op.Proxy.set_geometry(op, {"contour": {"refs": []}, "lathe_profile_trim": {
+            "start": {"r": 20.0, "z": -10.0}, "end": {"r": 10.0, "z": -40.0},
+        }})
+        p2 = opp.merge_parameters(op.Proxy.get_parameters(op))
+        p2["passes"]["lathe_profile_start_ext"] = 5.0
+        p2["passes"]["lathe_profile_end_ext"] = 3.0
+        op.Proxy.set_parameters(op, p2)
+        res2 = tpv.generate_operation(op)
+        self.assertTrue(res2["ok"], res2.get("error"))
+        pts2 = lgeo.primitives_points(res2["profile"])
+        self.assertAlmostEqual(pts2[0][1], -5.0, places=2)
+        self.assertAlmostEqual(pts2[-1][1], -43.0, places=2)
+        # Revisão da saída a 45°: existe lead_out diagonal com |dx| == |dz|.
+        diagonal = None
+        moves = res["moves"]
+        for i, m in enumerate(moves):
+            if m["type"] == "lead_out" and i > 0:
+                dx = m["x"] - moves[i - 1]["x"]
+                dz = m["z"] - moves[i - 1]["z"]
+                if abs(dx) > 0.1 and abs(dz) > 0.1 and abs(abs(dx) - abs(dz)) < 1e-3:
+                    diagonal = (dx, dz)
+                    break
+        self.assertIsNotNone(diagonal, moves)
+        self.assertGreater(diagonal[0], 0.0)
+        self.assertLess(diagonal[1], 0.0)
+
+        # Detecta peça não-revolução: furo transversal (sem confundir com eixo errado).
+        shaft = Part.makeCylinder(20.0, 40.0, App.Vector(0, 0, -40.0))
+        cross = Part.makeCylinder(3.0, 50.0, App.Vector(-25.0, 0, -20.0), App.Vector(1, 0, 0))
+        self.model.Shape = shaft.cut(cross)
+        self.doc.recompute()
+        ctx = lgeo.setup_context(self.setup, self.doc)
+        prims_nr, warn_nr = lgeo.extract_profile(self.model.Shape, ctx)
+        self.assertTrue(prims_nr)
+        self.assertTrue(any("revolução" in w and "transversal" in w for w in warn_nr), warn_nr)
+        # Faces planas radiais (rasgo/bloco) também avisam.
+        box_shape = Part.makeBox(20.0, 20.0, 40.0, App.Vector(-10.0, -10.0, -40.0))
+        _, warn_box = lgeo.extract_profile(box_shape, ctx)
+        self.assertTrue(any("revolução" in w for w in warn_box), warn_box)
+
+        # Rebaixo radial no perfil: avisa e é removido do percurso.
+        outer = Part.makeCylinder(20.0, 40.0, App.Vector(0, 0, -40.0))
+        ring_outer = Part.makeCylinder(21.0, 2.0, App.Vector(0, 0, -21.0))
+        ring_inner = Part.makeCylinder(18.0, 2.0, App.Vector(0, 0, -21.0))
+        grooved = outer.cut(ring_outer.cut(ring_inner))
+        self.model.Shape = grooved
+        self.doc.recompute()
+        prims_g, warn_g = lgeo.extract_profile(self.model.Shape, ctx)
+        self.assertTrue(any("Rebaixo" in w for w in warn_g), warn_g)
+        pts_g = lgeo.primitives_points(prims_g)
+        self.assertFalse(any(abs(p[0] - 18.0) < 0.2 and -21.0 < p[1] < -19.0 for p in pts_g), pts_g)
+
     def test_t3_internal_bore_and_center_drill(self):
         # Tubo com furo axial Ø16 (raio 8) e parede externa Ø40, z=-40..0.
         outer = Part.makeCylinder(20.0, 40.0, App.Vector(0, 0, -40.0))

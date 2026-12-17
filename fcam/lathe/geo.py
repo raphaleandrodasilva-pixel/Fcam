@@ -45,26 +45,36 @@ def _shape_of(setup: Any, doc: Any | None = None) -> Any:
 
 
 def validate_axis(shape: Any) -> None:
-    """v1: eixo da peça paralelo ao Z global. Falha clara quando não estiver."""
+    """v1: eixo principal da peça paralelo ao Z global; falha clara quando não está.
+
+    Um furo transversal/rasgo em peça de eixo Z não invalida o setup: é
+    detectado depois como peça não-revolução (aviso).
+    """
     faces = list(getattr(shape, "Faces", []) or [])
-    has_non_z_cylinder = False
+    has_non_z = False
+    has_z_surface = False
     for face in faces:
         surf = getattr(face, "Surface", None)
         if surf is None:
             continue
-        if hasattr(surf, "Axis") and hasattr(surf, "Radius"):
-            try:
-                axis = surf.Axis
-                if math.hypot(float(axis.x), float(axis.y)) > 0.25:
-                    has_non_z_cylinder = True
-                    break
-            except Exception:
-                continue
-    if has_non_z_cylinder:
-        raise LatheError(
-            "O eixo da peça não está paralelo ao Z global. No torneamento v1 a peça deve ter o eixo em Z."
-        )
-
+        axis = getattr(surf, "Axis", None)
+        if axis is None:
+            continue
+        try:
+            radial = math.hypot(float(axis.x), float(axis.y))
+            if radial <= 0.25:
+                has_z_surface = True
+            else:
+                has_non_z = True
+        except Exception:
+            continue
+    if has_non_z and not has_z_surface:
+        # Nenhuma superfície de revolução em Z: confirma pelo eixo alongado em X/Y.
+        box = shape.BoundBox
+        if float(box.ZLength) < max(float(box.XLength), float(box.YLength)) * 0.9:
+            raise LatheError(
+                "O eixo da peça não está paralelo ao Z global. No torneamento v1 a peça deve ter o eixo em Z."
+            )
 
 def setup_context(setup: Any, doc: Any | None = None) -> dict[str, Any]:
     """Contexto geométrico do torno em coordenadas lathe (x = raio, z = eixo).
@@ -307,20 +317,39 @@ def extract_profile(shape: Any, ctx: dict[str, Any],
     inner=False: contorno externo; inner=True: parede interna (furo axial).
     """
     warnings: list[str] = []
-    # Aviso de peça não revoluta: faces planas laterais (normais radiais).
+    # Detecção de peça não-revolução: faces/eixos fora do eixo Z do torno.
+    nonrev_radial_face = False
+    nonrev_transverse = False
     try:
         for face in list(getattr(shape, "Faces", []) or []):
             surf = getattr(face, "Surface", None)
-            if surf is not None and str(getattr(surf, "TypeId", "")).endswith("Plane"):
+            if surf is None:
+                continue
+            axis = getattr(surf, "Axis", None)
+            if axis is not None and (hasattr(surf, "Radius") or str(getattr(surf, "TypeId", "")).endswith(("Cylinder", "Cone", "Toroid"))):
+                try:
+                    if math.hypot(float(axis.x), float(axis.y)) > 0.25:
+                        nonrev_transverse = True
+                        continue
+                except Exception:
+                    pass
+            if str(getattr(surf, "TypeId", "")).endswith("Plane"):
                 try:
                     n = face.normalAt(0.0, 0.0)
                     if abs(float(n.z)) < 0.25 and (abs(float(n.x)) + abs(float(n.y))) > 0.25:
-                        warnings.append(
-                            "A peça tem faces planas não paralelas ao plano de giro; pode não ser de revolução."
-                        )
-                        break
+                        nonrev_radial_face = True
                 except Exception:
                     pass
+        if nonrev_transverse:
+            warnings.append(
+                "Peça não é de revolução: há furo transversal/rasgo com eixo fora do Z; "
+                "o perfil externo será extraído apenas no meio-plano e esses recursos não são usinados."
+            )
+        if nonrev_radial_face:
+            warnings.append(
+                "Peça não é de revolução: há faces planas radiais (rasgo/chanfro lateral); "
+                "o perfil de revolução ignora esses recursos."
+            )
     except Exception:
         pass
 
@@ -391,6 +420,10 @@ def extract_profile(shape: Any, ctx: dict[str, Any],
         chain.pop()
     if not chain:
         raise LatheError("O perfil extraído está vazio.")
+    chain, und_warn = remove_undercuts(chain)
+    warnings.extend(und_warn)
+    if not chain:
+        raise LatheError("O perfil extraído ficou vazio após remover rebaixos não usináveis.")
     return chain, warnings
 
 
@@ -520,3 +553,177 @@ def shift_primitives(prims: list[dict[str, Any]], dr: float, dz: float) -> list[
             q["cz"] = p["cz"] + dz
         out.append(q)
     return out
+
+def remove_undercuts(prims: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Remove do percurso trechos de rebaixo (Z volta a subir ou raio mergulha e volta).
+
+    v1 não usina rebaixos no perfil externo; remove as primitivas do trecho e avisa.
+    """
+    warnings: list[str] = []
+    if not prims:
+        return [], []
+    # 1) primitivas que voltam em Z (z aumenta no sentido face -> placa)
+    stage1: list[dict[str, Any]] = []
+    removed_any = False
+    for prim in prims:
+        pts = primitives_points([prim], arc_step=0.2)
+        rises = any(pts[i + 1][1] > pts[i][1] + 0.05 for i in range(len(pts) - 1))
+        if rises:
+            removed_any = True
+            continue
+        stage1.append(prim)
+    # 2) rebaixo radial: raio mergulha abaixo do envelope e depois volta ao envelope
+    if stage1:
+        stage2: list[dict[str, Any]] = []
+        max_r = -1e9
+        dip_start: int | None = None
+        remove_flags = [False] * len(stage1)
+        samples_per = [primitives_points([prim], arc_step=0.25) for prim in stage1]
+        for idx, pts in enumerate(samples_per):
+            if not pts:
+                continue
+            for r, _z in pts:
+                if dip_start is None:
+                    if max_r > 1.0 and r < max_r - 0.25:
+                        dip_start = idx
+                    elif r > max_r:
+                        max_r = r
+                else:
+                    if r >= max_r - 0.15:
+                        for j in range(dip_start, idx + 1):
+                            remove_flags[j] = True
+                        dip_start = None
+                        removed_any = True
+                        max_r = max(max_r, r)
+        # Se o mergulho nunca voltou ao envelope (degrau permanente), não é rebaixo.
+        for idx, prim in enumerate(stage1):
+            if not remove_flags[idx]:
+                stage2.append(prim)
+        stage1 = stage2
+    if removed_any:
+        warnings.append("Rebaixo detectado no perfil: trecho não usinado removido do percurso no v1.")
+    if not stage1:
+        return [], warnings
+    return stage1, warnings
+
+
+def _primitive_closest(prim: dict[str, Any], target: tuple[float, float]) -> tuple[float, float]:
+    """Devolve (distância, parâmetro t 0..1) do ponto mais próximo da primitiva."""
+    tr, tz = float(target[0]), float(target[1])
+    if prim["type"] == "line":
+        r0, z0, r1, z1 = float(prim["r0"]), float(prim["z0"]), float(prim["r1"]), float(prim["z1"])
+        dr, dz = r1 - r0, z1 - z0
+        L2 = dr * dr + dz * dz
+        if L2 <= 1e-18:
+            return math.hypot(tr - r0, tz - z0), 0.0
+        t = max(0.0, min(1.0, ((tr - r0) * dr + (tz - z0) * dz) / L2))
+        qr, qz = r0 + dr * t, z0 + dz * t
+        return math.hypot(tr - qr, tz - qz), t
+    cr, cz, rad = float(prim["cr"]), float(prim["cz"]), float(prim["radius"])
+    r0, z0, r1, z1 = float(prim["r0"]), float(prim["z0"]), float(prim["r1"]), float(prim["z1"])
+    a0 = math.atan2(z0 - cz, r0 - cr)
+    a1 = math.atan2(z1 - cz, r1 - cr)
+    ccw = bool(prim.get("ccw", True))
+    if ccw:
+        while a1 <= a0:
+            a1 += 2.0 * math.pi
+    else:
+        while a1 >= a0:
+            a1 -= 2.0 * math.pi
+    at = math.atan2(tz - cz, tr - cr)
+    # traz at para o intervalo [min(a0,a1), max]
+    lo, hi = (a0, a1) if a0 <= a1 else (a1, a0)
+    while at < lo:
+        at += 2.0 * math.pi
+    while at > hi:
+        at -= 2.0 * math.pi
+    if at < lo:
+        # mais próximo de uma das pontas
+        if abs(at - lo) <= abs(at - hi):
+            at = lo
+        else:
+            at = hi
+    t = (at - a0) / (a1 - a0) if abs(a1 - a0) > 1e-12 else 0.0
+    t = max(0.0, min(1.0, t))
+    qr, qz = cr + rad * math.cos(at), cz + rad * math.sin(at)
+    return math.hypot(tr - qr, tz - qz), t
+
+
+def _primitive_slice(prim: dict[str, Any], t0: float, t1: float) -> dict[str, Any] | None:
+    """Extrai a subtrajetória da primitiva entre parâmetros t0 < t1."""
+    t0 = max(0.0, min(1.0, float(t0)))
+    t1 = max(0.0, min(1.0, float(t1)))
+    if t1 - t0 <= 1e-6:
+        return None
+    if prim["type"] == "line":
+        r0, z0, r1, z1 = float(prim["r0"]), float(prim["z0"]), float(prim["r1"]), float(prim["z1"])
+        a = (r0 + (r1 - r0) * t0, z0 + (z1 - z0) * t0)
+        b = (r0 + (r1 - r0) * t1, z0 + (z1 - z0) * t1)
+        if math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-7:
+            return None
+        return {"type": "line", "r0": a[0], "z0": a[1], "r1": b[0], "z1": b[1]}
+    cr, cz, rad = float(prim["cr"]), float(prim["cz"]), float(prim["radius"])
+    r0, z0, r1, z1 = float(prim["r0"]), float(prim["z0"]), float(prim["r1"]), float(prim["z1"])
+    a0 = math.atan2(z0 - cz, r0 - cr)
+    a1 = math.atan2(z1 - cz, r1 - cr)
+    ccw = bool(prim.get("ccw", True))
+    if ccw:
+        while a1 <= a0:
+            a1 += 2.0 * math.pi
+    else:
+        while a1 >= a0:
+            a1 -= 2.0 * math.pi
+    aa = a0 + (a1 - a0) * t0
+    ab = a0 + (a1 - a0) * t1
+    p0 = (cr + rad * math.cos(aa), cz + rad * math.sin(aa))
+    p1 = (cr + rad * math.cos(ab), cz + rad * math.sin(ab))
+    if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) <= 1e-7:
+        return None
+    return {"type": "arc", "r0": p0[0], "z0": p0[1], "r1": p1[0], "z1": p1[1],
+            "cr": cr, "cz": cz, "radius": rad, "ccw": ccw}
+
+
+def trim_primitives(prims: list[dict[str, Any]], start: tuple[float, float] | None,
+                    end: tuple[float, float] | None) -> tuple[list[dict[str, Any]], list[str]]:
+    """Recorta o perfil entre os pontos de início e fim escolhidos no modelo."""
+    warnings: list[str] = []
+    if not prims or (start is None and end is None):
+        return [dict(p) for p in prims], warnings
+    def find(target):
+        best = None
+        for i, prim in enumerate(prims):
+            d, t = _primitive_closest(prim, target)
+            if best is None or d < best[0]:
+                best = (d, i, t)
+        return best
+    s_hit = find(start) if start is not None else (0.0, 0, 0.0)
+    e_hit = find(end) if end is not None else (0.0, len(prims) - 1, 1.0)
+    if s_hit is None or e_hit is None:
+        return [dict(p) for p in prims], warnings
+    ds, si, st = s_hit
+    de, ei, et = e_hit
+    if ds > 1.0 or de > 1.0:
+        warnings.append("Ponto de início/fim escolhido ficou longe do perfil; usando o ponto mais próximo encontrado.")
+    if si > ei or (si == ei and st > et):
+        warnings.append("Início e fim do trecho estavam invertidos no perfil; foram ordenados no sentido face -> placa.")
+        si, ei = ei, si
+        st, et = et, st
+    out: list[dict[str, Any]] = []
+    if si == ei:
+        piece = _primitive_slice(prims[si], st, et)
+        if piece is not None:
+            out.append(piece)
+    else:
+        first = _primitive_slice(prims[si], st, 1.0)
+        if first is not None:
+            out.append(first)
+        for i in range(si + 1, ei):
+            out.append(dict(prims[i]))
+        last = _primitive_slice(prims[ei], 0.0, et)
+        if last is not None:
+            out.append(last)
+    if not out:
+        warnings.append("O trecho escolhido do perfil ficou vazio; usando o perfil inteiro.")
+        return [dict(p) for p in prims], warnings
+    return out, warnings
+

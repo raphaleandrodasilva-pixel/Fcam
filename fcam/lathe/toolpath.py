@@ -318,6 +318,25 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
     shape = geo._shape_of(setup, doc)
     prims, warnings = geo.extract_profile(shape, ctx, inner=internal)
     passes_cfg = params.get("passes", {})
+    # Trecho do perfil escolhido no modelo (início/fim) antes das extensões.
+    trim = None
+    try:
+        op_geom = operation.Proxy.get_geometry(operation)
+        if isinstance(op_geom, dict):
+            trim = op_geom.get("lathe_profile_trim")
+    except Exception:
+        trim = None
+    if isinstance(trim, dict):
+        def _rz(entry):
+            try:
+                return (float(entry.get("r", entry.get("x", 0.0))), float(entry.get("z", 0.0)))
+            except Exception:
+                return None
+        start_p = _rz(trim.get("start")) if isinstance(trim.get("start"), dict) else None
+        end_p = _rz(trim.get("end")) if isinstance(trim.get("end"), dict) else None
+        if start_p is not None or end_p is not None:
+            prims, trim_w = geo.trim_primitives(prims, start_p, end_p)
+            warnings.extend(trim_w)
     ext0 = max(0.0, _fnum(passes_cfg.get("lathe_profile_start_ext", passes_cfg.get("profile_start_ext", 0.0)), 0.0))
     ext1 = max(0.0, _fnum(passes_cfg.get("lathe_profile_end_ext", passes_cfg.get("profile_end_ext", 0.0)), 0.0))
     prims = geo.apply_profile_extensions(prims, ext0, ext1)
@@ -386,13 +405,21 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
             _add(moves, "cut", level, z_hi, feed=feed)
             _add(moves, "cut", level, z_lo, feed=feed)
             cut_length += abs(safe_x - level) + abs(z_hi - z_lo)
-            delta = max(0.25, min(step * 0.5, 2.0))
-            r_exit = level + delta
-            z_exit = z_lo - delta
-            _add(moves, "lead_out", r_exit, z_exit, feed=feed)
-            cut_length += math.hypot(delta, delta)
-            _add(moves, "lead_out", safe_x, z_exit, feed=feed)
-            _add_rapid(moves, safe_x, clearance)
+            # Saída a 45° revista: afasta em X e avança em Z na mesma distância
+            # (sem entrar na placa), depois recua em X e retorna em rápido no Z inicial.
+            delta = max(0.5, min(step, 2.0))
+            max_exit = max(0.0, z_lo - (float(ctx.get("chuck_z", -1e6)) + 1.0))
+            delta = min(delta, max_exit) if max_exit > 1e-6 else 0.0
+            if delta > 1e-6:
+                r_exit = min(safe_x, level + delta)
+                dz = r_exit - level
+                z_exit = z_lo - dz
+                _add(moves, "lead_out", r_exit, z_exit, feed=feed)
+                cut_length += math.hypot(r_exit - level, z_exit - z_lo)
+            else:
+                r_exit, z_exit = level, z_lo
+            if r_exit < safe_x - 1e-9:
+                _add(moves, "lead_out", safe_x, z_exit, feed=feed)
             _add_rapid(moves, safe_x, z_initial)
     # Semi-acabamento / acabamento seguindo o perfil limite (ou final quando sem sobremetal).
     use_final = stock_radial <= 1e-9 and stock_axial <= 1e-9

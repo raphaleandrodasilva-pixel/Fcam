@@ -29,7 +29,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 2 — V3 | FEITO (núcleo + GUI) | Remoção de material: mapa de alturas 3 eixos com numpy (resolução ajustável, aviso de rebaixos, cores por operação, snapshots/rewind) e perfil de torno externo/interno girado; integrado ao painel e à vista. |
 | Parte 2 — V4 | FEITO (parcial: bruto restante detalhado em fresamento 3 eixos; torno só peça) | Varredura do percurso: rápido atravessando bruto restante, haste/suporte contra peça e bruto; lista de ocorrências clicável no painel. |
 | Parte 3 — P1 | FEITO (parcial: prévia 3D do percurso ao vivo fica para concluir/salvar) | Painel permanece aberto e não modal durante seleção; timer atualiza lista/seleção ao vivo; campos de ligação sem efeito ocultos por estratégia. |
-| Parte 3 — P2 | NÃO FEITO | — |
+| Parte 3 — P2 | FEITO (simulação do torno coberta pelo V2/V3; resto do perfil/trim/undercut/45° revisto) | Escolha início/fim do perfil no modelo com extensões; detecção de não-revolução (furo transversal/faces radiais); rebaixos removidos do percurso; saída 45° revista. |
 | Parte 3 — P3 | NÃO FEITO | — |
 | Parte 3 — P4 | NÃO FEITO | — |
 | Parte 3 — P5 | NÃO FEITO | — |
@@ -293,6 +293,44 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   FreeCAD, mais seguro para não bloquear o viewport.
 - A modalidade original é restaurada ao concluir, preservando o contrato do
   `exec_()` para o fluxo normal de Salvar/Cancelar.
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.
+
+### Parte 3 — P2: trecho do perfil do torno e revisão (FEITO)
+
+**Feito**
+- **Trecho do perfil no modelo**: `OperationDialog` (Geometria) ganhou
+  “Início no modelo…”, “Fim no modelo…” e “Limpar trecho” para `lathe_profile`
+  e `lathe_bore`; o ponto clicado é convertido para (raio, z) do torno e
+  guardado em `geometry.lathe_profile_trim`; `geo.trim_primitives` recorta
+  retas/arcos preservando primitivas e `apply_profile_extensions` estende as
+  pontas (`lathe_profile_start_ext` / `lathe_profile_end_ext`).
+- **Detecção real de não-revolução**: `validate_axis` aceita peça de eixo Z
+  com furo transversal (não confunde mais com eixo errado); `extract_profile`
+  detecta superfícies/eixos não-Z (furo transversal/rasgo) e faces planas
+  radiais, com avisos específicos na operação.
+- **Rebaixos**: `geo.remove_undercuts` remove primitivas com Z voltando a
+  subir e mergulhos radiais que retornam ao envelope (ex.: canal circunferencial
+  no perfil externo), avisando que o trecho não é usinado no v1.
+- **Desbaste e saída 45° revistos**: saída diagonal com `|ΔX| = |ΔZ|` limitada
+  ao plano seguro da placa, recuo radial em X e retorno em rápido no Z inicial
+  a X seguro (fora do bruto).
+- Testes: `tests/test_lathe.py::test_p2_profile_trim_norev_undercut_and_rough_exit`
+  (perfil recortado, extensões nas duas pontas, lead_out diagonal 45°, furo
+  transversal e bloco avisando não-revolução, rebaixo removido e avisado).
+
+**Parcial / não feito**
+- O desbaste continua por intervalos radiais/em Z (algoritmo próprio, não
+  usa ciclos G71/G70); a saída 45° foi revista e testada, mas o desbaste não
+  foi reescrito para todos os perfis côncavos possíveis.
+- A simulação do torno usa o V2/V3 (perfil externo/interno girado); rebaixos
+  continuam não representados pelo mapa de alturas (aviso do V3).
+
+**Decisões**
+- Início/fim invertidos são reordenados no sentido face → placa com aviso.
+- Trecho de rebaixo é omitido do percurso (liga-se o ponto anterior ao
+  posterior com avanço) em vez de gerar percurso parcial dentro do rebaixo.
 
 **Como testar**
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`.

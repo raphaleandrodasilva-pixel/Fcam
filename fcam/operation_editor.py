@@ -8,6 +8,7 @@ e resumo atualizados a cada alteração.
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any
 
 try:
@@ -879,6 +880,27 @@ class OperationDialog(QtWidgets.QDialog):
             "background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; padding:12px; color:#33475E;"
         )
         layout.addWidget(self.facear_info_label)
+        # P2: trecho do perfil do torno escolhido no modelo (início/fim + extensões).
+        self.lathe_trim_widget = QtWidgets.QWidget()
+        trim_layout = QtWidgets.QHBoxLayout(self.lathe_trim_widget)
+        trim_layout.setContentsMargins(12, 2, 12, 2)
+        trim_layout.setSpacing(6)
+        self.lathe_trim_label = QtWidgets.QLabel("Trecho do perfil: perfil inteiro")
+        self.lathe_trim_label.setObjectName("Muted")
+        self.lathe_trim_label.setWordWrap(True)
+        trim_layout.addWidget(self.lathe_trim_label, 1)
+        self.lathe_trim_start_btn = QtWidgets.QPushButton("Início no modelo…")
+        self.lathe_trim_start_btn.setToolTip("Clique um ponto do perfil para definir o início do trecho usinado.")
+        self.lathe_trim_start_btn.clicked.connect(lambda _c=False: self._pick_profile_trim("start"))
+        trim_layout.addWidget(self.lathe_trim_start_btn)
+        self.lathe_trim_end_btn = QtWidgets.QPushButton("Fim no modelo…")
+        self.lathe_trim_end_btn.setToolTip("Clique um ponto do perfil para definir o fim do trecho usinado.")
+        self.lathe_trim_end_btn.clicked.connect(lambda _c=False: self._pick_profile_trim("end"))
+        trim_layout.addWidget(self.lathe_trim_end_btn)
+        self.lathe_trim_clear_btn = QtWidgets.QPushButton("Limpar trecho")
+        self.lathe_trim_clear_btn.clicked.connect(self._clear_profile_trim)
+        trim_layout.addWidget(self.lathe_trim_clear_btn)
+        layout.addWidget(self.lathe_trim_widget)
         layout.addStretch(1)
         self.tabs.addTab(page, "Geometria")
 
@@ -2697,6 +2719,9 @@ class OperationDialog(QtWidgets.QDialog):
         for attr in ("lathe_thread_length_spin", "lathe_thread_clearance_spin",
                      "lathe_thread_finish_spin", "lathe_thread_chamfer_spin", "lathe_thread_spring_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_lathe_thread)
+        if hasattr(self, "lathe_trim_widget"):
+            self.lathe_trim_widget.setVisible(is_lathe_profile or is_lathe_bore)
+            self._refresh_lathe_trim_label()
         if hasattr(self, "pocket_boundary_widget"):
             self.pocket_boundary_widget.setVisible(is_pocket)
             refs = self._stock_boundary_refs()
@@ -2957,6 +2982,84 @@ class OperationDialog(QtWidgets.QDialog):
         self._geometry["diameter_min"] = float(self.diameter_min_spin.value())
         self._geometry["diameter_max"] = float(self.diameter_max_spin.value())
         self._refresh_geometry_list()
+        self._on_changed()
+
+    def _refresh_lathe_trim_label(self) -> None:
+        if not hasattr(self, "lathe_trim_label"):
+            return
+        trim = self._geometry.get("lathe_profile_trim") if isinstance(self._geometry, dict) else None
+        if not isinstance(trim, dict) or not trim:
+            self.lathe_trim_label.setText("Trecho do perfil: perfil inteiro")
+            return
+        parts = []
+        for which, label in (("start", "início"), ("end", "fim")):
+            ent = trim.get(which)
+            if isinstance(ent, dict):
+                parts.append(f"{label} r={float(ent.get('r', 0.0)):.2f} z={float(ent.get('z', 0.0)):.2f}")
+        self.lathe_trim_label.setText("Trecho do perfil: " + (" · ".join(parts) if parts else "perfil inteiro"))
+
+    def _pick_profile_trim(self, which: str) -> None:
+        setup = self._get_setup()
+        if setup is None or not camdoc.setup_compatible(setup, "turning"):
+            self._set_status("Escolha um setup de torneamento para escolher o trecho do perfil.", "warn")
+            return
+        if self._gui is None or not hasattr(self._gui, "getMainWindow"):
+            self._set_status("A escolha no modelo só está disponível na interface gráfica do FreeCAD.", "warn")
+            return
+        from .lathe import geo as lgeo
+
+        try:
+            ctx = lgeo.setup_context(setup, self._doc)
+        except Exception as exc:
+            self._set_status(f"Não foi possível ler o setup de torno: {exc}", "warn")
+            return
+        was_modal = bool(self.isModal())
+        if was_modal:
+            try:
+                self.setModal(False)
+            except Exception:
+                pass
+        try:
+            res = pick_point_nonmodal(
+                self._doc, self._gui, parent=None,
+                title="Início do trecho do perfil" if which == "start" else "Fim do trecho do perfil",
+                hint="Clique no perfil do modelo no ponto de início/fim do trecho e conclua. O painel permanece aberto.",
+            )
+        finally:
+            if was_modal:
+                try:
+                    self.setModal(True)
+                except Exception:
+                    pass
+            self.raise_()
+            self.activateWindow()
+        if not res:
+            return
+        try:
+            gx, gy, gz = float(res.get("x", 0.0)), float(res.get("y", 0.0)), float(res.get("z", 0.0))
+            r = math.hypot(gx - float(ctx["cx"]), gy - float(ctx["cy"]))
+            z = gz - float(ctx["face_z"])
+        except Exception:
+            self._set_status("Ponto escolhido inválido para o perfil do torno.", "warn")
+            return
+        if not isinstance(self._geometry, dict):
+            self._geometry = {}
+        trim = dict(self._geometry.get("lathe_profile_trim") or {})
+        trim[which] = {"r": round(r, 4), "z": round(z, 4), "label": str(res.get("label", ""))}
+        self._geometry["lathe_profile_trim"] = trim
+        self._refresh_lathe_trim_label()
+        self._update_geometry_info()
+        self._on_changed()
+        self._set_status(
+            f"{'Início' if which == 'start' else 'Fim'} do trecho definido em r={r:.2f} mm, z={z:.2f} mm (torno).",
+            "info",
+        )
+
+    def _clear_profile_trim(self) -> None:
+        if isinstance(self._geometry, dict):
+            self._geometry.pop("lathe_profile_trim", None)
+        self._refresh_lathe_trim_label()
+        self._update_geometry_info()
         self._on_changed()
 
     def _set_contour_refs(self, refs: list[Any]) -> None:
