@@ -18,6 +18,7 @@ from fcam.sim import path as simpath  # noqa: E402
 from fcam.sim import collision as simcol  # noqa: E402
 from fcam.sim import material as simmat  # noqa: E402
 from fcam.sim import pathcheck as simcheck  # noqa: E402
+from fcam.sim import compare as simcompare  # noqa: E402
 
 
 class SimPathTest(unittest.TestCase):
@@ -311,6 +312,73 @@ class SimPathCheckTest(unittest.TestCase):
         self.assertIn("holder", kinds, issues)
         self.assertIn("peça", issues[0]["label"])
         self.assertEqual(issues[0]["point_index"], 0)
+
+class SimCompareTest(unittest.TestCase):
+    def test_e5_heightmap_compare_green_blue_red_and_tolerance(self):
+        stock = Part.makeBox(20.0, 20.0, 10.0, App.Vector(0.0, 0.0, 0.0))
+        part = Part.makeBox(10.0, 10.0, 5.0, App.Vector(5.0, 5.0, 0.0))
+        hm = simmat.HeightmapRemoval(stock, resolution=1.0)
+        target = simcompare.heightmap_target(hm, part)
+        self.assertIsNotNone(target)
+        # Inicial: tudo no topo do bruto => sobra (azul).
+        comp0 = simcompare.classify_heightmap(hm, target, 0.05)
+        self.assertGreater(comp0["stats"]["stock"], 0)
+        self.assertEqual(comp0["stats"]["gouge"], 0)
+        # Ajusta o mapa: peça no topo alvo e resto removido até o fundo => verde.
+        import numpy as np
+        top = target["top"]
+        inside = np.isfinite(top)
+        hm.heights[:] = hm.zmin
+        hm.heights[inside] = top[inside]
+        comp_ok = simcompare.classify_heightmap(hm, target, 0.05)
+        self.assertEqual(comp_ok["stats"]["gouge"], 0)
+        self.assertEqual(comp_ok["stats"]["stock"], 0)
+        self.assertEqual(comp_ok["stats"]["ok"], comp_ok["stats"]["total"])
+        # Uma célula da peça com sobra e outra com invasão.
+        iy, ix = np.argwhere(inside)[len(np.argwhere(inside)) // 2]
+        hm.heights[iy, ix] = float(top[iy, ix]) + 0.5
+        iy2, ix2 = [int(v[0]) for v in np.argwhere(inside)[:1]] + [int(v[1]) for v in np.argwhere(inside)[:1]]
+        hm.heights[iy2, ix2] = float(top[iy2, ix2]) - 0.2
+        comp = simcompare.classify_heightmap(hm, target, 0.05)
+        self.assertEqual(comp["stats"]["stock"], 1)
+        self.assertEqual(comp["stats"]["gouge"], 1)
+        # Tolerância maior absorve a invasão de 0,2 mm e a sobra de 0,5 mm.
+        comp_tol = simcompare.classify_heightmap(hm, target, 0.6)
+        self.assertEqual(comp_tol["stats"]["gouge"], 0)
+        self.assertEqual(comp_tol["stats"]["stock"], 0)
+        # A malha aceita as cores de comparação.
+        hm.heights[iy2, ix2] = float(top[iy2, ix2]) - 0.5
+        comp2 = simcompare.classify_heightmap(hm, target, 0.05)
+        verts, tris, colors = hm.mesh(cell_colors=comp2["cell_colors"])
+        self.assertTrue(verts and tris and len(colors) == len(tris))
+        self.assertIn(simcompare.GOUGE_COLOR, colors)
+        self.assertIn(simcompare.OK_COLOR, colors)
+
+    def test_e5_lathe_compare_profile_and_tolerance(self):
+        lm = simmat.LatheRemoval(0.0, 0.0, 0.0, 10.0, 0.0, -20.0, resolution=1.0)
+        part = Part.makeCylinder(6.0, 20.0, App.Vector(0.0, 0.0, -20.0))
+        target = simcompare.lathe_target(lm, part)
+        self.assertIsNotNone(target)
+        self.assertTrue(any(r > 5.5 for r in target["outer"]))
+        comp0 = simcompare.classify_lathe(lm, target, 0.05)
+        self.assertGreater(comp0["stats"]["stock"], 0)
+        self.assertEqual(comp0["stats"]["gouge"], 0)
+        for i in range(lm.nz):
+            lm.outer[i] = target["outer"][i]
+            lm.inner[i] = target["inner"][i]
+        comp_ok = simcompare.classify_lathe(lm, target, 0.05)
+        self.assertEqual(comp_ok["stats"]["gouge"], 0)
+        self.assertEqual(comp_ok["stats"]["stock"], 0)
+        mid = lm.nz // 2
+        lm.outer[mid] = target["outer"][mid] - 0.5
+        comp_inv = simcompare.classify_lathe(lm, target, 0.05)
+        self.assertGreaterEqual(comp_inv["stats"]["gouge"], 1)
+        comp_tol = simcompare.classify_lathe(lm, target, 0.6)
+        self.assertEqual(comp_tol["stats"]["gouge"], 0)
+        verts, tris, colors = lm.mesh(slice_colors=comp_inv["slice_colors"])
+        self.assertTrue(verts and tris and len(colors) == len(tris))
+        self.assertIn(simcompare.GOUGE_COLOR, colors)
+
 
 if __name__ == "__main__":
     unittest.main()

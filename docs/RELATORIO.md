@@ -41,6 +41,68 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E4 — Mover operação para outro Setup (FEITO)
+
+**Feito**
+- `fcam/document.py::move_operation_to_setup(operation, setup)`: valida que o
+  destino pertence ao mesmo trabalho CAM, que é um `FcamSetup` e que a família
+  (`operations.op_family`) é compatível (Milling/MillTurn, Turning/MillTurn ou
+  Wire); troca `operation.Setup`, recalcula a trajetória no WCS/estoque/modelo
+  do novo Setup (`regenerate_operation`) e devolve `{ok, setup, old_setup,
+  result, error}`. Em falha de recálculo a operação fica no Setup de destino
+  com status **Erro**/mensagem para correção e o erro é avisado.
+- Menu de contexto na árvore (`FcamOperationViewProvider.setupContextMenu`)
+  ganhou **Mover para setup** com um item para cada Setup compatível do
+  trabalho, exceto o atual; método `_move_operation_to_setup` mostra
+  `QMessageBox.warning` + Console quando não é possível.
+- Teste `tests/test_document.py::test_e4_move_operation_to_setup_recalculates_and_warns`:
+  recusa Setup de torno incompatível sem alterar a operação; move para Setup 2
+  com origem X+5 e verifica nova origem da trajetória; Setup compatível sem
+  modelo move e retorna aviso/status Erro.
+
+**Parcial / não feito**
+- O alerta de falha usa caixa modal na GUI; o teste de núcleo cobre a API e a
+  validação, não o clique no menu da árvore em ambiente com GL real.
+- A operação continua no Setup de destino quando o recálculo falha (não volta
+  automaticamente ao Setup anterior).
+
+### E5 — Comparação com a peça (FEITO — fresamento 3x e torno)
+
+**Feito**
+- Novo `fcam/sim/compare.py`:
+  - **Fresamento 3 eixos**: `heightmap_target` rasteriza a malha triangulada
+    da peça sobre a grade do mapa de alturas (altura superior por célula);
+    `classify_heightmap` marca **verde** (dentro da tolerância), **azul**
+    (sobremetal restante acima da peça ou material restante onde a peça não
+    tem superfície) e **vermelho** (invasão: superfície restante abaixo do
+    topo da peça além da tolerância), com estatísticas %.
+  - **Torno**: `lathe_target` fatia a peça (`Shape.slice` em cada Z do
+    `LatheRemoval`), obtendo raio externo/interno alvo; `classify_lathe` compara
+    `outer`/`inner` restantes por fatia: azul se sobra raio externo ou falta
+    raio interno, vermelho se cortou abaixo do externo alvo ou além do interno
+    alvo, verde caso contrário.
+  - Cores: `OK_COLOR` (0,18;0,78;0,42), `STOCK_COLOR` (0,20;0,52;0,95),
+    `GOUGE_COLOR` (0,90;0,18;0,18). `HeightmapRemoval.mesh(cell_colors=...)` e
+    `LatheRemoval.mesh(slice_colors=...)` aceitam as cores de comparação.
+- Painel de simulação ganhou seção **COMPARAÇÃO**: checkbox **Comparar com a
+  peça**, spin de **tolerância** (0,001–10 mm, padrão 0,05 mm) e rótulo com
+  porcentagens verde/azul/vermelho; `Simulation3DSession.set_compare(enabled,
+  tolerance)` / `_compute_compare` / `_refresh_material_scene` aplicam a malha
+  colorida ao bruto restante e atualizam ao mover o ponto; alvo da peça é
+  cacheado por material/peça/resolução.
+- Testes: `tests/test_sim.py` (verde/azul/vermelho, tolerância absorvendo
+  desvio, malha colorida, alvo e classificação do torno) e `tests/gui_smoke.py`
+  (liga/desliga comparação na sessão 3D, estatísticas, rótulo e spin de
+  tolerância). `scripts/test_gui.sh` OK, `scripts/test_ui.sh` OK.
+
+**Parcial / não feito**
+- Fresamento 3D representa só o topo por coluna (mapa de alturas); rebaixos e
+  superfícies verticais ficam fora da comparação volumétrica. No torno a peça
+  é comparada por fatias Z do perfil externo/interno (adequado a peças
+  axisimétricas; peça não revolvida usa a fatia como aproximação).
+- A tolerância é absoluta em mm (não relativa) e a comparação não altera o
+  documento; é só visualização/estatística.
+
 ### E3 — Prévia ao vivo (FEITO)
 
 **Feito**

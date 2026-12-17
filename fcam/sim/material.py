@@ -301,7 +301,7 @@ class HeightmapRemoval(MaterialSimulation):
         self._mesh_topo = (all_tris, coord_idx, side_verts, side_colors, n_surface_tris)
         return self._mesh_topo
 
-    def mesh(self, color_transparent: float = 0.25):
+    def mesh(self, color_transparent: float = 0.25, cell_colors: Any = None):
         nx, ny = self.nx, self.ny
         if np is not None:
             all_tris, _coord_idx, side_verts, side_colors, n_surface_tris = self._mesh_topology()
@@ -312,14 +312,23 @@ class HeightmapRemoval(MaterialSimulation):
             verts = [tuple(v) for v in surf.tolist()]
             if side_verts:
                 verts.extend(side_verts)
-            cells = self.color_ids[:max(0, ny - 1), :max(0, nx - 1)].ravel()
-            lut = np.empty((len(OP_COLORS) + 1, 3), dtype=float)
-            lut[0] = STOCK_COLOR
-            for i, color in enumerate(OP_COLORS):
-                lut[i + 1] = color
-            rows = np.where(cells >= 0, (cells % len(OP_COLORS)) + 1, 0)
-            surf_cols = np.repeat(lut[rows], 2, axis=0)
-            colors = [tuple(c) for c in surf_cols.tolist()]
+            if cell_colors is not None:
+                arr = np.asarray(cell_colors, dtype=float)
+                if arr.ndim == 3 and arr.shape[0] == ny and arr.shape[1] == nx:
+                    cells_rgb = arr[:max(0, ny - 1), :max(0, nx - 1), :3].reshape(-1, 3)
+                else:
+                    cells_rgb = arr.reshape(-1, 3)
+                surf_cols = np.repeat(cells_rgb, 2, axis=0)
+                colors = [tuple(c) for c in surf_cols.tolist()]
+            else:
+                cells = self.color_ids[:max(0, ny - 1), :max(0, nx - 1)].ravel()
+                lut = np.empty((len(OP_COLORS) + 1, 3), dtype=float)
+                lut[0] = STOCK_COLOR
+                for i, color in enumerate(OP_COLORS):
+                    lut[i + 1] = color
+                rows = np.where(cells >= 0, (cells % len(OP_COLORS)) + 1, 0)
+                surf_cols = np.repeat(lut[rows], 2, axis=0)
+                colors = [tuple(c) for c in surf_cols.tolist()]
             if side_colors:
                 colors.extend(side_colors)
             return verts, all_tris, colors
@@ -335,9 +344,16 @@ class HeightmapRemoval(MaterialSimulation):
         for iy in range(ny - 1):
             for ix in range(nx - 1):
                 a = vid(ix, iy); b = vid(ix + 1, iy); c = vid(ix + 1, iy + 1); d = vid(ix, iy + 1)
-                cid = int(self.color_ids[iy][ix])
+                if cell_colors is not None:
+                    try:
+                        cc = cell_colors[iy][ix]
+                        col = tuple(float(v) for v in cc)
+                    except Exception:
+                        col = STOCK_COLOR
+                else:
+                    col = op_color(int(self.color_ids[iy][ix]))
                 tris.append((a, b, c)); tris.append((a, c, d))
-                colors.append(op_color(cid)); colors.append(op_color(cid))
+                colors.append(col); colors.append(col)
         if ny > 1 and nx > 1:
             for ix in range(nx - 1):
                 for iy, flip in ((0, False), (ny - 1, True)):
@@ -470,7 +486,7 @@ class LatheRemoval(MaterialSimulation):
                     self.snapshot(nxt)
                 k = nxt + 1
 
-    def mesh(self, color_transparent: float = 0.25):
+    def mesh(self, color_transparent: float = 0.25, slice_colors: Any = None):
         verts, tris, colors = [], [], []
         ntheta = 36
         nz = self.nz
@@ -491,7 +507,13 @@ class LatheRemoval(MaterialSimulation):
             return i * stride + ((k % ntheta) * 2 + (1 if inner else 0))
 
         for i in range(nz - 1):
-            col = op_color(int(self.color_ids[i]))
+            if slice_colors is not None and i < len(slice_colors):
+                try:
+                    col = tuple(float(v) for v in slice_colors[i])
+                except Exception:
+                    col = op_color(int(self.color_ids[i]))
+            else:
+                col = op_color(int(self.color_ids[i]))
             for k in range(ntheta):
                 # externa
                 a = vid(i, k, False); b = vid(i, k + 1, False)
@@ -502,7 +524,7 @@ class LatheRemoval(MaterialSimulation):
                 a = vid(i, k, True); b = vid(i + 1, k, True)
                 c = vid(i + 1, k + 1, True); d = vid(i, k + 1, True)
                 tris.append((a, b, c)); tris.append((a, c, d))
-                colors.extend([op_color(int(self.color_ids[i])), op_color(int(self.color_ids[i]))])
+                colors.extend([col, col])
         # tampas superior/inferior (anéis)
         for i, flip in ((0, True), (nz - 1, False)):
             for k in range(ntheta):

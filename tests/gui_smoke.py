@@ -457,6 +457,20 @@ try:
     sim.panel.resolution_spin.setValue(2.0)
     process_events()
     assert sim.material.resolution == 2.0 and sim.material.nx < old_nx
+    # E5: comparação com a peça (verde/azul/vermelho) e tolerância ajustável.
+    sim.set_compare(True, 0.05)
+    process_events()
+    assert sim.panel.compare_check.isChecked()
+    assert sim._compare_stats.get("total", 0) > 0
+    assert sim.panel.compare_info_label.isVisible()
+    info_txt = sim.panel.compare_info_label.text()
+    assert "Verde" in info_txt and "azul" in info_txt and "vermelho" in info_txt, info_txt
+    sim.panel.compare_tol_spin.setValue(0.5)
+    process_events()
+    assert abs(sim._compare_tolerance - 0.5) < 1e-9
+    sim.panel.compare_check.setChecked(False)
+    process_events()
+    assert not sim._compare_enabled and not sim.panel.compare_info_label.isVisible()
     # Controles: início, anterior, próximo, fim, play/pausa, slider e velocidade.
     sim.goto_end()
     assert sim.current_index == len(sim.points) - 1

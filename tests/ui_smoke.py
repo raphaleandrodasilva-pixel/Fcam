@@ -1476,7 +1476,8 @@ def main_sim_panel_layout():
                 overlaps.append((type(a).__name__, type(b).__name__, a.geometry().getRect(), b.geometry().getRect()))
     assert not overlaps, overlaps[:5]
     for w in (panel.show_tool_check, panel.show_stock_check, panel.stock_transparent_radio,
-              panel.issues_list, panel.scope_combo, panel.resolution_spin):
+              panel.issues_list, panel.scope_combo, panel.resolution_spin,
+              panel.compare_check, panel.compare_tol_spin):
         assert w.isVisible(), w
     panel.close()
     bar = playback.SimPlaybackBar(sess, None)

@@ -125,6 +125,34 @@ class SimControlPanel(QtWidgets.QWidget):
         self.material_warning_label.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Minimum)
         layout.addWidget(self.material_warning_label)
 
+        section("COMPARAÇÃO")
+        compare_row = QtWidgets.QHBoxLayout()
+        compare_row.setSpacing(4)
+        self.compare_check = QtWidgets.QCheckBox("Comparar com a peça")
+        self.compare_check.setToolTip(
+            "Compara o bruto restante com a peça: verde = ok, azul = sobremetal, vermelho = invasão."
+        )
+        self.compare_check.toggled.connect(self._on_option_changed)
+        compare_row.addWidget(self.compare_check)
+        compare_row.addStretch(1)
+        compare_row.addWidget(QtWidgets.QLabel("tol."))
+        self.compare_tol_spin = QtWidgets.QDoubleSpinBox()
+        self.compare_tol_spin.setRange(0.001, 10.0)
+        self.compare_tol_spin.setDecimals(3)
+        self.compare_tol_spin.setSingleStep(0.01)
+        self.compare_tol_spin.setValue(0.05)
+        self.compare_tol_spin.setSuffix(" mm")
+        self.compare_tol_spin.setFixedWidth(84)
+        self.compare_tol_spin.setToolTip("Tolerância da comparação em mm (verde dentro, azul acima, vermelho abaixo).")
+        self.compare_tol_spin.valueChanged.connect(self._on_option_changed)
+        compare_row.addWidget(self.compare_tol_spin)
+        layout.addLayout(compare_row)
+        self.compare_info_label = QtWidgets.QLabel("")
+        self.compare_info_label.setWordWrap(True)
+        self.compare_info_label.setStyleSheet("color:#33475E; font-size:10px;")
+        self.compare_info_label.setVisible(False)
+        layout.addWidget(self.compare_info_label)
+
         section("TRAJETÓRIA")
         self.path_all_radio = QtWidgets.QRadioButton("Toda")
         self.path_current_radio = QtWidgets.QRadioButton("Até a posição atual")
@@ -308,6 +336,11 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self._check_cut_collision = False
         self._last_material_mesh_key: Any = None
         self._material_warns: list[str] = []
+        self._compare_enabled = False
+        self._compare_tolerance = 0.05
+        self._compare_cache_key: Any = None
+        self._compare_target: Any = None
+        self._compare_stats: dict[str, Any] = {}
         super().__init__(operation, parent=parent, view=view, ask_holder=ask_holder, holder=holder,
                          install_ui=False, install_events=install_events)
         self._build_simulation_ui(parent)
@@ -474,6 +507,11 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             else:
                 self._path_mode = "all"
             self._show_rapids = bool(self.panel.show_rapids_check.isChecked())
+            try:
+                self._compare_enabled = bool(self.panel.compare_check.isChecked())
+                self._compare_tolerance = float(self.panel.compare_tol_spin.value())
+            except Exception:
+                pass
         self._refresh_scene_visibility()
         self._refresh_path_scene()
         if self.scene is not None and self.scene.available():
@@ -521,6 +559,14 @@ class Simulation3DSession(simverify.VerifyPositionSession):
 
     def _init_material(self) -> None:
         self.material = None
+        self._compare_cache_key = None
+        self._compare_target = None
+        self._compare_stats = {}
+        if self.panel is not None:
+            try:
+                self.panel.compare_info_label.setVisible(False)
+            except Exception:
+                pass
         if self._is_wire():
             if self.panel is not None:
                 try:
@@ -611,9 +657,85 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             return
         mat.step_to(int(index), self._apply_material_range)
 
+    def _compute_compare(self) -> dict[str, Any] | None:
+        mat = self.material
+        part = self.part_shape
+        if mat is None or part is None:
+            return None
+        from . import compare as simcompare
+        key = (id(mat), id(part), getattr(mat, "resolution", 0.0), self.family)
+        if key != self._compare_cache_key:
+            self._compare_cache_key = key
+            try:
+                if isinstance(mat, simmat.HeightmapRemoval):
+                    self._compare_target = simcompare.heightmap_target(mat, part)
+                elif isinstance(mat, simmat.LatheRemoval):
+                    self._compare_target = simcompare.lathe_target(mat, part)
+                else:
+                    self._compare_target = None
+            except Exception:
+                self._compare_target = None
+        if self._compare_target is None:
+            return None
+        try:
+            if isinstance(mat, simmat.HeightmapRemoval):
+                comp = simcompare.classify_heightmap(mat, self._compare_target, self._compare_tolerance)
+            elif isinstance(mat, simmat.LatheRemoval):
+                comp = simcompare.classify_lathe(mat, self._compare_target, self._compare_tolerance)
+            else:
+                comp = None
+        except Exception:
+            comp = None
+        if comp is not None:
+            self._compare_stats = dict(comp.get("stats", {}))
+        return comp
+
+    def _update_compare_label(self) -> None:
+        if self.panel is None:
+            return
+        lbl = self.panel.compare_info_label
+        if not self._compare_enabled:
+            lbl.setVisible(False)
+            return
+        stats = self._compare_stats or {}
+        if not stats or not stats.get("total"):
+            lbl.setText("Comparação indisponível (sem peça/modelo).")
+        else:
+            lbl.setText(
+                f"Verde {stats['ok_pct']:.0f}% · azul {stats['stock_pct']:.0f}% · "
+                f"vermelho {stats['gouge_pct']:.0f}% (tol. {self._compare_tolerance:g} mm)"
+            )
+        lbl.setToolTip(
+            "Verde: dentro da tolerância. Azul: sobremetal restante. Vermelho: invasão da peça. "
+            "Ajuste a tolerância ao lado."
+        )
+        lbl.setVisible(True)
+
+    def set_compare(self, enabled: bool, tolerance: float | None = None) -> None:
+        self._compare_enabled = bool(enabled)
+        if tolerance is not None:
+            self._compare_tolerance = max(0.001, min(10.0, float(tolerance)))
+        if self.panel is not None:
+            try:
+                self.panel.compare_check.blockSignals(True)
+                self.panel.compare_check.setChecked(self._compare_enabled)
+                self.panel.compare_check.blockSignals(False)
+                self.panel.compare_tol_spin.blockSignals(True)
+                self.panel.compare_tol_spin.setValue(self._compare_tolerance)
+                self.panel.compare_tol_spin.blockSignals(False)
+            except Exception:
+                pass
+        self._last_material_mesh_key = None
+        self._refresh_material_scene()
+
     def _refresh_material_scene(self) -> None:
         mat = getattr(self, "material", None)
-        if mat is None or self.scene is None or not self.scene.available():
+        if mat is None:
+            self._update_compare_label()
+            return
+        comp = self._compute_compare() if self._compare_enabled else None
+        self._update_compare_label()
+        if self.scene is None or not self.scene.available():
             return
         visible = bool(self._show_stock and self._stock_mode != "hidden")
         if not visible:
@@ -621,11 +743,21 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             self._last_material_mesh_key = None
             return
         key = (id(mat), getattr(mat, "state_version", 0), getattr(mat, "resolution", 0.0),
-               self._stock_mode)
+               self._stock_mode, self._compare_enabled,
+               round(self._compare_tolerance, 6) if self._compare_enabled else 0.0)
         if key == self._last_material_mesh_key:
             self.scene.set_visible("stock_material", True)
             return
-        verts, tris, colors = mat.mesh()
+        try:
+            if comp is not None:
+                if isinstance(mat, simmat.HeightmapRemoval):
+                    verts, tris, colors = mat.mesh(cell_colors=comp.get("cell_colors"))
+                else:
+                    verts, tris, colors = mat.mesh(slice_colors=comp.get("slice_colors"))
+            else:
+                verts, tris, colors = mat.mesh()
+        except Exception:
+            verts, tris, colors = mat.mesh()
         trans = 0.0 if self._stock_mode == "solid" else 0.55
         self.scene.set_colored_mesh("stock_material", verts, tris, colors,
                                     transparency=trans, visible=True)
@@ -642,6 +774,8 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             self.material.applied_index = -1
             self.material.snapshots.clear()
             self._last_material_mesh_key = None
+            self._compare_cache_key = None
+            self._compare_target = None
             self._update_material(idx)
             self._refresh_material_scene()
 
