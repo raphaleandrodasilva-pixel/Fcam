@@ -541,6 +541,39 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 - `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`; arquivo
   dedicado `tests/test_p6.py`.
 
+### Ajuste da faixa de abas e novas capturas (pós-P6, antes da Parte 4)
+
+**Feito**
+- `fcam/ribbon.py`: botões com ícones 36×36, altura 76 px e largura calculada
+  pelo `QFontMetrics` da linha mais longa (sem corte), rótulos curtos em até
+  duas linhas (`Novo\ntrabalho`, `Perfil\nexterno`, `Verificar\nposição` etc.)
+  e títulos de grupo com altura mínima. Aba `Fio` passou a `Fio (erosão)`
+  (igual ao mockup); barra com largura mínima pelo `sizeHint` para não cortar
+  grupos. O menu de cada grupo só aparece quando há itens ocultos.
+- **Torneamento**: o grupo `Torneamento` agora exibe os **6 botões** (Facear,
+  Perfil externo, Mandrilar, Canal, Corte, Rosca), sem menu, como no mockup
+  `2_aba_torneamento.png`; `Furar centro` fica no grupo Furação.
+- Contagem de botões visíveis alinhada aos mockups: Fresamento 2D mostra 4
+  (Adaptive, Cavidade, Facear, Contorno 2D) + menu para os demais; 3D mostra 3
+  + menu; Furação mostra 2 + menu; Fio mostra todos os 2+2.
+- Capturas reais (Qt offscreen, `win.grab()`) em `docs/capturas/`:
+  `1_aba_fresamento.png`, `2_aba_torneamento.png`, `3_aba_fio.png`; comparadas
+  visualmente com `docs/mockups/mockups/1_aba_fresamento.png`,
+  `2_aba_torneamento.png` e `3_aba_fio.png` (mesma ordem de grupos, 6 botões no
+  torno, sem texto cortado, tema claro mantido).
+- Removidos os arquivos `.zip` de `docs/` (`maquetes_fcam.zip` e
+  `maquetes_fcam (1).zip`) e as capturas antigas da raiz de `docs/` que foram
+  substituídas pelas novas em `docs/capturas/`.
+- Testes: `scripts/test_ui.sh` OK; `scripts/test_gui.sh` OK (inclui checagem
+  dos 6 botões de torneamento e do título `Fio (erosão)`); `tests/gui_smoke.py`
+  atualizado.
+
+**Continuação**
+- V3 (remoção de material por mapa de alturas) já estava implementado e
+  testado no commit `c755778` (Parte 2); nenhuma pendência de V3 foi encontrada
+  ao revisar os testes `tests/test_sim.py`. A sequência segue para a Parte 4
+  (fio: W1–W4 e pós).
+
 ## Limitações conhecidas (herdadas de `fb845a8`)
 
 Registradas no documento e ainda não corrigidas nesta execução:

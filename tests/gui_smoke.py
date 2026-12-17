@@ -46,11 +46,16 @@ try:
     assert toolbar is not None, "Faixa Fcam não montada ao ativar a bancada"
     tabs = toolbar.findChild(QtWidgets.QTabWidget, "FcamRibbonTabs")
     assert tabs is not None and tabs.count() == 3, tabs.count() if tabs else None
-    assert [tabs.tabText(i) for i in range(3)] == ["Fresamento", "Torneamento", "Fio"]
+    assert [tabs.tabText(i) for i in range(3)] == ["Fresamento", "Torneamento", "Fio (erosão)"]
     assert tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_mill_face") is not None
     assert tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_lathe_profile") is not None
     wire_btn = tabs.findChild(QtWidgets.QToolButton, "RibbonBtn_Fcam_Op_wire_contour")
     assert wire_btn is not None
+    # No torno, as 6 estratégias do grupo Torneamento ficam visíveis como botões.
+    turn_btns = [tabs.findChild(QtWidgets.QToolButton, f"RibbonBtn_Fcam_Op_{k}") for k in (
+        "lathe_face", "lathe_profile", "lathe_bore", "lathe_groove", "lathe_partoff", "lathe_thread")]
+    assert all(b is not None and b.isVisibleTo(tabs.widget(1)) for b in turn_btns), turn_btns
+    assert tabs.findChild(QtWidgets.QToolButton, "RibbonMenu_Torneamento") is None
     # Estratégias de fio ainda sem geração ficam desativadas com dica.
     if not ribbon_mod._command_available("Fcam_Op_wire_contour"):
         assert not wire_btn.isEnabled() and wire_btn.toolTip() == "em desenvolvimento"

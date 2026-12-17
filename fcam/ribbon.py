@@ -15,78 +15,101 @@ from .icons import icon_path
 _RIBBON: dict[str, Any] = {"toolbar": None, "menu": None, "menu_created": False}
 
 
-def _op_item(kind: str, label: str | None = None) -> dict[str, str]:
+def _op_item(kind: str, label: str | None = None, short: str | None = None) -> dict[str, str]:
     spec = operations.OP_TYPES.get(kind, {})
+    short_labels = {
+        "mill_adaptive": "Adaptive", "mill_pocket_2d": "Cavidade", "mill_face": "Facear",
+        "mill_contour_2d": "Contorno\n2D", "mill_slot": "Canal", "mill_trace": "Trace",
+        "mill_chamfer_2d": "Chanfro", "mill_engrave": "Engrave",
+        "mill_3d_roughing": "Desbaste", "mill_3d_parallel": "Paralelo",
+        "mill_3d_waterline": "Contorno\n3D", "mill_3d_horizontal": "Horizontal",
+        "mill_3d_scallop": "Scallop", "mill_3d_pencil": "Pencil", "mill_3d_rest": "Sobra",
+        "mill_drill": "Furação", "mill_bore": "Bore", "mill_circle": "Circular",
+        "mill_thread": "Roscar",
+        "lathe_face": "Facear", "lathe_profile": "Perfil\nexterno", "lathe_bore": "Mandrilar",
+        "lathe_groove": "Canal", "lathe_partoff": "Corte", "lathe_thread": "Rosca",
+        "lathe_drill": "Furar\ncentro",
+        "wire_contour": "Contorno", "wire_nocore": "Sem\nretalho",
+        "wire_taper": "Cônico", "wire_4axis": "4 eixos",
+    }
     return {
         "command": f"Fcam_Op_{kind}", "kind": kind,
         "label": label or str(spec.get("label", kind)),
+        "short": short or short_labels.get(kind) or str(spec.get("label", kind)),
         "icon": str(spec.get("icon", "fcam_operation")),
     }
 
 
-def _cmd_item(command: str, label: str, icon: str) -> dict[str, str]:
-    return {"command": command, "label": label, "icon": icon}
+def _cmd_item(command: str, label: str, icon: str, short: str | None = None) -> dict[str, str]:
+    return {"command": command, "label": label, "short": short or label, "icon": icon}
+
+
+def _group(title: str, items: list[dict[str, str]], show: int | None = None) -> dict[str, Any]:
+    """Grupo da faixa; ``show`` limita os botões visíveis (restantes vão no menu)."""
+    return {"title": title, "items": list(items),
+            "show": len(items) if show is None else max(1, min(int(show), len(items)))}
 
 
 TABS: list[dict[str, Any]] = [
     {
         "title": "Fresamento",
         "groups": [
-            ("Configurar", [
-                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job"),
-                _cmd_item("Fcam_NewSetup", "Novo setup", "fcam_setup"),
-                _cmd_item("Fcam_ToolManager", "Ferramentas", "fcam_tool_manager"),
+            _group("Configurar", [
+                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job", "Novo\ntrabalho"),
+                _cmd_item("Fcam_NewSetup", "Novo setup", "fcam_setup", "Novo\nsetup"),
+                _cmd_item("Fcam_ToolManager", "Ferramentas", "fcam_tool_manager", "Ferramentas"),
             ]),
-            ("2D", [_op_item(k) for k in (
+            _group("2D", [_op_item(k) for k in (
                 "mill_adaptive", "mill_pocket_2d", "mill_face", "mill_contour_2d",
                 "mill_slot", "mill_trace", "mill_chamfer_2d", "mill_engrave",
-            )]),
-            ("3D", [_op_item(k) for k in (
+            )], show=4),
+            _group("3D", [_op_item(k) for k in (
                 "mill_3d_roughing", "mill_3d_parallel", "mill_3d_waterline",
                 "mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest",
-            )]),
-            ("Furação", [_op_item(k) for k in ("mill_drill", "mill_bore", "mill_circle", "mill_thread")]),
-            ("Ações", [
-                _cmd_item("Fcam_VerifyPosition", "Verificar posição", "verify"),
-                _cmd_item("Fcam_Simulate", "Simular", "simulate"),
-                _cmd_item("Fcam_PostFanuc", "G-code", "tools_export"),
+            )], show=3),
+            _group("Furação", [_op_item(k) for k in ("mill_drill", "mill_bore", "mill_circle", "mill_thread")], show=2),
+            _group("Ações", [
+                _cmd_item("Fcam_VerifyPosition", "Verificar posição", "verify", "Verificar\nposição"),
+                _cmd_item("Fcam_Simulate", "Simular", "simulate", "Simular"),
+                _cmd_item("Fcam_PostFanuc", "G-code", "tools_export", "G-code"),
             ]),
         ],
     },
     {
         "title": "Torneamento",
         "groups": [
-            ("Configurar", [
-                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job"),
-                _cmd_item("Fcam_NewSetupTurning", "Novo setup de torno", "fcam_setup"),
-                _cmd_item("Fcam_ToolManagerTurning", "Ferramentas de torno", "fcam_tool_manager"),
+            _group("Configurar", [
+                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job", "Novo\ntrabalho"),
+                _cmd_item("Fcam_NewSetupTurning", "Novo setup de torno", "fcam_setup", "Setup\ntorno"),
+                _cmd_item("Fcam_ToolManagerTurning", "Ferramentas de torno", "fcam_tool_manager", "Ferramentas"),
             ]),
-            ("Torneamento", [_op_item(k) for k in (
+            # As 6 estratégias do grupo Torneamento ficam sempre visíveis (sem menu).
+            _group("Torneamento", [_op_item(k) for k in (
                 "lathe_face", "lathe_profile", "lathe_bore", "lathe_groove",
                 "lathe_partoff", "lathe_thread",
-            )]),
-            ("Furação", [_op_item("lathe_drill")]),
-            ("Ações", [
-                _cmd_item("Fcam_VerifyPosition", "Verificar posição", "verify"),
-                _cmd_item("Fcam_Simulate", "Simular", "simulate"),
-                _cmd_item("Fcam_PostFanuc", "G-code", "tools_export"),
+            )], show=6),
+            _group("Furação", [_op_item("lathe_drill")]),
+            _group("Ações", [
+                _cmd_item("Fcam_VerifyPosition", "Verificar posição", "verify", "Verificar\nposição"),
+                _cmd_item("Fcam_Simulate", "Simular", "simulate", "Simular"),
+                _cmd_item("Fcam_PostFanuc", "G-code", "tools_export", "G-code"),
             ]),
         ],
     },
     {
-        "title": "Fio",
+        "title": "Fio (erosão)",
         "groups": [
-            ("Configurar", [
-                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job"),
-                _cmd_item("Fcam_NewSetupWire", "Novo setup de fio", "fcam_setup"),
-                _cmd_item("Fcam_WireTech", "Fio e tecnologia", "fcam_tool_manager"),
+            _group("Configurar", [
+                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job", "Novo\ntrabalho"),
+                _cmd_item("Fcam_NewSetupWire", "Novo setup de fio", "fcam_setup", "Setup\nfio"),
+                _cmd_item("Fcam_WireTech", "Fio e tecnologia", "fcam_tool_manager", "Ferramentas"),
             ]),
-            ("2 eixos", [_op_item(k) for k in ("wire_contour", "wire_nocore")]),
-            ("Cônico e 4 eixos", [_op_item(k) for k in ("wire_taper", "wire_4axis")]),
-            ("Ações", [
-                _cmd_item("Fcam_VerifyPosition", "Verificar posição", "verify"),
-                _cmd_item("Fcam_Simulate", "Simular", "simulate"),
-                _cmd_item("Fcam_PostFanuc", "G-code", "tools_export"),
+            _group("2 eixos", [_op_item(k) for k in ("wire_contour", "wire_nocore")]),
+            _group("Cônico e 4 eixos", [_op_item(k) for k in ("wire_taper", "wire_4axis")]),
+            _group("Ações", [
+                _cmd_item("Fcam_VerifyPosition", "Verificar posição", "verify", "Verificar\nposição"),
+                _cmd_item("Fcam_Simulate", "Simular", "simulate", "Simular"),
+                _cmd_item("Fcam_PostFanuc", "G-code", "tools_export", "G-code"),
             ]),
         ],
     },
@@ -116,65 +139,74 @@ def _style_ribbon(toolbar: QtWidgets.QToolBar) -> None:
         "QToolBar { background:#F8FAFC; border:none; border-bottom:1px solid #D3DCE6; spacing:0; padding:0; }"
         "QTabWidget::pane { border:none; background:#F8FAFC; }"
         "QTabBar::tab { background:#EEF3F8; color:#33475E; border:1px solid #D3DCE6; border-bottom:none;"
-        " padding:6px 16px; margin-right:2px; border-top-left-radius:6px; border-top-right-radius:6px; font-weight:600; }"
+        " padding:7px 16px; margin-right:3px; border-top-left-radius:6px; border-top-right-radius:6px;"
+        " font-weight:600; font-size:12px; min-width:72px; }"
         "QTabBar::tab:selected { background:#FFFFFF; color:#0B6FD6; border-bottom:2px solid #0B6FD6; }"
         "QToolButton { border:1px solid transparent; border-radius:6px; background:transparent; color:#26384B;"
-        " padding:2px 4px; }"
+        " padding:2px 3px; font-size:11px; }"
         "QToolButton:hover { background:#E8F2FF; border-color:#B9D5F5; }"
         "QToolButton:disabled { color:#9AA8B7; }"
         "QToolButton::menu-indicator { image:none; }"
-        "QLabel#RibbonGroupTitle { color:#64748B; font-size:11px; font-weight:600; }"
+        "QLabel#RibbonGroupTitle { color:#64748B; font-size:11px; font-weight:600; padding-top:1px; }"
         "QFrame#RibbonGroup { background:transparent; }"
         "QFrame#RibbonSeparator { background:#D3DCE6; max-width:1px; min-width:1px; margin:8px 4px; }"
     )
 
 
 def _make_group(group: dict[str, Any], owner: QtWidgets.QWidget | None = None) -> QtWidgets.QWidget:
-    title, items = group
+    title, items, show_n = group["title"], group["items"], int(group.get("show", len(group["items"])))
     frame = QtWidgets.QFrame()
     frame.setObjectName("RibbonGroup")
     layout = QtWidgets.QVBoxLayout(frame)
-    layout.setContentsMargins(6, 4, 6, 2)
-    layout.setSpacing(2)
+    layout.setContentsMargins(5, 3, 5, 1)
+    layout.setSpacing(1)
     row = QtWidgets.QHBoxLayout()
     row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(4)
-    for item in items[:3]:
+    row.setSpacing(2)
+    visible_items = items[:show_n]
+    for item in visible_items:
         btn = QtWidgets.QToolButton(frame)
         btn.setObjectName(f"RibbonBtn_{item['command']}")
         btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
         btn.setIcon(QtGui.QIcon(icon_path(item["icon"])))
-        btn.setIconSize(QtCore.QSize(28, 28))
-        btn.setText(item["label"])
-        btn.setFixedSize(82, 58)
-        btn.setToolTip(item["label"])
+        btn.setIconSize(QtCore.QSize(36, 36))
+        display = str(item.get("short") or item.get("label") or "")
+        btn.setText(display)
+        fm = btn.fontMetrics()
+        # Largura suficiente para a linha mais longa; nada de texto cortado.
+        line_widths = [fm.horizontalAdvance(line) for line in display.split("\n")] or [fm.horizontalAdvance(display)]
+        text_w = max(line_widths) + 16
+        btn.setFixedSize(max(64, text_w), 76)
+        btn.setToolTip(str(item["label"]))
         available = _command_available(item["command"])
         btn.setEnabled(available)
         if not available:
             btn.setToolTip("em desenvolvimento")
         btn.clicked.connect(lambda _checked=False, c=item["command"]: _run_command(c))
         row.addWidget(btn)
-    menu_btn = QtWidgets.QToolButton(frame)
-    menu_btn.setObjectName(f"RibbonMenu_{title}")
-    menu_btn.setText("▾")
-    menu_btn.setToolTip(f"Todos os itens: {title}")
-    menu_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-    menu_btn.setFixedSize(22, 58)
-    menu = QtWidgets.QMenu(menu_btn)
-    for item in items:
-        act = menu.addAction(QtGui.QIcon(icon_path(item["icon"])), item["label"])
-        available = _command_available(item["command"])
-        act.setEnabled(available)
-        if not available:
-            act.setToolTip("em desenvolvimento")
-        act.triggered.connect(lambda _checked=False, c=item["command"]: _run_command(c))
-    menu_btn.setMenu(menu)
-    row.addWidget(menu_btn)
+    if len(items) > len(visible_items):
+        menu_btn = QtWidgets.QToolButton(frame)
+        menu_btn.setObjectName(f"RibbonMenu_{title}")
+        menu_btn.setText("▾")
+        menu_btn.setToolTip(f"Todos os itens: {title}")
+        menu_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu_btn.setFixedSize(22, 76)
+        menu = QtWidgets.QMenu(menu_btn)
+        for item in items:
+            act = menu.addAction(QtGui.QIcon(icon_path(item["icon"])), str(item.get("label", "")))
+            available = _command_available(item["command"])
+            act.setEnabled(available)
+            if not available:
+                act.setToolTip("em desenvolvimento")
+            act.triggered.connect(lambda _checked=False, c=item["command"]: _run_command(c))
+        menu_btn.setMenu(menu)
+        row.addWidget(menu_btn)
     row.addStretch(1)
     layout.addLayout(row)
     label = QtWidgets.QLabel(title)
     label.setObjectName("RibbonGroupTitle")
     label.setAlignment(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignVCenter)
+    label.setMinimumHeight(14)
     layout.addWidget(label)
     return frame
 
@@ -189,6 +221,11 @@ def build_ribbon(parent: Any) -> QtWidgets.QToolBar:
     tabs = QtWidgets.QTabWidget()
     tabs.setObjectName("FcamRibbonTabs")
     tabs.setDocumentMode(True)
+    tabs.setElideMode(QtCore.Qt.ElideNone)
+    try:
+        tabs.tabBar().setExpanding(False)
+    except Exception:
+        pass
     for tab in TABS:
         page = QtWidgets.QWidget()
         page.setObjectName(f"RibbonTab_{tab['title']}")
@@ -206,6 +243,10 @@ def build_ribbon(parent: Any) -> QtWidgets.QToolBar:
         row.addStretch(1)
         tabs.addTab(page, tab["title"])
     toolbar.addWidget(tabs)
+    try:
+        toolbar.setMinimumWidth(toolbar.sizeHint().width())
+    except Exception:
+        pass
     return toolbar
 
 
