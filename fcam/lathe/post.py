@@ -146,8 +146,9 @@ def _move_lines(moves: list[dict[str, Any]], ts: dict[str, Any],
                     "Rosca G76 em polegadas não é suportada com segurança porque o formato "
                     "de P/Q/R varia entre controles; gere em G21 (mm) ou ajuste o pós da máquina."
                 )
-            # Compatibilidade com trajetórias antigas: o gerador novo também
-            # fornece os campos neutros e o pós monta o G76 (ver M1-3).
+            # Compatibilidade com trajetórias antigas salvas em .FCStd: se o
+            # movimento ainda traz as linhas prontas, reaproveita; nos movimentos
+            # novos o pós monta o G76 a partir dos campos neutros (x em raio).
             if mv.get("g76_line1") and mv.get("g76_line2"):
                 lines.append(str(mv.get("g76_line1", "")))
                 lines.append(str(mv.get("g76_line2", "")))

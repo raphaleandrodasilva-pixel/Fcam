@@ -723,8 +723,6 @@ def generate_lathe_thread(operation: Any, doc: Any | None = None) -> dict[str, A
         if x_final <= 0.0:
             raise ToolpathError("O diâmetro menor da rosca ficou nulo/negativo.")
         x_start = nominal / 2.0 + clearance
-    p_micron = int(round(height * 1000.0))
-    line1 = f"G76 P{finish:02d}{chamfer:02d}{angle:02d} Q100 R0.05"
     g50 = int(cd["max_rpm"])
     rpm = int(cd["rpm"] or min(cd["max_rpm"], 1200))
     feed = pitch
@@ -737,11 +735,14 @@ def generate_lathe_thread(operation: Any, doc: Any | None = None) -> dict[str, A
         # mesmo alvo Z (a defasagem angular é feita no controle pela entrada).
         _add_rapid(moves, x_start, z_clear)
         z_line = z_end
-        line2 = f"G76 X{x_final:.2f} Z{z_line:.1f} P{p_micron} Q300 F{feed:.3g}"
         mv = {
+            # O percurso neutro guarda x em RAIO. O pós converte para o X em
+            # diâmetro do G76 e monta as duas linhas do ciclo (M1-3).
             "type": "thread_pass", "x": round(x_final / 2.0 if not internal else nominal / 2.0, 4),
             "y": 0.0, "z": round(z_line, 4), "feed": feed,
-            "g76_line1": line1, "g76_line2": line2,
+            "thread_height": round(height, 6), "thread_pitch": round(pitch, 6),
+            "thread_finish_passes": finish, "thread_chamfer": chamfer,
+            "thread_angle": float(angle), "thread_mode": mode,
             "thread_start": idx + 1 if idx < starts else 0,
             "spring": idx >= starts,
         }
@@ -763,7 +764,6 @@ def generate_lathe_thread(operation: Any, doc: Any | None = None) -> dict[str, A
         "spindle_mode": "rpm", "rpm": rpm, "g50": g50,
         "cut_length": round(length * starts, 3), "origin": _origin(ctx),
         "feed_per_rev": feed, "surface_speed": cd["surface_speed"], "max_rpm": cd["max_rpm"],
-        "g76_line1": line1, "g76_line2": f"G76 X{x_final:.2f} Z{z_end:.1f} P{p_micron} Q300 F{feed:.3g}",
     }
 
 

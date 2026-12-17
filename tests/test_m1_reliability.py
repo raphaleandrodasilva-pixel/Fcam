@@ -345,3 +345,53 @@ class M1UnitsTest(M1BaseTest):
                         self.assertEqual(post._num(vb), post._num(va / 25.4), (a, b))
         finally:
             App.closeDocument(doc.Name)
+
+
+class M1ThreadG76Test(M1UnitsTest):
+    def _thread_op(self, doc, job, setup):
+        tool = camdoc.add_tool(doc, lathe_tool_data("lathe_thread_tool", 8, nose=0.1),
+                               job, setup=setup)
+        params = opp.default_parameters(tool.Proxy.get_tool_data(tool))
+        params["passes"].update({
+            "thread_mode": "external", "thread_diameter": 10.0, "thread_pitch": 1.5,
+            "lathe_thread_length": 20.0, "thread_starts": 1,
+            "lathe_thread_finish_passes": 1, "lathe_thread_chamfer": 0,
+            "lathe_thread_spring_passes": 0, "lathe_thread_clearance": 2.0,
+        })
+        op = camdoc.add_operation(doc, "lathe_thread", job=job, setup=setup,
+                                  tool=tool, parameters=params)
+        self.assertTrue(tpv.generate_operation(op)["ok"])
+        return op
+
+    def test_g76_built_by_post_from_neutral_radius_move(self):
+        doc, job, setup = self._lathe_doc("FcamM1G76")
+        try:
+            op = self._thread_op(doc, job, setup)
+            data = tpv.operation_toolpath(op)
+            passes = [m for m in data["moves"] if m["type"] == "thread_pass"]
+            self.assertTrue(passes)
+            mv = passes[0]
+            # Percurso neutro: x em raio; sem strings G76 prontas no gerador.
+            self.assertAlmostEqual(float(mv["x"]), float(data["x_final_diameter"]) / 2.0, places=4)
+            self.assertAlmostEqual(float(mv["thread_height"]), 0.6134 * 1.5, places=5)
+            self.assertNotIn("g76_line1", mv)
+            self.assertNotIn("g76_line2", mv)
+            text = post.fanuc_gcode(op, unit="mm")
+            self.assertIn("G76 P010060 Q100 R0.05", text)
+            self.assertIn("G76 X8.16 Z-20.0 P920 Q300 F1.5", text)
+            # Documento antigo com linhas G76 prontas continua pós-processando.
+            import json
+            data2 = json.loads(op.ToolpathJson)
+            for item in data2["moves"]:
+                if item["type"] == "thread_pass":
+                    item.pop("thread_height", None)
+                    item.pop("thread_finish_passes", None)
+                    item.pop("thread_chamfer", None)
+                    item.pop("thread_angle", None)
+                    item["g76_line1"] = "G76 P010060 Q100 R0.05"
+                    item["g76_line2"] = "G76 X8.16 Z-20.0 P920 Q300 F1.5"
+            op.ToolpathJson = json.dumps(data2)
+            legacy = post.fanuc_gcode(op, unit="mm")
+            self.assertIn("G76 X8.16 Z-20.0 P920 Q300 F1.5", legacy)
+        finally:
+            App.closeDocument(doc.Name)
