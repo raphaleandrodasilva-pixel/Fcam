@@ -1354,6 +1354,44 @@ def main_p1_live_selection_and_linking_visibility():
             assert dialog.contour_list.count() == 1 and "Nenhuma" in dialog.contour_list.item(0).text()
             dialog.close()
             app.processEvents()
+            # Janela de seleção estilo Fusion/NX: lista contornos/cadeias/faces e
+            # devolve lado do corte/limite escolhido.
+            from fcam.operation_editor import ContourSelectionBar
+            top_edges = sorted(
+                ((i + 1, e) for i, e in enumerate(box.Shape.Edges)),
+                key=lambda it: abs(it[1].CenterOfMass.z - 10.0),
+            )
+            subs = [f"Edge{i}" for i, e in top_edges if abs(e.CenterOfMass.z - 10.0) < 1e-5]
+            assert len(subs) >= 4, subs
+            class BarSel:
+                def clearSelection(self):
+                    pass
+                def addSelection(self, obj, sub):
+                    pass
+                def getSelectionEx(self):
+                    return [types.SimpleNamespace(Object=box, SubElementNames=subs[:4])]
+            bar = ContourSelectionBar(
+                doc, [], parent=None,
+                freecad_gui=types.SimpleNamespace(Selection=BarSel(), getMainWindow=lambda: None),
+                title="Selecionar contorno", kind="mill_contour_2d",
+                options={"side": "outside", "direction": "climb"},
+            )
+            bar.show()
+            app.processEvents()
+            bar._poll(force=True)
+            assert bar.table.rowCount() == 1, bar.table.rowCount()
+            assert "Contorno" in bar.table.item(0, 1).text(), bar.table.item(0, 1).text()
+            assert "4" in bar.select_label.text(), bar.select_label.text()
+            bar.side_combo.setCurrentIndex(bar.side_combo.findData("inside"))
+            res = bar.selected_result()
+            assert res["side"] == "inside" and len(res["refs"]) >= 1, res
+            dialog._apply_selection_options(res)
+            assert dialog.side_combo.currentData() == "inside"
+            bar.mode_combo.setCurrentIndex(bar.mode_combo.findData("face"))
+            app.processEvents()
+            assert not bar.done_btn.isEnabled()  # arestas não entram no filtro Face
+            bar.close()
+            app.processEvents()
             # Ligações: Circular e Adaptive não mostram campos de hélice/every_pass sem efeito.
             for kind in ("mill_circle", "mill_adaptive"):
                 od = OperationDialog(doc, job, None, initial_kind=kind, family="milling", freecad_gui=None)

@@ -630,6 +630,37 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 - Mover operação para outro setup por botão direito não foi implementado
   (fica para a próxima etapa, conforme combinado).
 
+### Janela de seleção de geometria estilo Fusion/NX (lista + lado/limite)
+
+**Feito** (após consulta aos PDFs em `pdf/`: Fusion 360 CAM, Class Handout
+Fusion 360 e guia NX; também adicionado `pdf/NX12_Tutorial_CH9.pdf`):
+- `ContourSelectionBar` deixou de ser uma barra só com contador/hint e virou um
+  painel compacto de seleção com seção **Geometria**, linha
+  **“☑ Selecionar objeto (N)”** e tabela **Conjunto | Tipo | Seleção | Itens**
+  (estilo lista de contornos do NX/Fusion):
+  - **Tipo de seleção**: Automático (contorno, face, sketch), Contorno fechado,
+    Cadeia aberta (chain), Face, Sketch (e Furo/Face/Aresta circular na furação);
+    as arestas são agrupadas em contornos fechados/cadeias abertas pelo
+    `resolve_chains` e faces/sketches/furos aparecem com nome e contagem.
+  - **Lado do corte (limite)**: Fora do contorno / Dentro do contorno / Sobre o
+    contorno e **Sentido de corte** para contorno/chanfro/canal/fio (e sentido
+    para cavidade/circular/Adaptive).
+  - **Fronteira / limite 3D**: para Facear e estratégias 3D, a própria janela
+    permite escolher Fronteira (Bruto/Seleção) e Posição da ferramenta
+    (Dentro/Centro/Fora) — o “tool inside/center/outside boundary” do PDF.
+  - Botões **Limpar seleção**, **Concluir seleção** e **Cancelar**; o filtro
+    por tipo aceita só o tipo escolhido (ex.: modo Face ignora arestas e
+    desabilita Concluir enquanto não houver face).
+- As opções escolhidas na janela são aplicadas de volta ao painel da operação
+  (`_apply_selection_options`) junto com a geometria; em Facear, escolher uma
+  geometria no seletor muda automaticamente a Fronteira para Seleção.
+- O fluxo não modal `done(2)` + `ContourSelectionBar` continua sendo usado
+  para contorno, cavidade, furação, Adaptive, Trace/Engrave, fio, etc.
+- Teste: `tests/ui_smoke.py` cobre a nova janela (lista de contorno fechado
+  com 4 arestas, contagem no título, troca do lado para “Dentro”, aplicação no
+  painel, filtro Face desabilitando Concluir com arestas). `scripts/test_ui.sh`
+  e `scripts/test_gui.sh` OK.
+
 ### Ajustes visuais após feedback: nome FCam e botão Inserir no rodapé
 
 - **Nome da bancada**: exibição alterada de “Fcam CAM” para **“FCam”** em

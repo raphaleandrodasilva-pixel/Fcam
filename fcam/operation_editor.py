@@ -28,7 +28,7 @@ from .preview import ToolPreview
 from .tool_manager import ToolManagerDialog, app_style, apply_dark_palette, style_all_combos
 from .toolpath import (
     detect_holes, detect_same_diameter_holes, expand_chain_refs, generate_operation,
-    operation_toolpath, stock_context_for_setup,
+    operation_toolpath, resolve_chains, stock_context_for_setup,
 )
 
 MILLING_KINDS = [key for key, spec in operations.OP_TYPES.items() if spec.get("family") == "milling"]
@@ -160,57 +160,193 @@ class HeightsDiagram(QtWidgets.QWidget):
 
 
 class ContourSelectionBar(QtWidgets.QDialog):
-    """Barra não modal para escolher as arestas do contorno no viewport."""
+    """Painel não modal de seleção de geometria no estilo Fusion/NX.
+
+    Permite escolher contorno fechado, cadeia aberta (chain), face, sketch ou
+    furo, mostra a lista do que foi selecionado e define o lado/limite do corte
+    (fora/dentro/sobre o contorno) ou a fronteira 3D (dentro/centro/fora).
+    """
 
     selectionChanged = QtCore.Signal(list)
 
+    MODES = [
+        ("all", "Automático (contorno, face, sketch)"),
+        ("closed", "Contorno fechado"),
+        ("open", "Cadeia aberta (chain)"),
+        ("face", "Face"),
+        ("sketch", "Sketch"),
+    ]
+
     def __init__(self, doc: Any, existing_refs: list[Any], parent: QtWidgets.QWidget | None = None,
                  freecad_gui: Any | None = None, *, title: str = "Selecionar no modelo",
-                 hint: str | None = None):
-        super().__init__(None, QtCore.Qt.Tool | QtCore.Qt.WindowTitleHint | QtCore.Qt.WindowCloseButtonHint | QtCore.Qt.WindowStaysOnTopHint)
+                 hint: str | None = None, kind: str = "mill_contour_2d",
+                 options: dict[str, Any] | None = None):
+        super().__init__(None, QtCore.Qt.Tool | QtCore.Qt.WindowTitleHint |
+                         QtCore.Qt.WindowCloseButtonHint | QtCore.Qt.WindowStaysOnTopHint)
         self._doc = doc
         self._gui = freecad_gui
-        self.setWindowTitle(f"Fcam — {title}")
+        self._kind = str(kind or "mill_contour_2d")
+        self._options = dict(options or {})
+        self._last_raw_key: tuple | None = None
+        self._last_rows: list[dict[str, Any]] = []
+        self._kept_refs: list[list[str]] = []
+        self._last_emitted: list[list[str]] = []
+
+        self.setWindowTitle(f"FCam — {title}")
+        self.setWindowIcon(QtGui.QIcon(icon_path("mill_contour")))
         self.setStyleSheet(app_style())
         apply_dark_palette(self)
-        self.resize(620, 150)
+        self.resize(560, 410)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
+
+        header = QtWidgets.QHBoxLayout()
+        header.setSpacing(8)
+        icon_lbl = QtWidgets.QLabel()
+        try:
+            icon_lbl.setPixmap(QtGui.QIcon(icon_path("mill_contour")).pixmap(22, 22))
+        except Exception:
+            pass
+        header.addWidget(icon_lbl)
         title_label = QtWidgets.QLabel(title)
         title_label.setObjectName("Title")
-        title_label.setStyleSheet("font-size: 16px; font-weight: 700;")
-        layout.addWidget(title_label)
+        title_label.setStyleSheet("font-size: 15px; font-weight: 700;")
+        header.addWidget(title_label)
+        header.addStretch(1)
+        layout.addLayout(header)
+
+        group = QtWidgets.QGroupBox("Geometria")
+        g_layout = QtWidgets.QVBoxLayout(group)
+        g_layout.setContentsMargins(10, 10, 10, 10)
+        g_layout.setSpacing(6)
+        self.select_label = QtWidgets.QLabel("☑ Selecionar objeto (0)")
+        self.select_label.setStyleSheet(
+            "background:#E8F2FF; color:#0B55A8; border:1px solid #B9D5F5;"
+            " border-radius:4px; padding:4px 8px; font-weight:700;"
+        )
+        g_layout.addWidget(self.select_label)
+
+        grid = QtWidgets.QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(5)
+        row = 0
+        grid.addWidget(QtWidgets.QLabel("Tipo de seleção"), row, 0)
+        self.mode_combo = QtWidgets.QComboBox()
+        if self._kind == "mill_drill":
+            self.mode_combo.addItem("Automático (faces, furos, arestas)", "all")
+            self.mode_combo.addItem("Face / furo", "face")
+            self.mode_combo.addItem("Aresta circular", "edge")
+        else:
+            for key, label in self.MODES:
+                self.mode_combo.addItem(label, key)
+        self.mode_combo.currentIndexChanged.connect(lambda _i: self._poll(force=True))
+        grid.addWidget(self.mode_combo, row, 1, 1, 3)
+        row += 1
+        if "side" in self._options:
+            grid.addWidget(QtWidgets.QLabel("Lado do corte (limite)"), row, 0)
+            self.side_combo = QtWidgets.QComboBox()
+            for key, label in op.SIDES.items():
+                self.side_combo.addItem(label, key)
+            self._set_combo(self.side_combo, self._options.get("side", "outside"))
+            self.side_combo.setToolTip("Fora do contorno (externo), dentro (interno) ou sobre o contorno.")
+            grid.addWidget(self.side_combo, row, 1, 1, 3)
+            row += 1
+        if "direction" in self._options:
+            grid.addWidget(QtWidgets.QLabel("Sentido de corte"), row, 0)
+            self.direction_combo = QtWidgets.QComboBox()
+            for key, label in op.DIRECTIONS.items():
+                self.direction_combo.addItem(label, key)
+            self._set_combo(self.direction_combo, self._options.get("direction", "climb"))
+            grid.addWidget(self.direction_combo, row, 1, 1, 3)
+            row += 1
+        if "boundary_mode" in self._options:
+            grid.addWidget(QtWidgets.QLabel("Fronteira / limite"), row, 0)
+            self.boundary_mode_combo = QtWidgets.QComboBox()
+            for key, label in op.BOUNDARY_MODES.items():
+                self.boundary_mode_combo.addItem(label, key)
+            self._set_combo(self.boundary_mode_combo, self._options.get("boundary_mode", "stock"))
+            grid.addWidget(self.boundary_mode_combo, row, 1, 1, 3)
+            row += 1
+        if "tool_position" in self._options:
+            grid.addWidget(QtWidgets.QLabel("Posição da ferramenta"), row, 0)
+            self.tool_position_combo = QtWidgets.QComboBox()
+            for key, label in op.TOOL_POSITIONS.items():
+                self.tool_position_combo.addItem(label, key)
+            self._set_combo(self.tool_position_combo, self._options.get("tool_position", "inside"))
+            grid.addWidget(self.tool_position_combo, row, 1, 1, 3)
+            row += 1
+        grid.setColumnStretch(1, 1)
+        g_layout.addLayout(grid)
+
+        self.table = QtWidgets.QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Conjunto", "Tipo", "Seleção", "Itens"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setMinimumHeight(110)
+        self.table.setMaximumHeight(170)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+        hdr.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeToContents)
+        g_layout.addWidget(self.table)
+
         hint_text = hint or (
-            "Clique em uma face (usa o contorno externo dela), em um sketch fechado, ou selecione arestas (Edge) "
-            "de um laço fechado. Use Ctrl para várias arestas; gire e dê zoom à vontade no FreeCAD. "
-            "Depois clique em “Concluir seleção”."
+            "Selecione no viewport: arestas de um contorno fechado ou cadeia aberta (chain), uma face ou um sketch. "
+            "Use Ctrl para adicionar arestas/faces; alterne o tipo e o lado do corte acima."
         )
         hint_label = QtWidgets.QLabel(hint_text)
         hint_label.setObjectName("Muted")
         hint_label.setWordWrap(True)
-        layout.addWidget(hint_label)
-        row = QtWidgets.QHBoxLayout()
-        self.count_label = QtWidgets.QLabel("Elementos selecionados: 0")
-        self.count_label.setStyleSheet("font-weight: 600;")
-        row.addWidget(self.count_label)
-        row.addStretch(1)
+        g_layout.addWidget(hint_label)
+        layout.addWidget(group)
+
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.setSpacing(8)
+        self.clear_sel_btn = QtWidgets.QPushButton("Limpar seleção")
+        self.clear_sel_btn.setObjectName("Flat")
+        self.clear_sel_btn.setToolTip("Desmarcar os elementos selecionados no momento")
+        self.clear_sel_btn.clicked.connect(self._clear_selection)
+        buttons.addWidget(self.clear_sel_btn)
+        buttons.addStretch(1)
         self.done_btn = QtWidgets.QPushButton("Concluir seleção")
         self.done_btn.setObjectName("Primary")
         self.done_btn.setIcon(QtGui.QIcon(icon_path("status_ok")))
         self.done_btn.clicked.connect(self.accept)
-        row.addWidget(self.done_btn)
+        buttons.addWidget(self.done_btn)
         cancel_btn = QtWidgets.QPushButton("Cancelar")
         cancel_btn.clicked.connect(self.reject)
-        row.addWidget(cancel_btn)
-        layout.addLayout(row)
-        self._last_refs: list[list[str]] = []
+        buttons.addWidget(cancel_btn)
+        layout.addLayout(buttons)
+
         self._preload(existing_refs or [])
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(150)
         self._timer.timeout.connect(self._poll)
         self._timer.start()
-        self._poll()
+        self._poll(force=True)
+
+    @staticmethod
+    def _set_combo(combo: QtWidgets.QComboBox, value: str) -> None:
+        try:
+            idx = combo.findData(str(value))
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        except Exception:
+            pass
+
+    def _clear_selection(self) -> None:
+        if self._gui is not None:
+            try:
+                self._gui.Selection.clearSelection()
+            except Exception:
+                pass
+        self._poll(force=True)
 
     def _preload(self, refs: list[Any]) -> None:
         if self._gui is None:
@@ -227,7 +363,7 @@ class ContourSelectionBar(QtWidgets.QDialog):
             except Exception:
                 pass
 
-    def selected_refs(self) -> list[list[str]]:
+    def _raw_selected_refs(self) -> list[list[str]]:
         refs: list[list[str]] = []
         if self._gui is None:
             return refs
@@ -244,7 +380,6 @@ class ContourSelectionBar(QtWidgets.QDialog):
             type_id = str(getattr(obj, "TypeId", ""))
             subs = [str(s) for s in (getattr(sel, "SubElementNames", []) or [])]
             if type_id.startswith("Sketcher::"):
-                # Um sketch selecionado (na árvore ou no viewport) entra como contorno inteiro.
                 ref = [obj.Name, "Sketch"]
                 if ref not in refs:
                     refs.append(ref)
@@ -256,16 +391,159 @@ class ContourSelectionBar(QtWidgets.QDialog):
                         refs.append(ref)
         return refs
 
-    def _poll(self) -> None:
-        refs = self.selected_refs()
-        self.count_label.setText(f"Elementos selecionados: {len(refs)}")
-        self.done_btn.setEnabled(bool(refs))
-        if refs != self._last_refs:
-            self._last_refs = [list(r) for r in refs]
+    def _ref_label(self, refs: list[Any]) -> str:
+        parts: list[str] = []
+        for ref in refs:
+            if not (isinstance(ref, (list, tuple)) and len(ref) == 2):
+                continue
+            obj = self._doc.getObject(str(ref[0])) if hasattr(self._doc, "getObject") else None
+            name = str(getattr(obj, "Label", ref[0])) if obj is not None else str(ref[0])
+            sub = str(ref[1])
+            if sub == "Sketch":
+                parts.append(name)
+            else:
+                parts.append(f"{name} · {sub}")
+        if len(parts) > 3:
+            return ", ".join(parts[:3]) + f" … (+{len(parts) - 3})"
+        return ", ".join(parts)
+
+    def _classify(self, raw_refs: list[list[str]]) -> list[dict[str, Any]]:
+        if not raw_refs:
+            return []
+        if self._kind == "mill_drill":
             try:
-                self.selectionChanged.emit([list(r) for r in refs])
+                holes = detect_holes(self._doc, raw_refs)
+            except Exception:
+                holes = []
+            if holes:
+                desc = ", ".join(
+                    f"Ø{float(h.get('diameter', 0.0)):.2f}" for h in holes[:4]
+                )
+                more = f" … (+{len(holes) - 4})" if len(holes) > 4 else ""
+                return [{
+                    "kind": "hole", "type": "Furo", "label": desc + more,
+                    "count": len(holes), "refs": [list(r) for r in raw_refs],
+                }]
+        faces: list[list[str]] = []
+        sketches: list[list[str]] = []
+        edges: list[list[str]] = []
+        for ref in raw_refs:
+            sub = str(ref[1])
+            obj = self._doc.getObject(str(ref[0])) if hasattr(self._doc, "getObject") else None
+            if sub == "Sketch" or str(getattr(obj, "TypeId", "")).startswith("Sketcher::"):
+                sketches.append(ref)
+            elif sub.startswith("Face"):
+                faces.append(ref)
+            elif sub.startswith("Edge"):
+                edges.append(ref)
+        rows: list[dict[str, Any]] = []
+        if edges:
+            try:
+                chains = resolve_chains(self._doc, edges, origin_z=0.0, expand=True)
+            except Exception:
+                chains = []
+            if chains:
+                for ch in chains:
+                    ch_refs = [list(r) for r in (ch.get("refs") or [])]
+                    closed = bool(ch.get("closed", False))
+                    if ch.get("source") == "face":
+                        tipo, kind = "Contorno da face", "closed"
+                    else:
+                        tipo = "Contorno fechado" if closed else "Cadeia aberta"
+                        kind = "closed" if closed else "open"
+                    count = len(ch_refs) or max(1, len(ch.get("points", [])) - 1)
+                    rows.append({
+                        "kind": kind, "type": tipo, "label": self._ref_label(ch_refs) or "Arestas selecionadas",
+                        "count": count, "refs": ch_refs,
+                    })
+            else:
+                for ref in edges:
+                    rows.append({
+                        "kind": "edge", "type": "Aresta", "label": self._ref_label([ref]),
+                        "count": 1, "refs": [ref],
+                    })
+        for ref in faces:
+            tipo = "Face"
+            if self._kind == "mill_pocket_2d":
+                tipo = "Face do fundo"
+            elif self._kind == "mill_face":
+                tipo = "Face da fronteira"
+            elif self._kind == "mill_drill":
+                tipo = "Face / furo"
+            elif self._kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot") or self._kind.startswith("wire_"):
+                tipo = "Face (contorno externo)"
+            rows.append({"kind": "face", "type": tipo, "label": self._ref_label([ref]),
+                         "count": 1, "refs": [ref]})
+        for ref in sketches:
+            rows.append({"kind": "sketch", "type": "Sketch", "label": self._ref_label([ref]),
+                         "count": 1, "refs": [ref]})
+        return rows
+
+    def _filter_rows(self, rows: list[dict[str, Any]], mode: str) -> list[dict[str, Any]]:
+        if mode in ("all", "", None):
+            return rows
+        if mode == "face":
+            return [r for r in rows if r["kind"] in ("face", "hole")]
+        if mode == "sketch":
+            return [r for r in rows if r["kind"] == "sketch"]
+        if mode == "closed":
+            return [r for r in rows if r["kind"] in ("closed", "sketch")]
+        if mode == "open":
+            return [r for r in rows if r["kind"] == "open"]
+        if mode == "edge":
+            return [r for r in rows if r["kind"] in ("closed", "open", "edge")]
+        return rows
+
+    def _poll(self, force: bool = False) -> None:
+        raw = self._raw_selected_refs()
+        key = tuple(tuple(r) for r in raw)
+        if force or key != self._last_raw_key:
+            self._last_raw_key = key
+            self._last_rows = self._classify(raw)
+        mode = str(self.mode_combo.currentData() or "all")
+        rows = self._filter_rows(self._last_rows, mode)
+        kept: list[list[str]] = []
+        for row in rows:
+            for ref in row.get("refs", []):
+                if ref not in kept:
+                    kept.append([str(ref[0]), str(ref[1])])
+        self._kept_refs = kept
+        self.select_label.setText(f"☑ Selecionar objeto ({len(raw)})")
+        self.table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            vals = [str(i + 1), str(row["type"]), str(row["label"]), str(row["count"])]
+            for j, val in enumerate(vals):
+                item = QtWidgets.QTableWidgetItem(val)
+                if j in (0, 3):
+                    item.setTextAlignment(QtCore.Qt.AlignCenter)
+                self.table.setItem(i, j, item)
+        self.done_btn.setEnabled(bool(kept))
+        self.clear_sel_btn.setEnabled(bool(raw))
+        if kept != self._last_emitted:
+            self._last_emitted = [list(r) for r in kept]
+            try:
+                self.selectionChanged.emit([list(r) for r in kept])
             except Exception:
                 pass
+        if raw and not kept and mode != "all":
+            self.select_label.setToolTip("Os elementos selecionados não são do tipo escolhido no filtro.")
+        else:
+            self.select_label.setToolTip("")
+
+    def selected_refs(self) -> list[list[str]]:
+        if self._last_raw_key is None:
+            self._poll(force=True)
+        return [list(r) for r in self._kept_refs]
+
+    def selected_result(self) -> dict[str, Any]:
+        res: dict[str, Any] = {"refs": self.selected_refs()}
+        for key, attr in (("side", "side_combo"), ("direction", "direction_combo"),
+                          ("boundary_mode", "boundary_mode_combo"),
+                          ("tool_position", "tool_position_combo")):
+            combo = getattr(self, attr, None)
+            if combo is not None:
+                res[key] = str(combo.currentData() or "")
+        return res
 
     def accept(self) -> None:
         self._timer.stop()
@@ -355,9 +633,10 @@ class OperationDialog(QtWidgets.QDialog):
                 code = super().exec_()
                 if code == 2 and self._pending_select:
                     self._pending_select = False
-                    refs = self._run_contour_selection()
-                    if refs is not None:
-                        self._apply_selected_contour_refs(refs)
+                    result = self._run_contour_selection()
+                    if result is not None:
+                        self._apply_selection_options(result)
+                        self._apply_selected_contour_refs(result.get("refs") or [])
                     continue
                 if code == 2 and self._pending_pick:
                     pick_kind, key = self._pending_pick
@@ -414,9 +693,8 @@ class OperationDialog(QtWidgets.QDialog):
             )
         return (
             "Selecionar contorno",
-            "Clique em uma aresta (o laço planar dela é completado automaticamente), em uma face (usa o contorno "
-            "externo), em um sketch fechado ou selecione arestas de um contorno aberto. Use Ctrl para várias "
-            "cadeias; depois clique em “Concluir seleção”.",
+            "Escolha o tipo (contorno fechado, cadeia aberta/chain, face ou sketch), selecione no modelo e "
+            "defina o lado do corte (fora/dentro/sobre o contorno). Use Ctrl para várias arestas.",
         )
 
     def _pick_face_keep_open(self, key: str) -> None:
@@ -446,17 +724,43 @@ class OperationDialog(QtWidgets.QDialog):
         self._apply_height_reset_state(key)
         self._on_changed()
 
-    def _run_contour_selection(self) -> list[Any] | None:
-        window = None
-        if self._gui is not None and hasattr(self._gui, "getMainWindow"):
+    def _selection_options_snapshot(self) -> dict[str, Any]:
+        kind = self._kind()
+        opts: dict[str, Any] = {"kind": kind}
+        show_side = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot") or kind.startswith("wire_")
+        if show_side:
+            opts["side"] = str(self.side_combo.currentData() or "outside")
+            opts["direction"] = str(self.direction_combo.currentData() or "climb")
+        elif kind in ("mill_pocket_2d", "mill_circle", "mill_adaptive"):
+            opts["direction"] = str(self.direction_combo.currentData() or "climb")
+        if kind in ("mill_face", "mill_3d_parallel", "mill_3d_roughing", "mill_3d_scallop", "mill_3d_rest"):
+            opts["boundary_mode"] = str(self.boundary_mode_combo.currentData() or "stock")
+            opts["tool_position"] = str(self.tool_position_combo.currentData() or "inside")
+        return opts
+
+    def _apply_selection_options(self, result: dict[str, Any]) -> None:
+        if not isinstance(result, dict):
+            return
+        for key, attr in (("side", "side_combo"), ("direction", "direction_combo"),
+                          ("boundary_mode", "boundary_mode_combo"),
+                          ("tool_position", "tool_position_combo")):
+            combo = getattr(self, attr, None)
+            val = result.get(key)
+            if combo is not None and val not in (None, ""):
+                self._set_combo(combo, str(val))
+        if "boundary_mode" in result:
             try:
-                window = self._gui.getMainWindow()
+                self._on_boundary_mode_changed()
             except Exception:
-                window = None
+                pass
+        self._update_arrow_button()
+        self._on_changed()
+
+    def _run_contour_selection(self) -> dict[str, Any] | None:
         title, hint = self._selection_bar_texts()
         bar = ContourSelectionBar(
             self._doc, self._selection_refs(), parent=None, freecad_gui=self._gui,
-            title=title, hint=hint,
+            title=title, hint=hint, kind=self._kind(), options=self._selection_options_snapshot(),
         )
         loop = QtCore.QEventLoop()
         bar.finished.connect(loop.exit)
@@ -466,9 +770,9 @@ class OperationDialog(QtWidgets.QDialog):
         if loop.exec_() != int(QtWidgets.QDialog.Accepted) and bar.result() != int(QtWidgets.QDialog.Accepted):
             bar.deleteLater()
             return None
-        refs = bar.selected_refs()
+        result = bar.selected_result()
         bar.deleteLater()
-        return refs
+        return result
 
     def _apply_selected_contour_refs(self, refs: list[Any], *, live: bool = False) -> None:
         """Recebe a seleção do viewport e distribui conforme a estratégia."""
@@ -534,6 +838,10 @@ class OperationDialog(QtWidgets.QDialog):
         except Exception:
             expanded = [list(r) for r in refs if isinstance(r, (list, tuple)) and len(r) == 2]
         self._set_contour_refs(expanded)
+        if kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
+            # Ao escolher a geometria no seletor, Facear passa a usar a fronteira selecionada.
+            self._set_combo(self.boundary_mode_combo, "selection")
+            self._on_changed()
         self.tabs.setCurrentIndex(1)
         if live:
             self._set_status(
@@ -3441,10 +3749,6 @@ class OperationDialog(QtWidgets.QDialog):
         if getattr(self, "_live_selecting", False):
             self._finish_live_selection(apply=True)
             return
-        kind = self._kind()
-        if self._select_target != "stock_boundary" and kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
-            self._set_status("Facear com Fronteira = Bruto usa a geometria automática; mude a Fronteira para Seleção para escolher faces.", "info")
-            return
         # Fluxo confiável no FreeCAD: o painel modal fecha com código 2, o
         # seletor não modal trabalha no viewport e o painel reabre depois com a
         # seleção aplicada (o wrapper exec_() faz o ciclo).
@@ -3452,9 +3756,10 @@ class OperationDialog(QtWidgets.QDialog):
             self._pending_select = True
             self.done(2)
             return
-        refs = self._run_contour_selection()
-        if refs is not None:
-            self._apply_selected_contour_refs(refs)
+        result = self._run_contour_selection()
+        if result is not None:
+            self._apply_selection_options(result)
+            self._apply_selected_contour_refs(result.get("refs") or [])
 
     def _on_contour_selection_finished(self, result: int, bar: Any) -> None:
         refs = []
