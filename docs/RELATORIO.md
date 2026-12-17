@@ -41,6 +41,47 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E6 — Fio (FEITO)
+
+**Feito**
+- **Ponto de sincronismo 4 eixos clicável**: novo bloco no painel
+  (`wire_sync_widget`, visível para `wire_4axis`): botão **Escolher ponto de
+  sincronismo…**, rótulo com X/Y em WCS e **Limpar**. Usa o seletor não modal
+  (`_pending_pick=("wire_sync","sync")` no fluxo `done(2)` ou
+  `pick_point_nonmodal`), grava `geometry.sync_point = {x,y,z,label,ref}` e o
+  gerador 4 eixos sincroniza os perfis nesse ponto. Teste em `ui_smoke`.
+- **Canto cônico com compensação geométrica**: `wire_geo.round_closed_corners`
+  substitui cantos vivos por arcos (Bézier amostrada) no perfil de base do
+  `wire_taper` quando `wire_corner_treatment == "conical"` e há ângulo; raio de
+  compensação `max(raio+gap, |delta|/2)`; metadados
+  `corner_compensation {applied, radius, corners, delta, treatment}`. Teste
+  confirma `applied`, cantos >= 4 e mais movimentos que o modo `sharp`,
+  mantendo a diferença entre planos do teste W2.
+- **Canto menor que o offset marcado no viewport**:
+  `wire_geo.small_arc_info_in_refs` localiza arcos/fillets com raio < offset e
+  devolve `corner_marks {x,y,z,radius,offset,ref}` no resultado; o aviso já
+  existente continua. `viewport.show_toolpath` lê `corner_marks` da operação e
+  cria o objeto temporário **Cantos críticos** (círculo + cruz vermelhos) no
+  grupo Trajetória, removido junto com a prévia. Probe em GUI offscreen
+  confirmou o objeto criado para pino Ø0,6 com fio Ø0,5.
+- **No-core incompleto**: ao atingir `wire_nocore_max_passes` sem consumir o
+  miolo, o resultado traz `incomplete=True` e `incomplete_reason` (além de
+  `core_consumed=False` e aviso). `wire_post.incomplete_gcode_reason` alimenta
+  confirmação `QMessageBox.question` antes do G-code na janela de operação
+  (`_on_post_gcode`) e no comando da bancada (`PostFanucCommand`); “Não”
+  cancela. O G-code de fio incompleto recebe comentário `(AVISO: ...)`.
+- Testes: `tests/test_wire.py` +2 (marcas/compensação/no-core incompleto),
+  `tests/ui_smoke.py` + widget de sincronismo; `scripts/test_ui.sh` OK.
+
+**Parcial / não feito**
+- A compensação de canto cônico é um arredondamento geométrico do perfil
+  (Bézier), não um modelo de inserto/raio de canto específico de cada máquina;
+  o pós continua emitindo G51/G52 conforme modo/referência.
+- O marcador de canto é um cruz/círculo no plano Z do topo da peça (sem texto
+  no viewport; o aviso textual na barra/status traz raio e offset).
+- A confirmação de G-code incompleto foi testada pela API/helper e compilação
+  do fluxo; o clique no diálogo em si não tem teste automatizado de GUI.
+
 ### E4 — Mover operação para outro Setup (FEITO)
 
 **Feito**

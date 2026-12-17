@@ -796,6 +796,13 @@ class OperationDialog(QtWidgets.QDialog):
                             hint="Clique no perfil do modelo no ponto de início/fim do trecho e conclua.",
                         )
                         self._apply_profile_trim_pick(key, res)
+                    elif pick_kind == "wire_sync":
+                        res = pick_point_nonmodal(
+                            self._doc, self._gui, parent=None,
+                            title="Ponto de sincronismo (4 eixos)",
+                            hint="Clique no ponto dos perfis que deve sincronizar o perfil superior e o inferior e conclua.",
+                        )
+                        self._apply_wire_sync_pick(res)
                     else:
                         res = pick_face_nonmodal(
                             self._doc, self._gui, parent=None, title="Face para a altura",
@@ -1486,6 +1493,26 @@ class OperationDialog(QtWidgets.QDialog):
         item_btns.addStretch(1)
         extra_layout.addLayout(item_btns)
         layout.addWidget(self.extra_geometry_widget)
+        # E6: ponto de sincronismo dos 4 eixos escolhido no modelo.
+        self.wire_sync_widget = QtWidgets.QWidget()
+        sync_layout = QtWidgets.QHBoxLayout(self.wire_sync_widget)
+        sync_layout.setContentsMargins(12, 2, 12, 2)
+        sync_layout.setSpacing(6)
+        self.wire_sync_label = QtWidgets.QLabel("Sincronismo 4 eixos: automático")
+        self.wire_sync_label.setObjectName("Muted")
+        self.wire_sync_label.setWordWrap(True)
+        sync_layout.addWidget(self.wire_sync_label, 1)
+        self.wire_sync_pick_btn = QtWidgets.QPushButton("Escolher ponto de sincronismo…")
+        self.wire_sync_pick_btn.setToolTip(
+            "Clique no ponto do modelo que deve sincronizar os perfis superior e inferior (4 eixos)."
+        )
+        self.wire_sync_pick_btn.clicked.connect(lambda _c=False: self._pick_wire_sync())
+        sync_layout.addWidget(self.wire_sync_pick_btn)
+        self.wire_sync_clear_btn = QtWidgets.QPushButton("Limpar")
+        self.wire_sync_clear_btn.setToolTip("Voltar ao sincronismo automático por vértices mais próximos.")
+        self.wire_sync_clear_btn.clicked.connect(lambda _c=False: self._clear_wire_sync())
+        sync_layout.addWidget(self.wire_sync_clear_btn)
+        layout.addWidget(self.wire_sync_widget)
         # P2: trecho do perfil do torno escolhido no modelo (início/fim + extensões).
         self.lathe_trim_widget = QtWidgets.QWidget()
         trim_layout = QtWidgets.QHBoxLayout(self.lathe_trim_widget)
@@ -2558,6 +2585,7 @@ class OperationDialog(QtWidgets.QDialog):
             except Exception:
                 pass
         self._refresh_geometry_list()
+        self._refresh_wire_sync_label()
         if self._op is not None and self._gui is not None:
             try:
                 if operation_toolpath(self._op).get("moves"):
@@ -3813,6 +3841,11 @@ class OperationDialog(QtWidgets.QDialog):
                               or is_lathe_face or is_lathe_profile or is_lathe_bore)
         if hasattr(self, "wire_group"):
             self.wire_group.setVisible(is_wire)
+        if hasattr(self, "wire_sync_widget"):
+            show_sync = is_wire and kind == "wire_4axis"
+            self.wire_sync_widget.setVisible(show_sync)
+            if show_sync:
+                self._refresh_wire_sync_label()
         if hasattr(self, "extra_geometry_widget"):
             show_extra = supports_extra_geometry(kind)
             self.extra_geometry_widget.setVisible(show_extra)
@@ -4001,6 +4034,22 @@ class OperationDialog(QtWidgets.QDialog):
         except PostError as exc:
             self._set_status(str(exc), "warn")
             return
+        if self._kind().startswith("wire_"):
+            try:
+                from .wire.post import incomplete_gcode_reason
+                reason = incomplete_gcode_reason(self._op)
+            except Exception:
+                reason = ""
+            if reason:
+                ans = QtWidgets.QMessageBox.question(
+                    self, "G-code de fio incompleto",
+                    reason + "\n\nGerar o G-code mesmo assim?",
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                    QtWidgets.QMessageBox.No,
+                )
+                if ans != QtWidgets.QMessageBox.Yes:
+                    self._set_status("Geração de G-code cancelada: trajetória incompleta.", "info")
+                    return
         default_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(self._op.Label)) + ".nc"
         path, _filt = QtWidgets.QFileDialog.getSaveFileName(
             self, "Salvar G-code Fanuc", default_name, "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)"
@@ -4091,6 +4140,83 @@ class OperationDialog(QtWidgets.QDialog):
             f"{'Início' if which == 'start' else 'Fim'} do trecho definido em r={r:.2f} mm, z={z:.2f} mm (torno).",
             "info",
         )
+
+    def _refresh_wire_sync_label(self) -> None:
+        if not hasattr(self, "wire_sync_label"):
+            return
+        sp = self._geometry.get("sync_point") if isinstance(self._geometry, dict) else None
+        if isinstance(sp, dict):
+            try:
+                x, y = float(sp.get("x", 0.0)), float(sp.get("y", 0.0))
+                label = str(sp.get("label", "") or "")
+                self.wire_sync_label.setText(
+                    f"Sincronismo 4 eixos: X {x:.3f} · Y {y:.3f} mm (WCS)"
+                    + (f" — {label}" if label else "")
+                )
+                self.wire_sync_clear_btn.setEnabled(True)
+                return
+            except Exception:
+                pass
+        elif isinstance(sp, (list, tuple)) and len(sp) >= 2:
+            try:
+                self.wire_sync_label.setText(
+                    f"Sincronismo 4 eixos: X {float(sp[0]):.3f} · Y {float(sp[1]):.3f} mm (WCS)"
+                )
+                self.wire_sync_clear_btn.setEnabled(True)
+                return
+            except Exception:
+                pass
+        self.wire_sync_label.setText("Sincronismo 4 eixos: automático")
+        self.wire_sync_clear_btn.setEnabled(False)
+
+    def _pick_wire_sync(self) -> None:
+        if self._gui is None or not hasattr(self._gui, "getMainWindow"):
+            self._set_status("O clique no modelo só está disponível na interface gráfica do FreeCAD.", "warn")
+            return
+        if getattr(self, "_in_exec", False) or self.isModal():
+            self._pending_pick = ("wire_sync", "sync")
+            self.done(2)
+            return
+        res = pick_point_nonmodal(
+            self._doc, self._gui, parent=None,
+            title="Ponto de sincronismo (4 eixos)",
+            hint="Clique no ponto dos perfis que deve sincronizar o perfil superior e o inferior e conclua.",
+        )
+        self.raise_()
+        self.activateWindow()
+        self._apply_wire_sync_pick(res)
+
+    def _apply_wire_sync_pick(self, res: dict[str, Any] | None) -> None:
+        if res is None:
+            self._refresh_wire_sync_label()
+            return
+        ctx = self._stock_context()
+        try:
+            wx = float(res.get("x", 0.0)) - float(ctx.get("origin_x", 0.0))
+            wy = float(res.get("y", 0.0)) - float(ctx.get("origin_y", 0.0))
+            wz = float(res.get("z", 0.0)) - float(ctx.get("origin_z", 0.0))
+        except (TypeError, ValueError):
+            wx = wy = wz = 0.0
+        if not isinstance(self._geometry, dict):
+            self._geometry = {}
+        self._geometry["sync_point"] = {
+            "x": round(wx, 4), "y": round(wy, 4), "z": round(wz, 4),
+            "label": str(res.get("label") or ""),
+            "ref": list(res.get("ref") or []),
+        }
+        self._refresh_wire_sync_label()
+        self._update_geometry_info()
+        self._set_status(
+            f"Ponto de sincronismo 4 eixos em X {wx:.3f} · Y {wy:.3f} mm (WCS).", "info"
+        )
+        self._on_changed()
+
+    def _clear_wire_sync(self) -> None:
+        if isinstance(self._geometry, dict):
+            self._geometry.pop("sync_point", None)
+        self._refresh_wire_sync_label()
+        self._update_geometry_info()
+        self._on_changed()
 
     def _clear_profile_trim(self) -> None:
         if isinstance(self._geometry, dict):

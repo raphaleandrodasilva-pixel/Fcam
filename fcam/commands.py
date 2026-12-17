@@ -406,6 +406,22 @@ class PostFanucCommand:
         except Exception as exc:
             QtWidgets.QMessageBox.warning(None, "Não foi possível gerar o G-code", str(exc))
             return
+        try:
+            if str(getattr(op, "Kind", "") or "").startswith("wire_"):
+                from .wire.post import incomplete_gcode_reason
+                reason = incomplete_gcode_reason(op)
+                if reason:
+                    ans = QtWidgets.QMessageBox.question(
+                        None, "G-code de fio incompleto",
+                        reason + "\n\nGerar o G-code mesmo assim?",
+                        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                        QtWidgets.QMessageBox.No,
+                    )
+                    if ans != QtWidgets.QMessageBox.Yes:
+                        _status("Geração de G-code cancelada: trajetória incompleta.", 6000)
+                        return
+        except Exception:
+            pass
         default_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(op.Label)) + ".nc"
         path, _filter = QtWidgets.QFileDialog.getSaveFileName(
             None, "Salvar G-code Fanuc", default_name, "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)"

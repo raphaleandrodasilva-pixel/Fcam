@@ -1244,6 +1244,19 @@ def main_ribbon_family_filter():
             assert abs(wp["wire_diameter"] - 0.30) < 1e-9
             assert wp["wire_compensation"] == "cam"
             assert wp["wire_bridge"] is True and len(wp["wire_passes"]) == 1
+            # E6: botão de ponto de sincronismo no modelo para 4 eixos.
+            wd.kind_combo.setCurrentIndex(wd.kind_combo.findData("wire_4axis"))
+            wd.tabs.setCurrentIndex(1)
+            app.processEvents()
+            assert wd.wire_sync_widget.isVisible(), "widget de sincronismo 4 eixos deveria aparecer"
+            wd._apply_wire_sync_pick({"x": 15.0, "y": 5.0, "z": 0.0,
+                                      "ref": ["Placa", "Vertex1"], "label": "V1"})
+            app.processEvents()
+            sp = wd._geometry.get("sync_point") or {}
+            assert abs(float(sp.get("x", 0.0)) - 15.0) < 1e-9 and abs(float(sp.get("y", 0.0)) - 5.0) < 1e-9
+            assert "Sincronismo 4 eixos:" in wd.wire_sync_label.text()
+            wd._clear_wire_sync()
+            assert "sync_point" not in wd._geometry
             wd.close()
             app.processEvents()
             assert wire_tool is not None

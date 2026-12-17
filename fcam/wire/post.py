@@ -55,6 +55,24 @@ def _validate_wire(operation: Any) -> dict[str, Any]:
     return data
 
 
+def incomplete_gcode_reason(operation: Any) -> str:
+    """Motivo para pedir confirmação antes do G-code (vazio = completo)."""
+    try:
+        data = operation_toolpath(operation)
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    if data.get("incomplete"):
+        return str(data.get("incomplete_reason") or "Trajetória marcada como incompleta.")
+    if str(getattr(operation, "Kind", "") or "") == "wire_nocore":
+        wire = data.get("wire") if isinstance(data.get("wire"), dict) else {}
+        consumed = data.get("core_consumed", wire.get("core_consumed", True))
+        if not bool(consumed):
+            return "No-core atingiu o limite de passadas antes de consumir todo o miolo."
+    return ""
+
+
 def _wire_pass_lines(pass_info: dict[str, Any], wire_meta: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     comp = str(pass_info.get("compensation", wire_meta.get("compensation", "control")))
@@ -112,6 +130,9 @@ def wire_section_lines(operation: Any, index: int | None = None) -> list[str]:
     kind = str(getattr(operation, "Kind", "") or "")
     prefix = f"{index}. " if index is not None else ""
     lines = [f"({prefix}{label} - {_safe(operations.op_type_label(kind))})"]
+    reason = incomplete_gcode_reason(operation)
+    if reason:
+        lines.append(f"(AVISO: {_safe(reason)})")
     setup_m = meta.get("setup") or {}
     diam = float(meta.get("wire_diameter", 0.25) or 0.25)
     lines.append(

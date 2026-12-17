@@ -255,11 +255,24 @@ def _wire_common(operation: Any, doc: Any | None, kind: str) -> dict[str, Any]:
     bridge_length_req = float(passes_cfg.get("wire_bridge_length", 3.0) or 0.0)
     bridge_stop = str(passes_cfg.get("wire_bridge_stop", "M00") or "M00")
     warnings: list[str] = []
-    # Aviso de canto: raio de arco/fillet menor que o offset do fio.
+    corner_marks: list[dict[str, Any]] = []
+    corner_compensation: dict[str, Any] = {"applied": False, "radius": 0.0, "corners": 0}
+    max_offset = max((p["offset"] for p in passes), default=offset_base)
+    # Aviso de canto: raio de arco/fillet menor que o offset do fio, com
+    # localização dos cantos para marcar no viewport.
     try:
+        corner_marks = geo.small_arc_info_in_refs(doc, refs, max_offset)
         min_arc_r = geo.min_arc_radius_in_refs(doc, refs)
-        max_offset = max((p["offset"] for p in passes), default=offset_base)
-        if min_arc_r is not None and min_arc_r < max_offset - 1e-9:
+        if corner_marks:
+            z_mark = float(ctx.get("piece_top", 0.0))
+            for mk in corner_marks:
+                mk["z"] = round(z_mark, 4)
+            small_r = min(float(mk["radius"]) for mk in corner_marks)
+            warnings.append(
+                f"Raio interno do contorno ({small_r:.3f} mm) é menor que o offset do fio "
+                f"({max_offset:.3f} mm); verifique o canto (pode exigir raio >= offset)."
+            )
+        elif min_arc_r is not None and min_arc_r < max_offset - 1e-9:
             warnings.append(
                 f"Raio interno do contorno ({min_arc_r:.3f} mm) é menor que o offset do fio ({max_offset:.3f} mm); "
                 "verifique o canto (pode exigir raio >= offset)."
@@ -269,6 +282,23 @@ def _wire_common(operation: Any, doc: Any | None, kind: str) -> dict[str, Any]:
     # Perfil de trabalho para W1/W2
     ref_pts = main["points"]
     closed = bool(main["closed"])
+    # E6: no cônico com tratamento "conical", arredonda os cantos do perfil
+    # com raio de compensação (mantém a diferença entre os planos).
+    try:
+        taper_angle_local = float(passes_cfg.get("wire_taper_angle", 0.0) or 0.0)
+        corner_treatment = str(passes_cfg.get("wire_corner_treatment", "sharp") or "sharp")
+        if kind == "wire_taper" and closed and taper_angle_local > 1e-9 and corner_treatment == "conical" and len(ref_pts) >= 3:
+            delta_corner = abs(ctx.get("thickness", 0.0) * math.tan(math.radians(taper_angle_local)))
+            r_corner = max(offset_base, delta_corner * 0.5)
+            rounded, comp_info = geo.round_closed_corners(ref_pts, r_corner)
+            ref_pts = rounded
+            corner_compensation = dict(comp_info)
+            corner_compensation["treatment"] = "conical"
+            corner_compensation["delta"] = round(delta_corner, 4)
+        elif kind == "wire_taper" and closed and taper_angle_local > 1e-9 and corner_treatment == "conical":
+            corner_compensation = {"applied": False, "radius": 0.0, "corners": 0, "treatment": "conical"}
+    except Exception:
+        corner_compensation = {"applied": False, "radius": 0.0, "corners": 0}
     path_centers: list[list[tuple[float, float]]] = []
     pass_infos: list[dict[str, Any]] = []
     for p in passes:
@@ -443,6 +473,8 @@ def _wire_common(operation: Any, doc: Any | None, kind: str) -> dict[str, Any]:
         "bridge": bridge_meta,
         "max_angle_deg": round(taper_angle, 4),
         "max_machine_angle": float(passes_cfg.get("wire_max_angle", 30.0) or 30.0),
+        "corner_marks": corner_marks,
+        "corner_compensation": corner_compensation,
         "g92": [round((hole[0] if hole is not None else 0.0), 4),
                 round((hole[1] if hole is not None else 0.0), 4)],
     }
@@ -452,6 +484,7 @@ def _wire_common(operation: Any, doc: Any | None, kind: str) -> dict[str, Any]:
         "passes": result_passes, "pass_summaries": passes_summary,
         "moves": flat_moves, "cut_length": round(total_cut, 3),
         "warnings": warnings, "wire_meta": wire_meta,
+        "corner_marks": corner_marks, "corner_compensation": corner_compensation,
     }
 
 
@@ -468,6 +501,8 @@ def _generate_taper(operation: Any, doc: Any | None = None) -> dict[str, Any]:
         "taper_angle": meta["taper_angle"], "taper_mode": meta["taper_mode"],
         "taper_reference": meta["taper_reference"], "corner_treatment": meta["corner_treatment"],
         "offset": meta["offset"], "compensation": meta["compensation"],
+        "corner_marks": base.get("corner_marks", []),
+        "corner_compensation": base.get("corner_compensation", {}),
     }
 
 
@@ -483,6 +518,8 @@ def _generate_contour(operation: Any, doc: Any | None = None) -> dict[str, Any]:
         "levels": [round(base["ctx"]["piece_bottom"], 4), round(base["ctx"]["piece_top"], 4)],
         "offset": meta["offset"], "compensation": meta["compensation"],
         "bridge": meta["bridge"], "closed": base["closed"],
+        "corner_marks": base.get("corner_marks", []),
+        "corner_compensation": base.get("corner_compensation", {}),
     }
 
 
@@ -685,8 +722,13 @@ def _generate_nocore(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     if not loops:
         raise ToolpathError("Sem retalho: não foi possível gerar o primeiro offset interno.")
     core_consumed = failed_at is not None
-    if failed_at is None:
-        warnings.append("Sem retalho: limite de passadas atingido antes de consumir todo o miolo.")
+    incomplete = failed_at is None
+    incomplete_reason = ""
+    if incomplete:
+        incomplete_reason = (
+            f"Sem retalho: limite de {max_passes} passada(s) atingido antes de consumir todo o miolo."
+        )
+        warnings.append(incomplete_reason)
     # laço central final para garantir consumo do miolo
     xs = [p[0] for p in poly]
     ys = [p[1] for p in poly]
@@ -748,6 +790,7 @@ def _generate_nocore(operation: Any, doc: Any | None = None) -> dict[str, Any]:
         "max_machine_angle": float(passes_cfg.get("wire_max_angle", 30.0) or 30.0),
         "core_consumed": bool(core_consumed), "nocore_stepover": round(eff_step, 4),
         "nocore_passes": len(loops), "core_radius": round(r_core, 4),
+        "incomplete": bool(incomplete), "incomplete_reason": incomplete_reason,
         "g92": [round((hole[0] if hole is not None else 0.0), 4),
                 round((hole[1] if hole is not None else 0.0), 4)],
     }
@@ -759,6 +802,7 @@ def _generate_nocore(operation: Any, doc: Any | None = None) -> dict[str, Any]:
         "levels": [round(ctx["piece_bottom"], 4), round(ctx["piece_top"], 4)],
         "offsets": [round(d, 4) for d, _lp in loops],
         "core_consumed": bool(core_consumed), "nocore_stepover": round(eff_step, 4),
+        "incomplete": bool(incomplete), "incomplete_reason": incomplete_reason,
         "offset": meta["offset"], "compensation": comp,
     }
 

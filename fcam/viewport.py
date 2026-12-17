@@ -178,7 +178,8 @@ def set_preview_visibility(operation: Any, visible: bool) -> None:
 
 def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
                   origin: Any | None = None, boundaries: Any | None = None,
-                  boundary_z: float | None = None) -> bool:
+                  boundary_z: float | None = None,
+                  corner_marks: Any | None = None) -> bool:
     """Cria/substitui a prévia nativa da trajetória, aninhada na operação."""
     try:
         import FreeCAD as App  # type: ignore
@@ -217,6 +218,13 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
     _drop_old_preview(doc, operation)
     if not moves:
         return False
+    if corner_marks is None:
+        try:
+            from .toolpath import operation_toolpath
+
+            corner_marks = operation_toolpath(operation).get("corner_marks")
+        except Exception:
+            corner_marks = None
 
     # divide os segmentos por finalidade visual, já em coordenadas globais
     grouped: dict[str, list[Any]] = {}
@@ -341,6 +349,37 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
             _set_view_style(bobj, (0.85, 0.12, 0.62), 2.2)
             group.addObject(bobj)
             created.append(bobj)
+        # E6: marca no viewport os cantos com raio menor que o offset do fio.
+        mark_edges: list[Any] = []
+        try:
+            for mk in (corner_marks or []):
+                if not isinstance(mk, dict):
+                    continue
+                mx = float(mk.get("x", 0.0)) + ox
+                my = float(mk.get("y", 0.0)) + oy
+                mz = float(mk.get("z", boundary_z if boundary_z is not None else 0.0)) + oz
+                rr = 1.0
+                for a in range(8):
+                    ang0 = 2.0 * _math.pi * a / 8.0
+                    ang1 = 2.0 * _math.pi * (a + 1) / 8.0
+                    p0 = App.Vector(mx + rr * _math.cos(ang0), my + rr * _math.sin(ang0), mz)
+                    p1 = App.Vector(mx + rr * _math.cos(ang1), my + rr * _math.sin(ang1), mz)
+                    mark_edges.append(Part.makeLine(p0, p1))
+                mark_edges.append(Part.makeLine(App.Vector(mx - rr * 1.6, my, mz), App.Vector(mx + rr * 1.6, my, mz)))
+                mark_edges.append(Part.makeLine(App.Vector(mx, my - rr * 1.6, mz), App.Vector(mx, my + rr * 1.6, mz)))
+        except Exception:
+            mark_edges = []
+        if mark_edges:
+            try:
+                mshape = Part.makeCompound(mark_edges)
+            except Exception:
+                mshape = Part.Compound(mark_edges)
+            mobj = doc.addObject("Part::Feature", "FcamPreviewCornerMark")
+            mobj.Label = camdoc._unique_plain_label(doc, "Cantos críticos")
+            mobj.Shape = mshape
+            _set_view_style(mobj, (0.92, 0.10, 0.10), 2.6)
+            group.addObject(mobj)
+            created.append(mobj)
         try:
             if App.GuiUp and getattr(group, "ViewObject", None) is not None:
                 group.ViewObject.Visibility = True

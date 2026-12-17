@@ -334,6 +334,113 @@ def min_arc_radius_in_refs(doc: Any, refs: list[Any] | None) -> float | None:
     return min(radii) if radii else None
 
 
+def small_arc_info_in_refs(doc: Any, refs: list[Any] | None, max_offset: float) -> list[dict[str, Any]]:
+    """Cantos (arcos) selecionados cujo raio é menor que o offset do fio."""
+    if not refs or doc is None:
+        return []
+    marks: list[dict[str, Any]] = []
+    checked: set[str] = set()
+    limit = float(max_offset)
+    if limit <= 0.0:
+        return []
+    for ref in refs:
+        if not isinstance(ref, (list, tuple)) or len(ref) != 2:
+            continue
+        obj = doc.getObject(str(ref[0])) if hasattr(doc, "getObject") else None
+        if obj is None or not hasattr(obj, "Shape"):
+            continue
+        shape = obj.Shape
+        sub = str(ref[1])
+        edges = []
+        try:
+            if sub.startswith("Edge"):
+                edges = [shape.getElement(sub)]
+            elif sub.startswith("Face"):
+                face = shape.getElement(sub)
+                edges = list(getattr(face, "Edges", []) or [])
+            else:
+                key = str(obj.Name)
+                if key in checked:
+                    continue
+                checked.add(key)
+                edges = list(getattr(shape, "Edges", []) or [])
+        except Exception:
+            continue
+        for edge in edges:
+            try:
+                curve = getattr(edge, "Curve", None)
+                r = getattr(curve, "Radius", None)
+                if r is None or not math.isfinite(float(r)) or float(r) >= limit - 1e-9:
+                    continue
+                # ponto no meio do arco para marcar no viewport
+                try:
+                    t0, t1 = edge.FirstParameter, edge.LastParameter
+                    p = edge.valueAt((t0 + t1) / 2.0)
+                    x, y = float(p.x), float(p.y)
+                except Exception:
+                    c = getattr(edge, "CenterOfMass", None)
+                    if c is None:
+                        continue
+                    x, y = float(c.x), float(c.y)
+                marks.append({"x": round(x, 4), "y": round(y, 4),
+                              "radius": round(float(r), 4), "offset": round(limit, 4),
+                              "ref": [str(ref[0]), str(ref[1])]})
+            except Exception:
+                continue
+    return marks
+
+
+def round_closed_corners(points: list[tuple[float, float]], radius: float,
+                         segments: int = 4) -> tuple[list[tuple[float, float]], dict[str, Any]]:
+    """Substitui cantos vivos por pequenos arcos (compensação de canto cônico)."""
+    pts = orient_ccw(points, True)
+    n = len(pts)
+    r = max(0.0, float(radius))
+    if n < 3 or r <= 1e-9:
+        return list(points), {"applied": False, "radius": r, "corners": 0}
+    out: list[tuple[float, float]] = []
+    corners = 0
+    seg = max(2, int(segments))
+    for i in range(n):
+        p_prev = pts[(i - 1) % n]
+        p = pts[i]
+        p_next = pts[(i + 1) % n]
+        v_in = (p[0] - p_prev[0], p[1] - p_prev[1])
+        v_out = (p_next[0] - p[0], p_next[1] - p[1])
+        l_in = math.hypot(*v_in)
+        l_out = math.hypot(*v_out)
+        if l_in < 1e-9 or l_out < 1e-9:
+            out.append(p)
+            continue
+        cosang = max(-1.0, min(1.0, (v_in[0] * v_out[0] + v_in[1] * v_out[1]) / (l_in * l_out)))
+        # canto colinear: mantém
+        if cosang > 0.9999:
+            out.append(p)
+            continue
+        d = min(r, l_in * 0.25, l_out * 0.25)
+        if d <= 1e-9:
+            out.append(p)
+            continue
+        ain = (p[0] - v_in[0] / l_in * d, p[1] - v_in[1] / l_in * d)
+        aout = (p[0] + v_out[0] / l_out * d, p[1] + v_out[1] / l_out * d)
+        for k in range(seg + 1):
+            t = k / seg
+            w0 = (1.0 - t) ** 2
+            w1 = 2.0 * (1.0 - t) * t
+            w2 = t * t
+            out.append((w0 * ain[0] + w1 * p[0] + w2 * aout[0],
+                        w0 * ain[1] + w1 * p[1] + w2 * aout[1]))
+        corners += 1
+    # limpa duplicados consecutivos
+    clean: list[tuple[float, float]] = []
+    for p in out:
+        if not clean or math.hypot(p[0] - clean[-1][0], p[1] - clean[-1][1]) > 1e-7:
+            clean.append(p)
+    if len(clean) > 1 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) <= 1e-7:
+        clean.pop()
+    return clean, {"applied": corners > 0, "radius": round(r, 4), "corners": corners}
+
+
 def _line_arc_between(p0: tuple[float, float], p1: tuple[float, float], radius: float
                       ) -> tuple[float, float, float, float, str]:
     """Arco de entrada/saída entre dois pontos (I/J relativos a p0 e sentido)."""

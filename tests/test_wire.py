@@ -171,6 +171,11 @@ class WireTest(unittest.TestCase):
         rc = tpv.generate_operation(oc)
         self.assertTrue(rc["ok"], rc.get("error"))
         self.assertTrue(any("Raio interno" in w and "offset" in w for w in rc["warnings"]), rc["warnings"])
+        # E6: canto menor que o offset é localizado (para marcar no viewport).
+        marks = rc.get("corner_marks") or []
+        self.assertTrue(marks, rc)
+        self.assertLess(float(marks[0]["radius"]), float(marks[0]["offset"]))
+        self.assertTrue("x" in marks[0] and "y" in marks[0] and "z" in marks[0])
 
     def test_w2_taper_2deg_difference_between_planes(self):
         angle = 2.0
@@ -185,6 +190,17 @@ class WireTest(unittest.TestCase):
         self.assertAlmostEqual(r["taper_angle"], angle, places=4)
         self.assertEqual(r["taper_reference"], "upper")
         self.assertEqual(r["corner_treatment"], "conical")
+        # E6: compensação geométrica de canto cônico (cantos arredondados).
+        comp = r.get("corner_compensation") or {}
+        self.assertTrue(comp.get("applied"), comp)
+        self.assertGreaterEqual(int(comp.get("corners", 0)), 4)
+        self.assertGreater(float(comp.get("radius", 0.0)), 0.0)
+        op_sharp = self._op("wire_taper", {"wire_skim_passes": 0, "wire_taper_angle": angle,
+                                           "wire_taper_mode": "inward", "wire_taper_reference": "upper",
+                                           "wire_corner_treatment": "sharp"})
+        r_sharp = tpv.generate_operation(op_sharp)
+        self.assertTrue(r_sharp["ok"], r_sharp.get("error"))
+        self.assertGreater(len(r["moves"]), len(r_sharp["moves"]))
         cuts = [m for m in r["moves"] if m["type"] == "cut"]
         self.assertTrue(cuts)
         for m in cuts:
@@ -272,6 +288,29 @@ class WireTest(unittest.TestCase):
         g = post.fanuc_gcode(op)
         self.assertNotIn("G41", g)
         self.assertIn("G01", g)
+
+    def test_e6_nocore_incomplete_and_gcode_warning(self):
+        from fcam.wire import post as wirepost
+        op = self._op("wire_nocore", {"wire_skim_passes": 0, "wire_compensation": "cam",
+                                      "wire_nocore_stepover": 2.0, "wire_nocore_max_passes": 1})
+        r = tpv.generate_operation(op)
+        self.assertTrue(r["ok"], r.get("error"))
+        self.assertTrue(r.get("incomplete"))
+        self.assertFalse(r.get("core_consumed"))
+        self.assertTrue(r.get("incomplete_reason"))
+        self.assertTrue(any("limite" in w.lower() for w in r["warnings"]), r["warnings"])
+        reason = wirepost.incomplete_gcode_reason(op)
+        self.assertTrue(reason)
+        g = post.fanuc_gcode(op)
+        self.assertIn("AVISO", g)
+        self.assertIn("miolo", g.lower())
+        # G-code completo (core consumido) não pede confirmação.
+        op_ok = self._op("wire_nocore", {"wire_skim_passes": 0, "wire_compensation": "cam",
+                                         "wire_nocore_stepover": 2.0, "wire_nocore_max_passes": 80})
+        r_ok = tpv.generate_operation(op_ok)
+        self.assertTrue(r_ok["ok"], r_ok.get("error"))
+        self.assertFalse(r_ok.get("incomplete"))
+        self.assertEqual(wirepost.incomplete_gcode_reason(op_ok), "")
 
     def test_wire_setup_and_generated_op_persist(self):
         op = self._op("wire_contour", {"wire_skim_passes": 0, "wire_taper_angle": 1.5,
