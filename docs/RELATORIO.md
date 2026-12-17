@@ -41,6 +41,51 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E2 — Editar geometrias item a item (FEITO)
+
+**Feito**
+- **Lista item a item** (`fcam/operation_editor.py`): a lista de geometrias
+  extras mostra cada referência (Cut Area / Wall Geometry / Check / Trim
+  Boundary) individualmente, com seleção e botões **Remover item** e
+  **Substituir item…**; substituir reabre o seletor não modal para o grupo e
+  troca só a referência escolhida. A lista persiste no JSON da operação
+  (`geometry`) e é reconstruída ao reabrir o painel (teste de UI remove,
+  substitui, salva numa operação e reabre conferindo a seleção).
+- **Grupos estendidos**: Cavidade 2D, Adaptive, Contorno 2D, Chanfro e Canal
+  mostram os quatro grupos; Fio mostra apenas Check/Evitar e Trim Boundary
+  (`extra_groups_for_kind`). Validação aceita Cut Area como geometria da
+  cavidade/Adaptive.
+- **Efeito no percurso** (`fcam/toolpath.py`):
+  - Cut Area pode definir a geometria da cavidade/Adaptive (quando presente,
+    substitui a seleção primária); Check/Evitar e Trim Boundary são aplicados
+    aos movimentos 2D/Fio por máscara em XY (`_apply_extra_move_masks`):
+    o centro da ferramenta fica dentro de Cut Area/Trim (recuado pelo raio) e
+    fora de Check/Trim-islands (expandidos por raio + Wall Stock), com
+    retração/mergulho seguros ao recortar trechos.
+  - Testes de bolsão mostram que Check no centro elimina o miolo e Trim
+    Boundary limita o percurso; Cut Area sem contorno primário gera a cavidade.
+- **Fora da área com ilhas aninhadas**: em `boundary_side="outside"`, laços
+  selecionados aninhados são classificados por profundidade: ilhas externas
+  ficam protegidas, laços ímpares (furos dentro de ilha) viram regiões
+  usináveis próprias e ilhas dentro deles voltam a ser protegidas. Teste com
+  ilha 30×30 e furo 12×12 no centro gera 2 cavidades e corta dentro do furo.
+- Testes: `tests/test_nx_features.py` (+ máscaras/Check/Trim/ninhadas),
+  `tests/ui_smoke.py` (+ remover/substituir/reabrir); `scripts/test.sh`
+  122 testes OK, `scripts/test_ui.sh` OK.
+
+**Parcial / não feito**
+- O recorte de Check/Trim/Cut Area em Cavidade/Adaptive/Contorno/Fio é por
+  posição de ponto na máscara (substitui movimentos desalinhados por
+  retração/mergulho), não é interseção booleana de polígonos; em laços que
+  cruzam parcialmente o limite, o trecho fora é removido em vez de recortado
+  na borda exata.
+- Wall Geometry manual nessa extensão é persistida/selecionada, mas continua
+  sem efeito geométrico próprio além de Wall Stock (como já registrado).
+- Facear/3D continuam com o recorte nativo por linhas de passe; a máscara
+  genérica não é aplicada neles para não duplicar o recorte.
+- `scripts/test_ui.sh` aumenta um pouco com o teste de reabrir operação; os
+  tempos seguem registrados no E0.
+
 ### E1 — Confiança na colisão (FEITO)
 
 **Feito**

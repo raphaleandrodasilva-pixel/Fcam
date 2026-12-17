@@ -2543,8 +2543,9 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
 def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict[str, float],
                      heights: dict[str, float]) -> tuple[list[dict[str, Any]], list[str]]:
     geometry = operation.Proxy.get_geometry(operation)
+    cut_area_refs = _extra_geometry_refs(geometry, "cut_area")
     contour = geometry.get("contour") if isinstance(geometry, dict) else None
-    refs = (contour or {}).get("refs") if isinstance(contour, dict) else None
+    refs = cut_area_refs or ((contour or {}).get("refs") if isinstance(contour, dict) else None)
     if not refs:
         alt = geometry.get("contour") if isinstance(geometry, dict) else None
         if isinstance(alt, list):
@@ -2611,7 +2612,7 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
                 outer_poly = [(min(xs) - margin, min(ys) - margin), (max(xs) + margin, min(ys) - margin),
                               (max(xs) + margin, max(ys) + margin), (min(xs) - margin, max(ys) + margin)]
         # Remove ilhas totalmente fora do contorno externo.
-        kept = []
+        kept: list[list[tuple[float, float]]] = []
         for isl in islands_out:
             if all(_point_in_polygon(pt, outer_poly) for pt in isl):
                 kept.append(isl)
@@ -2619,7 +2620,43 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
                 warnings.append("Fora da área: ilha fora da fronteira do bruto foi ignorada.")
         if not kept:
             raise ToolpathError("Fora da área: nenhuma ilha ficou dentro da fronteira do bruto.")
-        regions.append({"boundary": outer_poly, "islands": kept, "floor_z": floor_z_out})
+        # Ilhas aninhadas: um laço dentro de outro vira o furo da ilha (região
+        # usinável própria); ilhas dentro desse furo voltam a ser protegidas.
+        areas = [abs(_signed_area(lp)) for lp in kept]
+        parents: list[int | None] = [None] * len(kept)
+        for i, lp_i in enumerate(kept):
+            ci = (sum(p[0] for p in lp_i) / len(lp_i), sum(p[1] for p in lp_i) / len(lp_i))
+            best_parent = None
+            best_area = None
+            for j, lp_j in enumerate(kept):
+                if i == j or areas[j] <= areas[i] + 1e-6:
+                    continue
+                if _point_in_polygon(ci, lp_j):
+                    if best_area is None or areas[j] < best_area:
+                        best_area = areas[j]
+                        best_parent = j
+            parents[i] = best_parent
+        depth = [0] * len(kept)
+        for i in range(len(kept)):
+            d = 0
+            cur = parents[i]
+            while cur is not None and d <= len(kept):
+                d += 1
+                cur = parents[cur]
+            depth[i] = d
+        top_islands = [kept[i] for i in range(len(kept)) if depth[i] % 2 == 0 and parents[i] is None]
+        if not top_islands:
+            # fallback defensivo: mantém os maiores como ilhas
+            top_islands = [lp for _, lp in sorted(zip(areas, kept), key=lambda it: -it[0])[:1]]
+        regions.append({"boundary": outer_poly, "islands": top_islands, "floor_z": floor_z_out})
+        # Cada laço em profundidade ímpar (furo de uma ilha) é uma região
+        # usinável; seus filhos pares são as ilhas protegidas dentro do furo.
+        for i, lp in enumerate(kept):
+            if depth[i] % 2 == 1:
+                child_islands = [kept[j] for j in range(len(kept))
+                                 if parents[j] == i and depth[j] % 2 == 0]
+                regions.append({"boundary": lp, "islands": child_islands,
+                                "floor_z": floor_z_out})
         return regions, warnings
 
     def add_face_region(chain: dict[str, Any]) -> None:
@@ -3536,6 +3573,117 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     return result
 
 
+_CUT_MOVE_TYPES = ("cut", "arc_cw", "arc_ccw", "lead_in", "lead_out", "ramp", "tap")
+
+
+def _offset_loop_safe(loop: list[tuple[float, float]], dist: float) -> list[tuple[float, float]]:
+    if abs(dist) <= 1e-12:
+        return list(loop)
+    try:
+        return offset_contour(loop, dist)
+    except ToolpathError:
+        return list(loop)
+
+
+def _apply_extra_move_masks(operation: Any, doc: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Aplica Check/Avoid, Trim Boundary e Cut Area aos movimentos (2D/Fio).
+
+    Facear/3D já recortam as linhas nativamente; aqui o recorte é por posição
+    da ferramenta nos contornos resolvidos em XY do WCS.
+    """
+    if not isinstance(result, dict) or not result.get("moves"):
+        return result
+    setup = getattr(operation, "Setup", None)
+    params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    ctx = stock_context_for_setup(setup)
+    geom = operation.Proxy.get_geometry(operation)
+    if not isinstance(geom, dict):
+        return result
+    cut_refs = _extra_geometry_refs(geom, "cut_area")
+    trim_refs = _extra_geometry_refs(geom, "trim_boundary")
+    check_refs = _extra_geometry_refs(geom, "check")
+    if not (cut_refs or trim_refs or check_refs):
+        return result
+    try:
+        tool_obj = getattr(operation, "Tool", None)
+        tool = tool_obj.Proxy.get_tool_data(tool_obj) if tool_obj is not None else {}
+    except Exception:
+        tool = {}
+    tool_radius = max(0.0, float(tool.get("diameter", 0.0) or 0.0) / 2.0)
+    if tool_radius <= 0.0:
+        tool_radius = max(0.0, float(params.get("passes", {}).get("wire_diameter", 0.25) or 0.25) / 2.0)
+    wall_stock = max(0.0, float(params.get("passes", {}).get("wall_stock", 0.0) or 0.0))
+    trim_regs = resolve_feature_regions(doc, trim_refs, ctx) if trim_refs else {}
+    cut_regs = resolve_feature_regions(doc, cut_refs, ctx) if cut_refs else {}
+    check_regs = resolve_feature_regions(doc, check_refs, ctx) if check_refs else {}
+    allowed_sets: list[list[list[tuple[float, float]]]] = []
+    if trim_regs.get("outer"):
+        # o centro da ferramenta precisa caber dentro do limite (recuo pelo raio)
+        allowed_sets.append([_offset_loop_safe(lp, -tool_radius) for lp in trim_regs["outer"]])
+    if cut_regs.get("outer"):
+        allowed_sets.append([_offset_loop_safe(lp, -tool_radius) for lp in cut_regs["outer"]])
+    avoid: list[list[tuple[float, float]]] = []
+    for lp in check_regs.get("loops", []):
+        avoid.append(_offset_loop_safe(lp, tool_radius + wall_stock))
+    for lp in trim_regs.get("islands", []):
+        avoid.append(_offset_loop_safe(lp, tool_radius + wall_stock))
+
+    def point_ok(x: float, y: float) -> bool:
+        for group in allowed_sets:
+            if group and not any(_point_in_polygon((x, y), lp) for lp in group):
+                return False
+        for lp in avoid:
+            if _point_in_polygon((x, y), lp):
+                return False
+        return True
+
+    heights = op.resolved_heights(params, ctx, setup)
+    retract = float(heights.get("retract", 0.0) or 0.0)
+    moves = list(result.get("moves") or [])
+    out: list[dict[str, Any]] = []
+    modified = False
+    need_reposition = False
+    for mv in moves:
+        typ = str(mv.get("type", "cut"))
+        if typ in ("rapid", "retract", "dwell"):
+            out.append(mv)
+            if typ in ("rapid", "retract") and abs(float(mv.get("z", 0.0)) - retract) <= 1e-5:
+                need_reposition = False
+            continue
+        x, y, z = float(mv.get("x", 0.0)), float(mv.get("y", 0.0)), float(mv.get("z", 0.0))
+        if point_ok(x, y):
+            if need_reposition:
+                last = out[-1] if out else None
+                if last is not None:
+                    lx, ly, lz = float(last.get("x", x)), float(last.get("y", y)), float(last.get("z", z))
+                    if lz < retract - 1e-6:
+                        out.append(_mv("retract", lx, ly, retract))
+                    out.append(_mv("rapid", x, y, retract))
+                    if typ not in ("plunge", "ramp") and z < retract - 1e-6:
+                        out.append(_mv("plunge", x, y, z))
+                need_reposition = False
+            out.append(mv)
+        else:
+            modified = True
+            need_reposition = True
+    if modified:
+        cut_len = 0.0
+        prev = None
+        for mv in out:
+            typ = str(mv.get("type", "cut"))
+            if prev is not None and typ in _CUT_MOVE_TYPES:
+                cut_len += math.hypot(float(mv.get("x", 0.0)) - float(prev.get("x", 0.0)),
+                                      float(mv.get("y", 0.0)) - float(prev.get("y", 0.0)))
+            prev = mv
+        result = dict(result)
+        result["moves"] = out
+        result["cut_length"] = round(cut_len, 3)
+        warns = list(result.get("warnings", []) or [])
+        warns.append("Movimentos recortados por Check/Trim/Cut Area.")
+        result["warnings"] = warns
+    return result
+
+
 _PROGRESS_CB: Any = None
 
 
@@ -3631,6 +3779,11 @@ def generate_operation(operation: Any) -> dict[str, Any]:
                     result["backend"] = "opencamlib"
             except Exception:
                 pass
+        if result.get("moves") and (
+            kind in ("mill_pocket_2d", "mill_adaptive", "mill_contour_2d", "mill_chamfer_2d", "mill_slot")
+            or kind.startswith("wire_")
+        ):
+            result = _apply_extra_move_masks(operation, doc, result)
         report_progress(92, "Gravando trajetória na operação…")
         operation.ToolpathJson = json.dumps(result, ensure_ascii=False)
         operation.Status = "Gerada"

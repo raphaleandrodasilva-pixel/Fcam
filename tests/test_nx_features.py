@@ -202,6 +202,82 @@ class NXExtraGeometryTest(unittest.TestCase):
             if doc2.Name in App.listDocuments():
                 App.closeDocument(doc2.Name)
 
+    def test_e2_extra_geometry_pocket_masks(self):
+        # Cavidade 20x20 com Cut Area; Check/Avoid e Trim Boundary restringem o percurso.
+        doc2 = App.newDocument("FcamE2Masks")
+        try:
+            base = Part.makeBox(80.0, 60.0, 10.0, App.Vector(-40.0, -30.0, 0.0))
+            pocket = Part.makeBox(20.0, 20.0, 4.0, App.Vector(-10.0, -10.0, 6.0))
+            shape = base.cut(pocket)
+            obj = doc2.addObject("Part::Feature", "Peca")
+            obj.Shape = shape
+            doc2.recompute()
+            floor_ref = None
+            for i, face in enumerate(shape.Faces):
+                if abs(face.CenterOfMass.z - 6.0) < 1e-5 and face.normalAt(0, 0).z > 0.99 and face.Area < 500.0:
+                    floor_ref = ["Peca", f"Face{i + 1}"]
+                    break
+            self.assertIsNotNone(floor_ref)
+            job = camdoc.create_job(doc2)
+            setup = camdoc.add_setup(doc2, job, model=obj, stock=(100.0, 80.0, 12.0))
+            setup.StockMode = "RelativeBox"
+            setup.StockTopOffset = 1.0
+            setup.StockSideOffset = 10.0
+            setup.StockBottomOffset = 1.0
+            td = models.empty_tool("flat_end_mill")
+            td.update({"name": "EM D6", "number": 1, "diameter": 6.0, "flute_length": 30.0,
+                       "overall_length": 80.0, "shank_diameter": 6.0})
+            tool = camdoc.add_tool(doc2, td, job, setup=setup)
+            p = opp.default_parameters(tool.Proxy.get_tool_data(tool), tpv.stock_context_for_setup(setup))
+            p["passes"].update({"stepover": 4.0, "multiple_depths": True, "max_stepdown": 5.0})
+            check_ref = _make_face(doc2, "CheckCentro", -2.0, 2.0, -2.0, 2.0, z=6.0)
+            trim_ref = _make_face(doc2, "Trim16", -8.0, 8.0, -8.0, 8.0, z=6.0)
+
+            def make_pocket(geometry):
+                op = camdoc.add_operation(doc2, "mill_pocket_2d", job=job, setup=setup,
+                                          tool=tool, parameters=p)
+                op.Proxy.set_geometry(op, geometry)
+                return tpv.generate_operation(op)
+
+            base_geom = {"cut_area": {"refs": [floor_ref]}, "direction": "climb",
+                         "boundary_side": "inside"}
+            res0 = make_pocket(base_geom)
+            self.assertTrue(res0["ok"], res0.get("error"))
+            cuts0 = [m for m in res0["moves"] if m.get("type") == "cut"]
+            self.assertTrue(cuts0)
+            # Check no centro evita o miolo da cavidade.
+            geom_check = {"cut_area": {"refs": [floor_ref]}, "check": {"refs": [check_ref]},
+                          "direction": "climb", "boundary_side": "inside"}
+            res_check = make_pocket(geom_check)
+            self.assertTrue(res_check["ok"], res_check.get("error"))
+            cuts_check = [m for m in res_check["moves"] if m.get("type") == "cut"]
+            self.assertLess(len(cuts_check), len(cuts0))
+            self.assertFalse(any(abs(m["x"]) < 5.0 and abs(m["y"]) < 5.0 for m in cuts_check))
+            # Trim Boundary restringe o percurso para dentro do limite.
+            geom_trim = {"cut_area": {"refs": [floor_ref]}, "trim_boundary": {"refs": [trim_ref]},
+                         "direction": "climb", "boundary_side": "inside"}
+            res_trim = make_pocket(geom_trim)
+            self.assertTrue(res_trim["ok"], res_trim.get("error"))
+            cuts_trim = [m for m in res_trim["moves"] if m.get("type") == "cut"]
+            self.assertTrue(cuts_trim)
+            self.assertLessEqual(max(max(abs(m["x"]), abs(m["y"])) for m in cuts_trim), 5.2)
+            self.assertLess(float(res_trim["cut_length"]), float(res0["cut_length"]))
+            # Fora da área com ilhas aninhadas: o laço interno vira furo
+            # usinável dentro da ilha externa (região própria).
+            outer_isl = _make_face(doc2, "IlhaExterna", -15.0, 15.0, -15.0, 15.0, z=6.0)
+            inner_hole = _make_face(doc2, "FuroInterno", -6.0, 6.0, -6.0, 6.0, z=6.0)
+            geom_nested = {"contour": {"refs": [outer_isl, inner_hole]}, "direction": "climb",
+                           "boundary_side": "outside"}
+            res_nested = make_pocket(geom_nested)
+            self.assertTrue(res_nested["ok"], res_nested.get("error"))
+            self.assertEqual(res_nested.get("cavities"), 2, res_nested)
+            cuts_n = [m for m in res_nested["moves"] if m.get("type") == "cut"]
+            self.assertTrue(any(abs(m["x"]) > 20.0 for m in cuts_n))
+            self.assertTrue(any(abs(m["x"]) < 3.5 and abs(m["y"]) < 3.5 for m in cuts_n))
+        finally:
+            if doc2.Name in App.listDocuments():
+                App.closeDocument(doc2.Name)
+
     def test_setup_tolerances_and_progress_callback(self):
         # Padrões do setup: acabamento 0,03? Não: 0,01 acabamento / 0,03 desbaste.
         self.assertAlmostEqual(self.setup.DefaultTolerance, 0.01, places=6)

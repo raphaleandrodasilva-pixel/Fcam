@@ -1553,6 +1553,7 @@ def main_tolerance_boundary_open_chain():
             app.processEvents()
             assert abs(d.tolerance_spin.value() - expected) < 1e-9, (kind, d.tolerance_spin.value())
             assert d.boundary_side_combo.isVisible() == boundary_visible, kind
+            assert d.extra_geometry_widget.isVisible(), kind
             if boundary_visible:
                 keys = [d.boundary_side_combo.itemData(i) for i in range(d.boundary_side_combo.count())]
                 assert keys == ["inside", "outside"], keys
@@ -1649,6 +1650,62 @@ def main_tolerance_boundary_open_chain():
             dc._end_busy()
             dc.close()
             app.processEvents()
+
+        # E2: editar geom extras item a item e persistir ao reabrir.
+        de = OperationDialog(doc, job, None, initial_kind="mill_face", family="milling", freecad_gui=None)
+        de.show()
+        app.processEvents()
+        refs_e2 = [["Placa", "Face1"], ["Placa", "Face2"], ["Placa", "Face3"]]
+        de._apply_selected_contour_refs([refs_e2[0], refs_e2[1]], group="check")
+        app.processEvents()
+        assert de._extra_group_refs("check") == [refs_e2[0], refs_e2[1]]
+        check_items = [de.extra_geometry_list.item(i) for i in range(de.extra_geometry_list.count())
+                       if de.extra_geometry_list.item(i).data(QtCore.Qt.UserRole) is not None]
+        assert len(check_items) == 2, len(check_items)
+        de.extra_geometry_list.setCurrentItem(check_items[0])
+        app.processEvents()
+        assert de.extra_remove_item_btn.isEnabled()
+        de._on_remove_extra_item()
+        app.processEvents()
+        assert de._extra_group_refs("check") == [refs_e2[1]], de._extra_group_refs("check")
+        # Substituir o item restante: simula a escolha no modelo.
+        remaining_item = next(de.extra_geometry_list.item(i) for i in range(de.extra_geometry_list.count())
+                              if de.extra_geometry_list.item(i).data(QtCore.Qt.UserRole) is not None)
+        de.extra_geometry_list.setCurrentItem(remaining_item)
+        orig_select = de._on_select_contour
+        de._on_select_contour = lambda: None
+        try:
+            de._on_replace_extra_item()
+        finally:
+            de._on_select_contour = orig_select
+        assert de._extra_replace_index == 0 and de._extra_replace_group == "check"
+        de._apply_selected_contour_refs([refs_e2[2]], group="check")
+        app.processEvents()
+        assert de._extra_group_refs("check") == [refs_e2[2]], de._extra_group_refs("check")
+        geom_saved = dict(de._geometry)
+        de.close()
+        app.processEvents()
+        # Salva numa operação e reabre: seleções extras persistem.
+        from fcam.operation_params import default_parameters
+        from fcam import models as _models
+        td_e2 = _models.empty_tool("flat_end_mill")
+        td_e2.update({"name": "EM D6 E2", "number": 2, "diameter": 6.0,
+                      "flute_length": 30.0, "overall_length": 80.0, "shank_diameter": 6.0})
+        tool_e2 = camdoc.add_tool(doc, td_e2, job, setup=setup)
+        op_e2 = camdoc.add_operation(doc, "mill_face", job=job, setup=setup, tool=tool_e2,
+                                     parameters=default_parameters(td_e2))
+        op_e2.Proxy.set_geometry(op_e2, geom_saved)
+        op_e2.Proxy.set_geometry(op_e2, geom_saved)
+        re = OperationDialog(doc, job, op_e2, freecad_gui=None)
+        re.show()
+        re.tabs.setCurrentIndex(1)
+        app.processEvents()
+        assert re._extra_group_refs("check") == [refs_e2[2]], re._extra_group_refs("check")
+        assert "Check" in " | ".join(
+            re.extra_geometry_list.item(i).text() for i in range(re.extra_geometry_list.count())
+        )
+        re.close()
+        app.processEvents()
     finally:
         QtWidgets.QMessageBox.warning = orig_warning
         if doc.Name in App.listDocuments():
