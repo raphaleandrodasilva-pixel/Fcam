@@ -793,6 +793,24 @@ class FcamOperationViewProvider(_BaseViewProvider):
         dup_action.triggered.connect(lambda _checked=False: self._duplicate_operation())
         regen_action = menu.addAction("Regenerar trajetória")
         regen_action.triggered.connect(lambda _checked=False: self._regenerate_operation())
+        # E4: mover para outro Setup compatível do mesmo trabalho.
+        candidates: list[Any] = []
+        try:
+            obj = self.Object
+            job = next((o for o in getattr(obj, "InList", []) if _is_job(o)), None) or find_job(obj.Document)
+            if job is not None:
+                family = operations.op_family(str(getattr(obj, "Kind", "") or ""))
+                current = getattr(obj, "Setup", None)
+                candidates = [s for s in compatible_setups(job, family) if s is not current]
+        except Exception:
+            candidates = []
+        if candidates:
+            move_menu = menu.addMenu("Mover para setup")
+            for target in candidates:
+                act = move_menu.addAction(str(getattr(target, "Label", "Setup")))
+                act.triggered.connect(
+                    lambda _checked=False, s=target: self._move_operation_to_setup(s)
+                )
         delete_action = menu.addAction("Excluir operação")
         delete_action.setShortcut(QtGui.QKeySequence("Delete"))
         delete_action.triggered.connect(lambda _checked=False: self._delete_operation())
@@ -827,6 +845,33 @@ class FcamOperationViewProvider(_BaseViewProvider):
             except Exception:
                 pass
             return False
+
+    def _move_operation_to_setup(self, setup: Any) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            res = move_operation_to_setup(self.Object, setup)
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        if not res.get("ok"):
+            msg = str(res.get("error", "Não foi possível mover a operação."))
+            try:
+                import FreeCAD as App
+
+                App.Console.PrintWarning(f"Fcam: {msg}\n")
+            except Exception:
+                pass
+            try:
+                from PySide6 import QtWidgets
+
+                QtWidgets.QMessageBox.warning(
+                    None, "Mover operação para Setup",
+                    f"{msg}\n\nA operação continua no Setup de destino para correção ou volte a movê-la.",
+                )
+            except Exception:
+                pass
+            return False
+        return True
 
     def _delete_operation(self) -> bool:
         if self.Object is None:
@@ -1161,6 +1206,41 @@ def regenerate_operation(operation: Any) -> dict[str, Any]:
     except Exception:
         pass
     return result
+
+
+def move_operation_to_setup(operation: Any, setup: Any) -> dict[str, Any]:
+    """Move a operação para outro Setup compatível e recalcula no WCS novo."""
+    if not _is_operation(operation):
+        return {"ok": False, "error": "Objeto não é uma operação CAM."}
+    if setup is None or not _is_setup(setup):
+        return {"ok": False, "error": "Escolha um Setup válido."}
+    doc = operation.Document
+    job = next((o for o in getattr(operation, "InList", []) if _is_job(o)), None)
+    if job is None:
+        job = find_job(doc)
+    if job is None or setup not in job_setups(job):
+        return {"ok": False, "error": "O Setup de destino não pertence a este trabalho CAM."}
+    old_setup = getattr(operation, "Setup", None)
+    if old_setup is setup:
+        return {"ok": False, "error": "A operação já está neste Setup."}
+    family = operations.op_family(str(getattr(operation, "Kind", "") or ""))
+    if not setup_compatible(setup, family):
+        label = {"milling": "fresamento", "turning": "torneamento", "wire": "fio"}.get(family, family)
+        return {"ok": False, "error": f"O Setup '{setup.Label}' não é compatível com {label}."}
+    operation.Setup = setup
+    try:
+        doc.recompute()
+    except Exception:
+        pass
+    result = regenerate_operation(operation)
+    out = {
+        "ok": bool(result.get("ok")),
+        "setup": str(getattr(setup, "Label", "")),
+        "old_setup": str(getattr(old_setup, "Label", "")) if old_setup is not None else "",
+        "result": result,
+        "error": str(result.get("error", "") or ""),
+    }
+    return out
 
 
 def delete_operation(operation: Any) -> bool:

@@ -113,6 +113,61 @@ class DocumentTest(unittest.TestCase):
         op.Proxy.set_parameters(op, {"stepdown": 1.0})
         self.assertEqual(op.Status, "Desatualizada")
 
+    def test_e4_move_operation_to_setup_recalculates_and_warns(self):
+        job = camdoc.create_job(self.doc)
+        box = self.doc.addObject("Part::Feature", "PlacaE4")
+        import Part
+
+        box.Shape = Part.makeBox(40.0, 30.0, 10.0)
+        self.doc.recompute()
+        s1 = camdoc.add_setup(self.doc, job, model=box, stock=(44.0, 34.0, 12.0),
+                              wcs_origin=(0.0, 0.0, 0.0))
+        s1.StockMode = "RelativeBox"
+        s1.StockTopOffset = 1.0
+        s1.StockSideOffset = 2.0
+        s1.StockBottomOffset = 1.0
+        s2 = camdoc.add_setup(self.doc, job, model=box, stock=(44.0, 34.0, 12.0),
+                              wcs_origin=(5.0, 0.0, 0.0))
+        s2.StockMode = "RelativeBox"
+        s2.StockTopOffset = 1.0
+        s2.StockSideOffset = 2.0
+        s2.StockBottomOffset = 1.0
+        s_turn = camdoc.add_setup(self.doc, job, operation_type="Turning")
+        td = models.empty_tool("flat_end_mill")
+        td.update({"name": "EM D6 E4", "number": 1, "diameter": 6.0, "flute_length": 30.0,
+                   "overall_length": 80.0, "shank_diameter": 6.0})
+        tool = camdoc.add_tool(self.doc, td, job, setup=s1)
+        op = camdoc.add_operation(self.doc, "mill_face", job=job, setup=s1, tool=tool)
+        op.Proxy.set_geometry(op, {"boundary_mode": "stock", "tool_position": "inside",
+                                   "direction": "climb"})
+        res0 = camdoc.regenerate_operation(op)
+        self.assertTrue(res0["ok"], res0.get("error"))
+        origin0 = float(res0.get("origin", [0, 0, 0])[0])
+        # Setup incompatível (torno) é recusado e a operação continua no original.
+        bad = camdoc.move_operation_to_setup(op, s_turn)
+        self.assertFalse(bad["ok"])
+        self.assertIn("compatível", bad["error"].lower())
+        self.assertIs(op.Setup, s1)
+        self.assertEqual(op.Status, "Gerada")
+        # Move para o Setup 2: recalcula no WCS novo (origem X = 5).
+        moved = camdoc.move_operation_to_setup(op, s2)
+        self.assertTrue(moved["ok"], moved.get("error"))
+        self.assertIs(op.Setup, s2)
+        data = op.Proxy.get_parameters(op)
+        from fcam.toolpath import operation_toolpath
+
+        tp = operation_toolpath(op)
+        self.assertAlmostEqual(float(tp.get("origin", [0, 0, 0])[0]) - origin0, 5.0, places=3)
+        self.assertEqual(op.Status, "Gerada")
+        # Setup compatível sem modelo: move, mas avisa que não foi possível recalcular.
+        s3 = camdoc.add_setup(self.doc, job, stock=(44.0, 34.0, 12.0))
+        s3.StockMode = "FixedBox"
+        fail = camdoc.move_operation_to_setup(op, s3)
+        self.assertFalse(fail["ok"])
+        self.assertTrue(fail["error"])
+        self.assertIs(op.Setup, s3)
+        self.assertEqual(op.Status, "Erro")
+
     def test_save_and_reopen_keeps_proxies_and_data(self):
         job = camdoc.create_job(self.doc, post="Fanuc")
         camdoc.add_setup(self.doc, job, stock=(80, 60, 15))
