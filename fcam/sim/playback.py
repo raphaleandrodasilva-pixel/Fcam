@@ -324,7 +324,7 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self.issues: list[dict[str, Any]] = self._v4_issues
         if install_ui:
             try:
-                self.scan_path_collisions()
+                self.scan_path_collisions(with_progress=True)
             except Exception:
                 pass
 
@@ -907,13 +907,55 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         return super().pick_at_screen(sx, sy)
 
     # --------------------------------------------------------- V4 colisões
-    def scan_path_collisions(self) -> list[dict[str, Any]]:
+    def scan_path_collisions(self, *, with_progress: bool = False) -> list[dict[str, Any]]:
         from . import pathcheck
 
+        cancelled = [False]
+        dlg = None
+        progress_cb = None
+        if with_progress and self.panel is not None:
+            parent = self._parent()
+            dlg = QtWidgets.QProgressDialog("Verificando colisões no percurso…", "Cancelar",
+                                            0, 100, parent)
+            dlg.setWindowTitle("FCam — Verificando percurso")
+            dlg.setWindowModality(QtCore.Qt.ApplicationModal)
+            dlg.setMinimumDuration(120)
+            dlg.setAutoClose(False)
+            dlg.setAutoReset(False)
+            dlg.setValue(0)
+            try:
+                dlg.canceled.connect(lambda: cancelled.__setitem__(0, True))
+            except Exception:
+                pass
+
+            def progress_cb(frac: float) -> None:  # type: ignore[misc]
+                if cancelled[0]:
+                    raise pathcheck.PathScanCancelled()
+                try:
+                    dlg.setValue(int(max(0.0, min(1.0, float(frac))) * 100))
+                except Exception:
+                    pass
+                try:
+                    if dlg.isVisible():
+                        QtWidgets.QApplication.processEvents()
+                except Exception:
+                    pass
+                if cancelled[0]:
+                    raise pathcheck.PathScanCancelled()
         try:
-            issues = pathcheck.scan_session_path(self)
+            issues = pathcheck.scan_session_path(self, progress=progress_cb, min_feature_thickness=0.3)
+        except pathcheck.PathScanCancelled:
+            cancelled[0] = True
+            issues = []
         except Exception:
             issues = []
+        finally:
+            if dlg is not None:
+                try:
+                    dlg.close()
+                    dlg.deleteLater()
+                except Exception:
+                    pass
         # deduplica ocorrências consecutivas do mesmo tipo
         clean: list[dict[str, Any]] = []
         last_kind = None
@@ -927,11 +969,14 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self.issues = self._v4_issues
         if self.panel is not None:
             self.panel.issues_list.clear()
-            for idx, item in enumerate(clean):
+            for item in clean:
                 self.panel.issues_list.addItem(f"P{int(item.get('point_index', 0)) + 1} · {item.get('label', 'Colisão')}")
-            self.panel.issues_list.setToolTip(
-                "Clique numa ocorrência para levar a ferramenta ao ponto." if clean else "Nenhuma colisão no percurso."
-            )
+            if cancelled[0]:
+                self.panel.issues_list.setToolTip("Verificação cancelada pelo usuário.")
+            else:
+                self.panel.issues_list.setToolTip(
+                    "Clique numa ocorrência para levar a ferramenta ao ponto." if clean else "Nenhuma colisão no percurso."
+                )
         return clean
 
     def goto_issue(self, row: int) -> bool:

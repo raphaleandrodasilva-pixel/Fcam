@@ -531,4 +531,15 @@ def _lathe_outer_at(self, z_wcs: float) -> float:
     return float(self.outer[self._zi(z_wcs)])
 
 
+def _lathe_inner_at(self, z_wcs: float) -> float:
+    return float(self.inner[self._zi(z_wcs)])
+
+
+def _lathe_profile_at(self, z_wcs: float) -> tuple[float, float]:
+    zi = self._zi(z_wcs)
+    return float(self.inner[zi]), float(self.outer[zi])
+
+
 LatheRemoval.outer_at = _lathe_outer_at
+LatheRemoval.inner_at = _lathe_inner_at
+LatheRemoval.profile_at = _lathe_profile_at

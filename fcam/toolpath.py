@@ -19,6 +19,10 @@ class ToolpathError(RuntimeError):
     """Falha de geração com mensagem para o usuário."""
 
 
+class GenerationCancelled(ToolpathError):
+    """Geração cancelada pelo usuário pelo botão Cancelar."""
+
+
 # ---------------------------------------------------------------------------
 # Contexto de alturas e coordenadas
 # ---------------------------------------------------------------------------
@@ -3547,6 +3551,8 @@ def report_progress(percent: int, message: str = "") -> None:
         return
     try:
         cb(max(0, min(100, int(percent))), str(message))
+    except GenerationCancelled:
+        raise
     except Exception:
         pass
 
@@ -3649,11 +3655,15 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         report_progress(100, "Trajetória gerada.")
         return {"ok": True, **result}
     except ToolpathError as exc:
+        cancelled = isinstance(exc, GenerationCancelled)
         operation.ToolpathJson = "[]"
-        operation.Status = "Erro"
-        operation.StatusMessage = str(exc)
+        operation.Status = "Rascunho" if cancelled else "Erro"
+        operation.StatusMessage = ("Geração cancelada pelo usuário." if cancelled else str(exc))
         doc.recompute()
-        return {"ok": False, "error": str(exc)}
+        result = {"ok": False, "error": operation.StatusMessage}
+        if cancelled:
+            result["cancelled"] = True
+        return result
     except Exception as exc:
         operation.ToolpathJson = "[]"
         operation.Status = "Erro"

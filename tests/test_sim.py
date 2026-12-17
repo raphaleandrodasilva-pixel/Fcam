@@ -204,6 +204,97 @@ class SimPathCheckTest(unittest.TestCase):
         shank = [it for it in issues if it["kind"] == "shank"][0]
         self.assertEqual(shank["point_index"], 2)
 
+    def test_e1_thin_fin_in_long_move_is_detected(self):
+        # Aleta de 0,3 mm no meio de um movimento longo (sem pontos intermediários).
+        part = Part.makeBox(0.3, 10.0, 12.0, App.Vector(10.0, 5.0, 0.0))
+        tool = {"type": "flat_end_mill", "diameter": 6.0, "corner_radius": 0.0,
+                "flute_length": 10.0, "overall_length": 30.0, "shank_diameter": 0.0,
+                "holder": {"diameter": 0.0, "length": 0.0, "gauge_length": 0.0}}
+        points = [
+            {"index": 0, "move": 0, "type": "cut", "global": (0.0, 10.0, 2.0),
+             "x": 0.0, "y": 10.0, "z": 2.0},
+            {"index": 1, "move": 1, "type": "cut", "global": (20.0, 10.0, 2.0),
+             "x": 20.0, "y": 10.0, "z": 2.0},
+        ]
+        ctx = {"tool": tool, "family": "milling", "part_shape": part, "holder": tool["holder"]}
+        scanner = simcheck.PathCollisionScanner(points, lambda i: ctx, part_shape=part, stride=1)
+        issues = scanner.scan()
+        cuts = [it for it in issues if it["kind"] == "cut"]
+        self.assertTrue(cuts, issues)
+        self.assertIn("Corte invade", cuts[0]["label"])
+        # Sem a aleta no caminho, não acusa falso positivo.
+        far = Part.makeBox(0.3, 10.0, 12.0, App.Vector(50.0, 5.0, 0.0))
+        ctx_far = dict(ctx, part_shape=far)
+        scanner2 = simcheck.PathCollisionScanner(points, lambda i: ctx_far, part_shape=far, stride=1)
+        self.assertFalse([it for it in scanner2.scan() if it["kind"] == "cut"])
+
+    def test_e1_turning_remaining_stock_rapid_and_cancel(self):
+        mat = simmat.LatheRemoval(0.0, 0.0, 0.0, 20.0, 0.0, -20.0, resolution=1.0)
+        op_lathe = type("Op", (), {"Kind": "lathe_profile"})()
+        ctx_cut = {"tool": {"type": "lathe_external", "diameter": 12.0},
+                   "operation": op_lathe, "family": "turning"}
+        # Usina o perfil externo em Z=-5 até raio 12 (bruto inicial era 20).
+        mat.apply_point({"index": 1, "type": "cut", "x": 12.0, "y": 0.0, "z": -5.0,
+                         "global": (12.0, 0.0, -5.0)}, ctx_cut, 0)
+        holder = {"diameter": 4.0, "length": 10.0, "gauge_length": 0.0}
+        tool_turn = {"type": "lathe_external", "diameter": 12.0, "width": 3.0,
+                     "holder": holder}
+        ctx_scan = {"tool": tool_turn, "family": "turning", "part_shape": None, "holder": holder}
+        scanner = simcheck.PathCollisionScanner([], lambda i: ctx_scan, material=mat)
+        # Raio 15 está fora do bruto restante (12): sem colisão (se usasse o bruto
+        # inicial 20, o suporte colidiria).
+        outside = {"global": (15.0, 0.0, -5.0), "x": 15.0, "y": 0.0, "z": -5.0}
+        self.assertEqual(scanner._stock_collision_for_pose(ctx_scan, outside), [])
+        inside = {"global": (11.0, 0.0, -5.0), "x": 11.0, "y": 0.0, "z": -5.0}
+        self.assertIn("holder", scanner._stock_collision_for_pose(ctx_scan, inside))
+        # Rápido de 15 para 13 (fora do bruto restante 12) não atravessa;
+        # rápido de 15 para 11 atravessa o bruto restante.
+        tool_no_holder = {"type": "lathe_external", "diameter": 6.0, "width": 3.0,
+                          "holder": {"diameter": 0.0, "length": 0.0, "gauge_length": 0.0}}
+        ctx_nh = {"tool": tool_no_holder, "family": "turning", "part_shape": None,
+                  "holder": tool_no_holder["holder"]}
+        for x1, expect in ((13.0, False), (11.0, True)):
+            pts = [
+                {"index": 0, "move": 0, "type": "rapid", "global": (15.0, 0.0, -5.0),
+                 "x": 15.0, "y": 0.0, "z": -5.0},
+                {"index": 1, "move": 1, "type": "rapid", "global": (x1, 0.0, -5.0),
+                 "x": x1, "y": 0.0, "z": -5.0},
+            ]
+            sc = simcheck.PathCollisionScanner(pts, lambda i: ctx_nh, material=mat)
+            rapid = [it for it in sc.scan() if it["kind"] == "rapid"]
+            self.assertEqual(bool(rapid), expect, (x1, rapid))
+
+        # scan_session_path usa o bruto restante (aplica o corte antes do rápido).
+        class FakeSession:
+            pass
+        sess = FakeSession()
+        sess.operation = op_lathe
+        sess.setup = None
+        sess.tool = tool_no_holder
+        sess.part_shape = None
+        sess.family = "turning"
+        sess.holder = tool_no_holder["holder"]
+        sess.material = simmat.LatheRemoval(0.0, 0.0, 0.0, 20.0, 0.0, -20.0, resolution=1.0)
+        sess.points = [
+            {"index": 0, "move": 0, "type": "cut", "global": (12.0, 0.0, -5.0),
+             "x": 12.0, "y": 0.0, "z": -5.0},
+            {"index": 1, "move": 1, "type": "rapid", "global": (15.0, 0.0, -5.0),
+             "x": 15.0, "y": 0.0, "z": -5.0},
+            {"index": 2, "move": 2, "type": "rapid", "global": (11.0, 0.0, -5.0),
+             "x": 11.0, "y": 0.0, "z": -5.0},
+        ]
+        sess._combined = False
+        issues = simcheck.scan_session_path(sess)
+        rapid_issues = [it for it in issues if it["kind"] == "rapid"]
+        self.assertEqual([it["point_index"] for it in rapid_issues], [2], issues)
+        # Cancelamento cooperativo da verificação longa.
+        calls = []
+        def progress(frac):
+            calls.append(frac)
+            return len(calls) < 3
+        with self.assertRaises(simcheck.PathScanCancelled):
+            simcheck.scan_session_path(sess, progress=progress)
+
     def test_v4_holder_collides_part(self):
         part = Part.makeBox(20.0, 20.0, 20.0, App.Vector(0.0, 0.0, 0.0))
         tool = {"type": "flat_end_mill", "diameter": 6.0, "flute_length": 2.0,

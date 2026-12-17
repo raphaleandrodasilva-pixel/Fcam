@@ -657,6 +657,7 @@ class OperationDialog(QtWidgets.QDialog):
         self._auto_tolerance: float | None = None
         self._progress_dialog: Any | None = None
         self._progress_t0 = 0.0
+        self._generation_cancelled = False
         self._tool_objects: dict[str, Any] = {}
         self._setup_objects: dict[str, Any] = {}
         self._height_widgets: dict[str, dict[str, Any]] = {}
@@ -4132,15 +4133,19 @@ class OperationDialog(QtWidgets.QDialog):
             self._end_busy()
         except Exception:
             pass
-        dlg = QtWidgets.QProgressDialog(message, "", 0, 100, self)
+        dlg = QtWidgets.QProgressDialog(message, "Cancelar", 0, 100, self)
         dlg.setWindowTitle("FCam — Gerando trajetória")
-        dlg.setCancelButton(None)
-        dlg.setWindowModality(QtCore.Qt.WindowModal)
+        dlg.setWindowModality(QtCore.Qt.ApplicationModal)
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
         dlg.setValue(0)
         dlg.hide()
+        self._generation_cancelled = False
+        try:
+            dlg.canceled.connect(self._on_generation_cancel)
+        except Exception:
+            pass
         self._progress_dialog = dlg
         self._progress_t0 = time.monotonic()
         try:
@@ -4164,7 +4169,13 @@ class OperationDialog(QtWidgets.QDialog):
 
         QtCore.QTimer.singleShot(80, maybe_show)
 
+    def _on_generation_cancel(self) -> None:
+        self._generation_cancelled = True
+
     def _on_generation_progress(self, percent: int, message: str = "") -> None:
+        from .toolpath import GenerationCancelled
+        if self._generation_cancelled:
+            raise GenerationCancelled("Geração cancelada pelo usuário.")
         dlg = self._progress_dialog
         if dlg is None:
             return
@@ -4178,11 +4189,16 @@ class OperationDialog(QtWidgets.QDialog):
         except Exception:
             pass
         try:
-            # Processa eventos sem aceitar cliques: o indicador anda e a janela
-            # não fica marcada como "não está respondendo".
-            QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents)
+            if dlg.isVisible():
+                # Com o diálogo visível (modal), processa cliques para o botão
+                # Cancelar funcionar; o diálogo bloqueia o painel por baixo.
+                QtWidgets.QApplication.processEvents()
+            else:
+                QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents)
         except Exception:
             pass
+        if self._generation_cancelled:
+            raise GenerationCancelled("Geração cancelada pelo usuário.")
 
     def _end_busy(self) -> None:
         dlg = self._progress_dialog
@@ -4295,7 +4311,9 @@ class OperationDialog(QtWidgets.QDialog):
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "Não foi possível salvar a operação", str(exc))
             return
-        if gen_result is not None and not gen_result.get("ok"):
+        if gen_result is not None and isinstance(gen_result, dict) and gen_result.get("cancelled"):
+            self._set_status("Geração cancelada; operação salva sem trajetória (rascunho).", "info")
+        elif gen_result is not None and not gen_result.get("ok"):
             QtWidgets.QMessageBox.warning(
                 self, "Operação salva, mas a trajetória não foi gerada",
                 str(gen_result.get("error", "Falha ao gerar a trajetória."))

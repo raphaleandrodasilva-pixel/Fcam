@@ -1622,6 +1622,33 @@ def main_tolerance_boundary_open_chain():
         d3.close()
         bar2.close()
         app.processEvents()
+
+        # Botão Cancelar do progresso de geração levanta GenerationCancelled.
+        from fcam.toolpath import GenerationCancelled
+        dc = OperationDialog(doc, job, None, initial_kind="mill_face", family="milling", freecad_gui=None)
+        dc.show()
+        app.processEvents()
+        dc._begin_busy("Testando cancelamento…")
+        try:
+            dc._on_generation_progress(25, "Testando cancelamento…")
+            app.processEvents()
+            dlg = dc._progress_dialog
+            assert dlg is not None
+            cancel_btns = [b for b in dlg.findChildren(QtWidgets.QPushButton)
+                           if "Cancelar" in b.text()]
+            assert cancel_btns, [b.text() for b in dlg.findChildren(QtWidgets.QPushButton)]
+            cancel_btns[0].click()
+            app.processEvents()
+            assert dc._generation_cancelled
+            try:
+                dc._on_generation_progress(50, "Testando cancelamento…")
+                assert False, "deveria levantar GenerationCancelled"
+            except GenerationCancelled:
+                pass
+        finally:
+            dc._end_busy()
+            dc.close()
+            app.processEvents()
     finally:
         QtWidgets.QMessageBox.warning = orig_warning
         if doc.Name in App.listDocuments():

@@ -41,6 +41,58 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### E1 — Confiança na colisão (FEITO)
+
+**Feito**
+- **Subdivisão da amostragem** (`fcam/sim/pathcheck.py`): a varredura deixou
+  de checar só pontos discretos e agora subdivide cada segmento em passos
+  `min(Ø ferramenta × 0,25, espessura mínima × 0,5)` (espessura mínima padrão
+  0,3 mm, ajustável em `PathCollisionScanner`/`scan_session_path`). A checa
+  corte, haste e suporte contra a peça, haste/suporte contra o bruto restante
+  e rápidos por segmento; descarte por caixa delimitadora evita OCC longe da
+  peça. Teste com **aleta de 0,3 mm no meio de um movimento de 20 mm** (só
+  dois pontos no percurso) acusa `Corte invade a peça`, e uma aleta fora do
+  caminho não gera falso positivo.
+- **Torno contra o bruto restante** (`fcam/sim/material.py`,
+  `fcam/sim/pathcheck.py`): `LatheRemoval.profile_at/inner_at`; a varredura
+  usa o perfil externo/interno restante na altura Z da pose para colidir
+  suporte/haste e para rápidos (coordenadas WCS raio × Z). Em
+  `scan_session_path`, o material do torno (e o mapa de alturas) é aplicado
+  ponto a ponto durante a varredura, então um corte remove o bruto antes dos
+  movimentos seguintes. Testes: após usinar raio 20→12 em Z=-5, suporte em
+  raio 15 não colide (com bruto inicial 20 colidiria), em raio 11 colide;
+  rápido 15→13 não atravessa, 15→11 atravessa; sessão com corte seguido de
+  rápido 15→11 acusa rápido só no segundo movimento.
+- **Cancelar em geração longa**: `GenerationCancelled` em
+  `fcam/toolpath.py`; `report_progress` propaga o cancelamento; o
+  `QProgressDialog` do `OperationDialog` agora tem botão **Cancelar** (modal,
+  eventos processados para o clique funcionar) e, ao cancelar, a operação é
+  salva como **Rascunho** com “Geração cancelada pelo usuário.” em vez de
+  erro. Teste de núcleo cancela no callback e confirma `cancelled`/status;
+  teste de UI clica o botão e confirma `GenerationCancelled`.
+- **Cancelar em verificação longa**: `PathScanCancelled` e callback de
+  progresso opcional em `PathCollisionScanner`/`scan_session_path`; a
+  verificação V4 da `Simulation3DSession` mostra `QProgressDialog` com
+  **Cancelar** (após 120 ms; modal) e, se cancelar, limpa a lista e informa
+  “Verificação cancelada pelo usuário.” no tooltip. Teste de núcleo cancela
+  a varredura cooperativamente e confirma a exceção.
+- Testes: `tests/test_sim.py` (+2), `tests/test_nx_features.py` (+ cancel),
+  `tests/ui_smoke.py` (+ botão Cancelar); `scripts/test.sh` 121 testes OK,
+  `scripts/test_ui.sh` OK, `scripts/test_gui.sh` OK.
+
+**Parcial / não feito**
+- O passo fino é por segmentos lineares entre pontos do percurso (arcos já
+  vêm subdivididos pelo `build_path`); não há colisão por volume varrido
+  contínuo. O parâmetro de espessura mínima é de API, ainda sem campo na UI.
+- No torno, a colisão de suporte/haste usa o perfil no Z da amostra (não a
+  envoltória completa do inserto/suporte em 3D) e a checagem contra a peça
+  continua por sólidos temporários do OpenCascade.
+- Cancelar durante uma chamada única do C++ (`area.Adaptive2d.Execute`) só
+  tem efeito no próximo ponto de progresso; o C++ não interrompe no meio.
+  `GenerationCancelled` interrompe apenas onde `report_progress` é chamado.
+- Cancelar a verificação V4 deixa a lista vazia (sem ocorrências parciais).
+- Ainda sem teste em máquina CNC real.
+
 ### E0 — Testes de interface (FEITO; `docs/PENDENCIAS_V2.md`)
 
 **Feito**

@@ -229,6 +229,20 @@ class NXExtraGeometryTest(unittest.TestCase):
         self.assertEqual(events[-1][0], 100)
         self.assertGreaterEqual(len(events), 3)
         self.assertTrue(any(0 < pct < 100 for pct, _ in events))
+        # Cancelar a geração: callback levanta GenerationCancelled e a operação
+        # fica como rascunho, sem trajetória.
+        def cancel_cb(pct, _msg):
+            if pct >= 5:
+                raise tpv.GenerationCancelled("Geração cancelada pelo usuário.")
+        tpv.set_progress_callback(cancel_cb)
+        try:
+            res_cancel = tpv.generate_operation(op)
+        finally:
+            tpv.set_progress_callback(None)
+        self.assertFalse(res_cancel["ok"])
+        self.assertTrue(res_cancel.get("cancelled"))
+        self.assertEqual(op.Status, "Rascunho")
+        self.assertIn("cancelada", op.StatusMessage.lower())
 
     def test_3d_trim_and_check_limit_toolpath(self):
         # Modelo 20x20x10, bruto 50x50x20; trim ±12 e check ±3.
