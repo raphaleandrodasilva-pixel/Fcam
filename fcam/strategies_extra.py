@@ -1112,6 +1112,9 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
 def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     """Adaptive 2D: usa area.Adaptive2d do FreeCAD quando disponível."""
     doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
+    # Desbaste Adaptive usa concordante (climb) fixo; não alternar sentido.
+    if isinstance(params.get("geometry"), dict):
+        params["geometry"]["direction"] = "climb"
     heights = op.resolved_heights(params, ctx, setup)
     from . import area_adaptive as aa
     tpv.report_progress(12, "Preparando desbaste Adaptive…")

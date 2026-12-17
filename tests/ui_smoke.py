@@ -939,6 +939,7 @@ def main_stage_ui():
         assert dialog.stepover_spin.isVisible()
         assert not dialog.finish_passes_spin.isVisible()
         assert not dialog.drill_cycle_combo.isVisible()
+        assert not dialog.open_ext_widget.isVisible()
         dialog.tabs.setCurrentIndex(1)
         app.processEvents()
         assert not dialog.side_combo.isVisible()
@@ -963,7 +964,17 @@ def main_stage_ui():
         dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("mill_drill"))
         dialog.tabs.setCurrentIndex(3)
         app.processEvents()
-        assert dialog.drill_cycle_combo.isVisible() and dialog.peck_depth_spin.isVisible()
+        assert dialog.drill_cycle_combo.isVisible()
+        assert not dialog.peck_depth_spin.isVisible()  # ciclo Furar (G81) não usa pica-pau
+        assert not dialog.ream_allowance_spin.isVisible()
+        assert not dialog.counterbore_diameter_spin.isVisible()
+        assert not dialog.open_ext_widget.isVisible()
+        dialog.drill_cycle_combo.setCurrentIndex(dialog.drill_cycle_combo.findData("peck"))
+        app.processEvents()
+        assert dialog.peck_depth_spin.isVisible()
+        dialog.drill_cycle_combo.setCurrentIndex(dialog.drill_cycle_combo.findData("counterbore"))
+        app.processEvents()
+        assert dialog.counterbore_diameter_spin.isVisible() and dialog.counterbore_depth_spin.isVisible()
         assert dialog.drill_tip_through_check.isVisible()
         assert not dialog.pass_direction_combo.isVisible()
         dialog.tabs.setCurrentIndex(1)
@@ -1399,11 +1410,11 @@ def main_p1_live_selection_and_linking_visibility():
             assert bar.table.rowCount() == 1, bar.table.rowCount()
             assert "Contorno" in bar.table.item(0, 1).text(), bar.table.item(0, 1).text()
             assert "4" in bar.select_label.text(), bar.select_label.text()
-            bar.side_combo.setCurrentIndex(bar.side_combo.findData("inside"))
+            assert bar.side_combo is None and bar.direction_combo is None
+            assert bar.boundary_side_combo is None and bar.boundary_mode_combo is None
+            assert bar.tool_position_combo is None
             res = bar.selected_result()
-            assert res["side"] == "inside" and len(res["refs"]) >= 1, res
-            dialog._apply_selection_options(res)
-            assert dialog.side_combo.currentData() == "inside"
+            assert len(res["refs"]) >= 1 and "side" not in res and "direction" not in res, res
             bar.mode_combo.setCurrentIndex(bar.mode_combo.findData("face"))
             app.processEvents()
             assert not bar.done_btn.isEnabled()  # arestas não entram no filtro Face
@@ -1659,8 +1670,9 @@ def main_tolerance_boundary_open_chain():
         )
         bar.show()
         app.processEvents()
-        assert bar.boundary_side_combo.currentData() == "outside"
-        assert bar.selected_result()["boundary_side"] == "outside"
+        assert bar.boundary_side_combo is None and bar.direction_combo is None
+        _bres = bar.selected_result()
+        assert "boundary_side" not in _bres and "direction" not in _bres, _bres
         bar.close()
         app.processEvents()
 
@@ -1847,6 +1859,12 @@ def main_tolerance_boundary_open_chain():
             assert mkeys == ["primary", "cut_area", "wall_geometry", "trim_boundary"], mkeys
             assert ad.avoid_geometry_widget.isVisible()
             assert "Optimal Load" in ad.adaptive_load_spin.toolTip()
+            assert not ad.direction_combo.isVisible()
+            ad.direction_combo.blockSignals(True)
+            ad.direction_combo.setCurrentIndex(ad.direction_combo.findData("conventional"))
+            ad.direction_combo.blockSignals(False)
+            assert ad._collect_params()["geometry"]["direction"] == "climb"
+            assert "concordante" in ad.geometry_info.text().lower()
             ad._apply_selected_contour_refs([["Placa", "Face1"]], group="cut_area")
             ad._apply_selected_contour_refs([["Placa", "Face2"]], group="check")
             app.processEvents()
@@ -1881,7 +1899,11 @@ def main_tolerance_boundary_open_chain():
             )
             bar_a.show(); app.processEvents()
             assert bar_a.target_combo is None and bar_a.auto_walls_check is None
-            assert bar_a.selected_result()["group"] == "cut_area"
+            assert bar_a.side_combo is None and bar_a.direction_combo is None
+            assert bar_a.boundary_side_combo is None and bar_a.boundary_mode_combo is None
+            assert bar_a.tool_position_combo is None
+            _ra = bar_a.selected_result()
+            assert _ra["group"] == "cut_area" and "side" not in _ra and "boundary_side" not in _ra
             bar_a.close(); app.processEvents()
         finally:
             ad.close(); app.processEvents()

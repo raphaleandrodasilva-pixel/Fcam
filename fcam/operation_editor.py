@@ -285,51 +285,14 @@ class ContourSelectionBar(QtWidgets.QDialog):
         self._group_refs = dict(self._options.get("group_refs") or {})
         self.target_combo = None
         self.auto_walls_check = None
-        if "side" in self._options:
-            grid.addWidget(QtWidgets.QLabel("Lado do corte (limite)"), row, 0)
-            self.side_combo = QtWidgets.QComboBox()
-            for key, label in op.SIDES.items():
-                self.side_combo.addItem(label, key)
-            self._set_combo(self.side_combo, self._options.get("side", "outside"))
-            self.side_combo.setToolTip("Fora do contorno (externo), dentro (interno) ou sobre o contorno.")
-            grid.addWidget(self.side_combo, row, 1, 1, 3)
-            row += 1
-        if "direction" in self._options:
-            grid.addWidget(QtWidgets.QLabel("Sentido de corte"), row, 0)
-            self.direction_combo = QtWidgets.QComboBox()
-            for key, label in op.DIRECTIONS.items():
-                self.direction_combo.addItem(label, key)
-            self._set_combo(self.direction_combo, self._options.get("direction", "climb"))
-            grid.addWidget(self.direction_combo, row, 1, 1, 3)
-            row += 1
-        if "boundary_side" in self._options:
-            grid.addWidget(QtWidgets.QLabel("Lado da área usinada"), row, 0)
-            self.boundary_side_combo = QtWidgets.QComboBox()
-            for key, label in op.BOUNDARY_SIDES.items():
-                self.boundary_side_combo.addItem(label, key)
-            self._set_combo(self.boundary_side_combo, self._options.get("boundary_side", "inside"))
-            self.boundary_side_combo.setToolTip(
-                "Dentro da área: o interior do contorno/face vira a cavidade. "
-                "Fora da área: a face/contorno vira ilha protegida e a usinagem ocorre ao redor, dentro do bruto."
-            )
-            grid.addWidget(self.boundary_side_combo, row, 1, 1, 3)
-            row += 1
-        if "boundary_mode" in self._options:
-            grid.addWidget(QtWidgets.QLabel("Fronteira / limite"), row, 0)
-            self.boundary_mode_combo = QtWidgets.QComboBox()
-            for key, label in op.BOUNDARY_MODES.items():
-                self.boundary_mode_combo.addItem(label, key)
-            self._set_combo(self.boundary_mode_combo, self._options.get("boundary_mode", "stock"))
-            grid.addWidget(self.boundary_mode_combo, row, 1, 1, 3)
-            row += 1
-        if "tool_position" in self._options:
-            grid.addWidget(QtWidgets.QLabel("Posição da ferramenta"), row, 0)
-            self.tool_position_combo = QtWidgets.QComboBox()
-            for key, label in op.TOOL_POSITIONS.items():
-                self.tool_position_combo.addItem(label, key)
-            self._set_combo(self.tool_position_combo, self._options.get("tool_position", "inside"))
-            grid.addWidget(self.tool_position_combo, row, 1, 1, 3)
-            row += 1
+        # Os parâmetros da operação (lado, sentido, boundary, fronteira,
+        # posição da ferramenta) ficam somente no painel; o seletor escolhe
+        # apenas a geometria e o tipo/filtro de seleção.
+        self.side_combo = None
+        self.direction_combo = None
+        self.boundary_side_combo = None
+        self.boundary_mode_combo = None
+        self.tool_position_combo = None
         grid.setColumnStretch(1, 1)
         g_layout.addLayout(grid)
 
@@ -594,16 +557,11 @@ class ContourSelectionBar(QtWidgets.QDialog):
         return [list(r) for r in self._kept_refs]
 
     def selected_result(self) -> dict[str, Any]:
-        res: dict[str, Any] = {"refs": self.selected_refs()}
-        for key, attr in (("side", "side_combo"), ("direction", "direction_combo"),
-                          ("boundary_side", "boundary_side_combo"),
-                          ("boundary_mode", "boundary_mode_combo"),
-                          ("tool_position", "tool_position_combo")):
-            combo = getattr(self, attr, None)
-            if combo is not None:
-                res[key] = str(combo.currentData() or "")
-        res["selection_mode"] = str(self.mode_combo.currentData() or "all")
-        res["group"] = str(self._options.get("group", "primary") or "primary")
+        res: dict[str, Any] = {
+            "refs": self.selected_refs(),
+            "selection_mode": str(self.mode_combo.currentData() or "all"),
+            "group": str(self._options.get("group", "primary") or "primary"),
+        }
         if "auto_walls" in self._options:
             res["auto_walls"] = bool(self._options.get("auto_walls"))
         return res
@@ -1512,6 +1470,13 @@ class OperationDialog(QtWidgets.QDialog):
         self.extra_group_combo.addItem("Geometria principal (contorno / face)", "primary")
         for key in MACHINING_EXTRA_KEYS:
             self.extra_group_combo.addItem(EXTRA_GEOMETRY_GROUPS[key], key)
+        self.extra_group_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.extra_group_combo.setMinimumContentsLength(18)
+        self.extra_group_combo.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.extra_group_combo.setToolTip(
+            "Tipo de geometria para usinar: Geometria principal, Cut Area/Pocket Selection, "
+            "Wall Geometry ou Trim Boundary/Stock Contour."
+        )
         self.extra_group_combo.currentIndexChanged.connect(self._on_extra_group_changed)
         extra_row.addWidget(self.extra_group_combo, 1)
         self.extra_select_btn = QtWidgets.QPushButton("Selecionar…")
@@ -1807,7 +1772,9 @@ class OperationDialog(QtWidgets.QDialog):
         form.addRow("Ângulo inicial das abas", self.tab_angle_spin)
         self.tab_shape_combo = self._combo(op.TAB_SHAPES)
         form.addRow("Forma da aba", self.tab_shape_combo)
-        ext_row = QtWidgets.QHBoxLayout()
+        self.open_ext_widget = QtWidgets.QWidget()
+        ext_row = QtWidgets.QHBoxLayout(self.open_ext_widget)
+        ext_row.setContentsMargins(0, 0, 0, 0)
         ext_row.setSpacing(8)
         self.open_ext_start_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
         self.open_ext_end_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
@@ -1817,7 +1784,7 @@ class OperationDialog(QtWidgets.QDialog):
         ext_row.addWidget(self.open_ext_start_spin, 1)
         ext_row.addWidget(QtWidgets.QLabel("Fim"))
         ext_row.addWidget(self.open_ext_end_spin, 1)
-        form.addRow("Extensão contorno aberto", ext_row)
+        form.addRow("Extensão contorno aberto", self.open_ext_widget)
         self.rest_machining_check = QtWidgets.QCheckBox("Usinagem de sobra (rest machining)")
         self.rest_machining_check.setToolTip("Gera passe extra de sobra com base no diâmetro da ferramenta anterior.")
         self.rest_machining_check.toggled.connect(self._on_changed)
@@ -1948,25 +1915,31 @@ class OperationDialog(QtWidgets.QDialog):
         self.stock_extension_spin.setToolTip("Extensão dos passes além das bordas do bruto no Facear.")
         form.addRow("Extensão além do bruto", self.stock_extension_spin)
         self.blank_distance_spin = self._spin(0.0, 10000.0, 2, 0.5, " mm")
-        self.blank_distance_spin.setToolTip("Blank Distance (NX): excesso de material em Z acima da face; 0 = usar as alturas normais.")
-        form.addRow("Blank Distance (Z)", self.blank_distance_spin)
+        self.blank_distance_spin.setToolTip(
+            "Sobremetal/folga em Z acima da face (0 = usar as alturas normais)."
+        )
+        form.addRow("Sobremetal no topo (Z)", self.blank_distance_spin)
         self.floor_stock_spin = self._spin(-1000.0, 1000.0, 2, 0.25, " mm")
-        self.floor_stock_spin.setToolTip("Floor Stock (NX): sobremetal final no fundo; negativo passa um pouco abaixo do fundo.")
-        form.addRow("Floor Stock (fundo)", self.floor_stock_spin)
+        self.floor_stock_spin.setToolTip(
+            "Stock to Leave no fundo: sobremetal final; negativo passa um pouco abaixo do fundo."
+        )
+        form.addRow("Stock to Leave (fundo)", self.floor_stock_spin)
         self.wall_stock_spin = self._spin(0.0, 1000.0, 2, 0.25, " mm")
-        self.wall_stock_spin.setToolTip("Wall Stock (NX): sobremetal extra deixado nas paredes/limites.")
-        form.addRow("Wall Stock (paredes)", self.wall_stock_spin)
+        self.wall_stock_spin.setToolTip(
+            "Stock to Leave nas paredes/limites: sobremetal extra deixado nas paredes."
+        )
+        form.addRow("Stock to Leave (paredes)", self.wall_stock_spin)
         self.drill_template_combo = self._combo(op.DRILL_TEMPLATES)
         self.drill_template_combo.setToolTip("Modelo reutilizável de furação: aplica ciclo e temporização; os campos continuam editáveis.")
         self.drill_template_combo.currentIndexChanged.connect(self._on_drill_template_changed)
         form.addRow("Modelo de furação", self.drill_template_combo)
         drill_tpl_row = QtWidgets.QHBoxLayout()
         drill_tpl_row.setSpacing(6)
-        self.drill_template_save_btn = QtWidgets.QPushButton("Salvar modelo…")
+        self.drill_template_save_btn = QtWidgets.QPushButton("Salvar…")
         self.drill_template_save_btn.setToolTip("Salvar a ferramenta/parâmetros atuais como modelo de furação reutilizável.")
         self.drill_template_save_btn.clicked.connect(self._on_save_drill_template)
         drill_tpl_row.addWidget(self.drill_template_save_btn)
-        self.drill_template_apply_btn = QtWidgets.QPushButton("Criar sequência do modelo")
+        self.drill_template_apply_btn = QtWidgets.QPushButton("Criar sequência")
         self.drill_template_apply_btn.setToolTip("Criar operações reais (centro + furo + rosca ou modelo salvo) na árvore.")
         self.drill_template_apply_btn.clicked.connect(self._on_apply_drill_template)
         drill_tpl_row.addWidget(self.drill_template_apply_btn)
@@ -2939,11 +2912,16 @@ class OperationDialog(QtWidgets.QDialog):
                     entry["face_ref"] = list(face["ref"])
                     entry["face_z"] = float(face["face_z"])
             heights[key] = entry
+        direction_value = str(self.direction_combo.currentData())
+        if self._kind() == "mill_adaptive":
+            # Adaptive 2D (desbaste de alta velocidade) usa sempre concordante
+            # (climb); não é permitido alternar concordante/discordante.
+            direction_value = "climb"
         params = {
             "geometry": {
                 "side": str(self.side_combo.currentData()),
                 "boundary_side": str(self.boundary_side_combo.currentData() or "inside"),
-                "direction": str(self.direction_combo.currentData()),
+                "direction": direction_value,
                 "compensation": str(self.compensation_combo.currentData()),
                 "boundary_mode": str(self.boundary_mode_combo.currentData()),
                 "tool_position": str(self.tool_position_combo.currentData()),
@@ -3225,14 +3203,20 @@ class OperationDialog(QtWidgets.QDialog):
         if not hasattr(self, "drill_cycle_combo"):
             return
         cycle = str(self.drill_cycle_combo.currentData() or "drill")
-        for attr, enabled in (("peck_depth_spin", cycle in ("peck", "chip_break")),
+        pform = getattr(self, "_passes_form", None)
+        for attr, visible in (("peck_depth_spin", cycle in ("peck", "chip_break")),
                               ("chip_break_retract_spin", cycle == "chip_break"),
                               ("ream_allowance_spin", cycle == "ream"),
                               ("counterbore_diameter_spin", cycle == "counterbore"),
                               ("counterbore_depth_spin", cycle == "counterbore")):
             w = getattr(self, attr, None)
-            if w is not None:
-                w.setEnabled(enabled)
+            if w is None:
+                continue
+            if pform is not None:
+                self._set_row_visible(pform, w, visible)
+            else:
+                w.setVisible(visible)
+            w.setEnabled(visible)
 
     def _on_kind_changed(self, *_args: Any) -> None:
         if self._loading or self._op is not None:
@@ -3906,8 +3890,8 @@ class OperationDialog(QtWidgets.QDialog):
                               "para limitar a área e “Check / Avoid” para proteger regiões.",
             "mill_adaptive": "Adaptive 2D (Fusion): escolha o tipo em “Geometrias para usinar” e selecione face, arestas "
                              "ou contorno. Dentro da área, furos internos viram ilhas protegidas; fora da área, a "
-                             "face/contorno é a ilha protegida e o bruto ao redor é desbastado. Use “Geometrias a evitar "
-                             "(Check/Avoid)” para regiões proibidas.",
+                             "face/contorno é a ilha protegida e o bruto ao redor é desbastado. Sentido fixo concordante "
+                             "(climb) para manter a carga constante. Use “Geometrias a evitar (Check/Avoid)” para regiões proibidas.",
             "mill_slot": "Slot (Fusion): selecione as arestas do canal (abertas ou fechadas) ou um sketch do canal.",
             "mill_bore": "Bore (Fusion): selecione a face cilíndrica interna do furo; o diâmetro e as profundidades "
                          "são derivados da geometria. O passo helicoidal fica na aba Passes.",
@@ -3988,7 +3972,7 @@ class OperationDialog(QtWidgets.QDialog):
         gform = getattr(self, "_geometry_form", None)
         for attr, visible in (("side_combo", is_contour_like or is_wire),
                               ("boundary_side_combo", is_pocket or is_adaptive),
-                              ("direction_combo", is_contour_like or is_pocket or is_circle or is_adaptive or is_wire
+                              ("direction_combo", is_contour_like or is_pocket or is_circle or is_wire
                                or is_3d_parallel or is_3d_waterline or is_3d_horizontal or is_3d_scallop or is_3d_rest),
                               ("compensation_combo", is_contour_like),
                               ("boundary_mode_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest),
@@ -4058,9 +4042,9 @@ class OperationDialog(QtWidgets.QDialog):
                                   is_contour_like or is_pocket or is_adaptive)
         for attr in ("taper_angle_spin", "tabs_check", "tab_mode_combo", "tab_count_spin",
                      "tab_positions_edit", "tab_width_spin", "tab_height_spin", "tab_angle_spin",
-                     "tab_shape_combo", "open_ext_start_spin", "open_ext_end_spin",
-                     "rest_machining_check", "rest_tool_diameter_spin"):
+                     "tab_shape_combo", "rest_machining_check", "rest_tool_diameter_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_contour_like)
+        self._set_row_visible(pform, getattr(self, "open_ext_widget", None), is_contour_like)
         self._set_row_visible(pform, getattr(self, "drill_cycle_combo", None), is_drill)
         self._set_row_visible(pform, getattr(self, "peck_depth_spin", None), is_drill)
         self._set_row_visible(pform, getattr(self, "chip_break_retract_spin", None), is_drill)
@@ -4159,9 +4143,7 @@ class OperationDialog(QtWidgets.QDialog):
         if hasattr(self, "select_contour_btn"):
             self.select_contour_btn.setEnabled(bool(kind in MILLING_KINDS or kind.startswith("wire_")))
             if is_drill:
-                self.select_contour_btn.setText("Selecionar faces / furos…")
-            elif kind == "mill_pocket_2d":
-                self.select_contour_btn.setText("Selecionar face do fundo / contorno…")
+                self.select_contour_btn.setText("Selecionar furos…")
             else:
                 self.select_contour_btn.setText("Selecionar…")
             self.contour_list.setEnabled(True)

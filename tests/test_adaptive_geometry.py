@@ -133,6 +133,35 @@ class AdaptiveGeometryTest(unittest.TestCase):
             x, y = abs(float(m["x"])), abs(float(m["y"]))
             self.assertTrue(x >= 22.0 or y >= 17.0, m)
 
+    def test_adaptive_direction_forced_to_climb(self):
+        base = Part.makeBox(80.0, 50.0, 10.0)
+        pocket = Part.makeBox(30.0, 20.0, 5.0, App.Vector(25.0, 15.0, 5.0))
+        shape = base.cut(pocket)
+        floor_ref = None
+        for i, face in enumerate(shape.Faces):
+            c = face.CenterOfMass
+            if abs(c.z - 5.0) < 1e-5 and face.normalAt(0, 0).z > 0.99 and face.Area < 700.0:
+                floor_ref = ["Peca", f"Face{i + 1}"]
+                break
+        self.assertIsNotNone(floor_ref)
+        job, setup, tool = self._make_setup(shape, stock=(90.0, 60.0, 12.0), side=5.0)
+        from fcam import area_adaptive as aa
+        orig = aa.available
+        try:
+            aa.available = lambda: False  # type: ignore
+            res_climb = tpv.generate_operation(self._adaptive(job, setup, tool, {
+                "contour": {"refs": [floor_ref]}, "boundary_side": "inside", "direction": "climb",
+            }))
+            res_conv = tpv.generate_operation(self._adaptive(job, setup, tool, {
+                "contour": {"refs": [floor_ref]}, "boundary_side": "inside", "direction": "conventional",
+            }))
+        finally:
+            aa.available = orig
+        self.assertTrue(res_climb["ok"] and res_conv["ok"], (res_climb.get("error"), res_conv.get("error")))
+        key = lambda r: [(m["type"], round(float(m["x"]), 4), round(float(m["y"]), 4), round(float(m["z"]), 4))
+                         for m in r["moves"]]
+        self.assertEqual(key(res_climb), key(res_conv))
+
 
 if __name__ == "__main__":
     unittest.main()

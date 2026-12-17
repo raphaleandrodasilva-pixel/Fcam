@@ -41,6 +41,37 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 
 ## Diário de execução
 
+### Ajustes de UI pós-Fusion — diálogo de seleção limpo, Adaptive sempre concordante e revisão das outras operações
+
+**Feito**
+- **Diálogo de seleção sem informações repetidas**: `ContourSelectionBar` não exibe
+  mais “Sentido de corte”, “Lado da área usinada”, “Fronteira / limite”, “Posição da
+  ferramenta” nem “Lado do contorno”; esses parâmetros ficam somente no painel da
+  operação. O seletor mostra apenas “Tipo de seleção”, a tabela de geometria, a dica
+  contextual e os botões de concluir/cancelar.
+- **Adaptive 2D sempre concordante (climb)**: removida a opção de sentido de corte do
+  painel para `mill_adaptive`; `_collect_params` e `generate_adaptive_toolpath` forçam
+  `direction="climb"` (também em documentos antigos com “conventional”), mantendo a
+  carga de corte constante do desbaste adaptativo. Achado nos PDFs: o material do
+  Fusion não fixa explicitamente “sempre concordante” (o handout de Kevin Lee p. 5
+  menciona “both ways adaptive strategy”), mas na prática HSM/Adaptive usa concordante
+  para carga e acabamento; a decisão foi registrar o sentido fixo no FCam.
+- **Revisão das demais operações no estilo Fusion**:
+  - corrigida a linha “Extensão contorno aberto” (agora container oculto por inteiro
+    fora de contorno/canal/chanfro) e o combo de tipo de geometria encolhe para não
+    estourar a largura da aba (sem corte horizontal);
+  - botões de modelo de furação encurtados (“Salvar…”, “Criar sequência”,
+    “Editar modelos…”) para caber na largura;
+  - Furação: campos de ciclo (pica-pau, quebra-cavaco, alargamento, escareamento)
+    aparecem somente quando o ciclo selecionado os usa;
+  - Facear: rótulos “Stock to Leave (fundo/paredes)” e “Sobremetal no topo (Z)” no
+    lugar de “Floor/Wall Stock”/“Blank Distance” (NX), com tooltips em linha Fusion.
+- **Testes**: `tests/test_adaptive_geometry.py` ganhou caso garantindo que `climb` e
+  `conventional` produzem o mesmo percurso (climb forçado); `tests/ui_smoke.py` cobre
+  ausência dos combos duplicados no seletor, `direction_combo` oculto no Adaptive,
+  linhas de extensão ocultas e campos de ciclo de furação por ciclo. `scripts/test.sh`,
+  `scripts/test_ui.sh` e `scripts/test_gui.sh` OK.
+
 ### Alinhamento Fusion para as demais operações (instruções, terminologia e dicas)
 
 **Feito**
