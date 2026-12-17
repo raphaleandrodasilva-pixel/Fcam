@@ -3446,8 +3446,9 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "pocket_pattern_combo", None), is_pocket)
         self._set_row_visible(pform, getattr(self, "pass_angle_spin", None), is_face or is_3d_parallel or is_3d_scallop or is_3d_horizontal or is_3d_rest)
         self._set_row_visible(pform, getattr(self, "stock_extension_spin", None), is_face)
-        for attr in ("blank_distance_spin", "floor_stock_spin", "wall_stock_spin"):
-            self._set_row_visible(pform, getattr(self, attr, None), is_face or is_3d)
+        for attr in ("blank_distance_spin", "floor_stock_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_face)
+        self._set_row_visible(pform, getattr(self, "wall_stock_spin", None), is_face or is_3d)
         for attr in ("stock_3d_spin", "tolerance_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_3d)
         self._set_row_visible(pform, getattr(self, "rough_stepover_spin", None), is_3d_roughing)

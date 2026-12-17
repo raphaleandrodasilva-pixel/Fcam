@@ -656,8 +656,8 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
   - **Wall Stock**: sobremetal extra nas paredes/limites (contrai a área
     usinável no Facear/3D e expande ilhas/checks).
   - **Blank Distance** e **Floor Stock** (incluindo Floor Stock negativo, como
-    no NX) na aba Passes para Facear/3D: limitam a profundidade a partir do
-    topo do bruto e deslocam o fundo final.
+    no NX) na aba Passes para Facear: limitam a profundidade a partir do topo
+    do bruto e deslocam o fundo final. (Wall Stock aparece para Facear e 3D.)
   - Resultado do Facear informa `cut_area`, `trim_boundary`, `check`,
     `wall_refs`, `wall_stock`, `floor_stock`, `blank_distance`.
   - Testes: `tests/test_nx_features.py` (Cut Area limita ±10 menos Ø/2;
