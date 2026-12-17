@@ -27,6 +27,7 @@ OP_TYPES: dict[str, dict[str, str]] = {
     "mill_3d_horizontal": {"label": "Horizontal 3D", "icon": "mill_face", "family": "milling"},
     "mill_3d_scallop": {"label": "Scallop 3D", "icon": "mill_contour", "family": "milling"},
     "mill_3d_pencil": {"label": "Pencil 3D", "icon": "mill_contour", "family": "milling"},
+    "mill_3d_rest": {"label": "Sobra 3D (rest)", "icon": "mill_contour", "family": "milling"},
     # Torneamento
     "lathe_face": {"label": "Facear (torno)", "icon": "lathe_face", "family": "turning"},
     "lathe_profile": {"label": "Perfil externo", "icon": "lathe_profile", "family": "turning"},

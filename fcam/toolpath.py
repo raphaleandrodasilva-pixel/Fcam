@@ -3089,6 +3089,9 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         elif kind == "mill_3d_roughing":
             from .mill3d.toolpath import generate_roughing_toolpath
             result = generate_roughing_toolpath(operation, doc)
+        elif kind in ("mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest"):
+            from .mill3d import toolpath as tp3
+            result = tp3.generate_d5_toolpath(operation, doc)
         elif kind.startswith("lathe_"):
             from .lathe.toolpath import generate_lathe
             result = generate_lathe(operation, doc)

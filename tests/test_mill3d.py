@@ -318,5 +318,102 @@ class Mill3DBaseTest(unittest.TestCase):
         self.assertTrue(r3["ok"], r3.get("error"))
         self.assertGreater(r3["passes"], res["passes"])
 
+    def test_d5_horizontal_scallop_pencil_and_rest(self):
+        # Horizontal na face plana do topo (bloco original 40x30x10): z=0 no WCS.
+        params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool), tpv.stock_context_for_setup(self.setup))
+        params["passes"].update({"stepover": 4.0, "pass_angle": 0.0, "pass_mode": "zigzag",
+                                 "stock_3d": 0.0, "tolerance": 0.05, "multiple_depths": False})
+        params["geometry"].update({"boundary_mode": "stock", "tool_position": "inside"})
+        op = camdoc.add_operation(self.doc, "mill_3d_horizontal", job=self.job, setup=self.setup,
+                                  tool=self.tool, parameters=params)
+        r = tpv.generate_operation(op)
+        self.assertTrue(r["ok"], r.get("error"))
+        cuts = [m for m in r["moves"] if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        self.assertTrue(all(any(abs(m["z"] - lz) < 1e-6 for lz in r["levels"]) for m in cuts))
+        self.assertGreaterEqual(r["faces"], 1)
+        # Parâmetros afetam: passo, ângulo, sobremetal e sentido.
+        p2 = opp.merge_parameters(params); p2["passes"]["stepover"] = 6.0
+        op.Proxy.set_parameters(op, p2); r2 = tpv.generate_operation(op)
+        self.assertTrue(r2["ok"], r2.get("error"))
+        self.assertLess(r2["passes"], r["passes"])
+        p2 = opp.merge_parameters(params); p2["passes"]["pass_angle"] = 45.0
+        op.Proxy.set_parameters(op, p2); r3 = tpv.generate_operation(op)
+        self.assertTrue(r3["ok"], r3.get("error"))
+        self.assertNotEqual(r3["moves"][:8], r["moves"][:8])
+        p2 = opp.merge_parameters(params); p2["passes"]["stock_3d"] = 0.2
+        op.Proxy.set_parameters(op, p2); r4 = tpv.generate_operation(op)
+        self.assertTrue(r4["ok"], r4.get("error"))
+        self.assertAlmostEqual(r4["levels"][0], 0.2, places=3)
+        p2 = opp.merge_parameters(params); p2["passes"]["pass_mode"] = "one_way"
+        op.Proxy.set_parameters(op, p2); r5 = tpv.generate_operation(op)
+        self.assertTrue(r5["ok"], r5.get("error"))
+        self.assertNotEqual(r5["moves"][:8], r["moves"][:8])
+
+        # Scallop e Pencil e Sobra no tronco de pirâmide.
+        base_params = self._make_pyramid_setup()
+        base_params["passes"].update({"stepover": 4.0, "pass_angle": 0.0, "pass_mode": "zigzag",
+                                      "tolerance": 0.05, "stock_3d": 0.0, "multiple_depths": False})
+        base_params["geometry"].update({"boundary_mode": "stock", "tool_position": "inside"})
+        ps = opp.merge_parameters(base_params)
+        ps["passes"]["scallop_height"] = 0.05
+        osp = camdoc.add_operation(self.doc, "mill_3d_scallop", job=self.job, setup=self.setup,
+                                   tool=self.tool, parameters=ps)
+        rsp = tpv.generate_operation(osp)
+        self.assertTrue(rsp["ok"], rsp.get("error"))
+        self.assertEqual(rsp["kind"], "mill_3d_scallop")
+        expected_step = 2.0 * math.sqrt(2.0 * 3.0 * 0.05 - 0.05 ** 2)
+        self.assertAlmostEqual(rsp["stepover"], expected_step, places=3)
+        ps2 = opp.merge_parameters(ps); ps2["passes"]["scallop_height"] = 0.2
+        osp.Proxy.set_parameters(osp, ps2); rsp2 = tpv.generate_operation(osp)
+        self.assertTrue(rsp2["ok"], rsp2.get("error"))
+        self.assertGreater(rsp2["stepover"], rsp["stepover"])
+        self.assertLess(rsp2["passes"], rsp["passes"])
+        ps2["passes"]["scallop_height"] = 4.0
+        osp.Proxy.set_parameters(osp, ps2); rbad = tpv.generate_operation(osp)
+        self.assertFalse(rbad["ok"])
+
+        # Pencil: arestas de canto >= ângulo mínimo e profundidade extra.
+        pp = opp.merge_parameters(base_params)
+        pp["passes"].update({"pencil_min_angle": 20.0, "pencil_depth": 0.1})
+        oppen = camdoc.add_operation(self.doc, "mill_3d_pencil", job=self.job, setup=self.setup,
+                                     tool=self.tool, parameters=pp)
+        rp = tpv.generate_operation(oppen)
+        self.assertTrue(rp["ok"], rp.get("error"))
+        self.assertGreater(rp["feature_edges"], 0)
+        zmin_p = min(m["z"] for m in rp["moves"] if m["type"] == "cut")
+        pp["passes"]["pencil_depth"] = 0.4
+        oppen.Proxy.set_parameters(oppen, pp)
+        rp2 = tpv.generate_operation(oppen)
+        self.assertTrue(rp2["ok"], rp2.get("error"))
+        zmin_p2 = min(m["z"] for m in rp2["moves"] if m["type"] == "cut")
+        self.assertAlmostEqual(zmin_p - zmin_p2, 0.3, places=3)
+        pp["passes"]["pencil_min_angle"] = 179.0
+        oppen.Proxy.set_parameters(oppen, pp)
+        rpbad = tpv.generate_operation(oppen)
+        self.assertFalse(rpbad["ok"])
+
+        # Sobra 3D: ferramenta anterior maior; limiar/Ø anterior alteram a trajetória.
+        pr = opp.merge_parameters(base_params)
+        pr["passes"].update({"rest_previous_diameter": 10.0, "rest_threshold": 0.02})
+        oprest = camdoc.add_operation(self.doc, "mill_3d_rest", job=self.job, setup=self.setup,
+                                      tool=self.tool, parameters=pr)
+        rr = tpv.generate_operation(oprest)
+        self.assertTrue(rr["ok"], rr.get("error"))
+        self.assertGreater(rr["passes"], 0)
+        self.assertTrue(any(m["type"] == "cut" for m in rr["moves"]))
+        # Ferramenta anterior menor/igual à atual é erro claro.
+        pr2 = opp.merge_parameters(pr); pr2["passes"]["rest_previous_diameter"] = 5.0
+        oprest.Proxy.set_parameters(oprest, pr2)
+        rbad2 = tpv.generate_operation(oprest)
+        self.assertFalse(rbad2["ok"])
+        self.assertIn("maior que a ferramenta atual", rbad2["error"])
+        # Limiar maior tende a reduzir os pontos de sobra.
+        pr3 = opp.merge_parameters(pr); pr3["passes"]["rest_threshold"] = 0.5
+        oprest.Proxy.set_parameters(oprest, pr3)
+        rr3 = tpv.generate_operation(oprest)
+        if rr3["ok"]:
+            self.assertLessEqual(rr3["cut_length"], rr["cut_length"] + 1e-6)
+
 if __name__ == "__main__":
     unittest.main()

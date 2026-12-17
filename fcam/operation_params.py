@@ -252,6 +252,11 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "lathe_thread_finish_passes": 1,
         "lathe_thread_chamfer": 0,
         "lathe_thread_spring_passes": 0,
+        "scallop_height": 0.05,
+        "pencil_min_angle": 30.0,
+        "pencil_depth": 0.0,
+        "rest_previous_diameter": 0.0,
+        "rest_threshold": 0.05,
     },
     "linking": {
         "lead_in_type": "arc",
@@ -354,6 +359,11 @@ _FLOAT_FIELDS = {
     ("passes", "lathe_thread_finish_passes"),
     ("passes", "lathe_thread_chamfer"),
     ("passes", "lathe_thread_spring_passes"),
+    ("passes", "scallop_height"),
+    ("passes", "pencil_min_angle"),
+    ("passes", "pencil_depth"),
+    ("passes", "rest_previous_diameter"),
+    ("passes", "rest_threshold"),
     ("geometry", "boundary_offset"),
     ("linking", "lead_in_sweep_angle"),
     ("linking", "lead_out_sweep_angle"),
@@ -782,6 +792,16 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A profundidade de quebra-cavaco do canal não pode ser negativa.")
     if not (0.05 <= float(passes.get("lathe_partoff_feed_reduction", 0.5)) <= 1.0):
         errors.append("A redução de avanço do corte precisa estar entre 5% e 100%.")
+    if float(passes.get("scallop_height", 0.05)) <= 0.0:
+        errors.append("A altura de crista (scallop) precisa ser maior que zero.")
+    if not (0.0 <= float(passes.get("pencil_min_angle", 30.0)) <= 180.0):
+        errors.append("O ângulo mínimo do Pencil precisa estar entre 0° e 180°.")
+    if float(passes.get("pencil_depth", 0.0)) < 0.0:
+        errors.append("A profundidade do Pencil não pode ser negativa.")
+    if float(passes.get("rest_previous_diameter", 0.0)) < 0.0:
+        errors.append("O diâmetro da ferramenta anterior (sobra) não pode ser negativo.")
+    if float(passes.get("rest_threshold", 0.05)) < 0.0:
+        errors.append("O limiar da sobra 3D não pode ser negativo.")
     if float(passes.get("lathe_thread_length", 20.0)) <= 0.0:
         errors.append("O comprimento da rosca do torno precisa ser maior que zero.")
     for key, label in (("lathe_thread_finish_passes", "passes de acabamento da rosca"),

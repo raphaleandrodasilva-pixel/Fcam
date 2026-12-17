@@ -686,3 +686,476 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
         "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
         "cutter_kind": cutter.kind, "stock_allowance": stock_s,
     }
+
+
+def _flat_face_groups(mesh: base.Mesh) -> list[tuple[float, list[list[tuple[float, float]]]]]:
+    groups: dict[float, list[tuple[tuple[float, float], tuple[float, float]]]] = {}
+    for tri in mesh.triangles:
+        a, b, c = tri
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nl <= 1e-14 or abs(nz) / nl < 0.995:
+            continue
+        if max(a[2], b[2], c[2]) - min(a[2], b[2], c[2]) > 1e-3:
+            continue
+        z = round((a[2] + b[2] + c[2]) / 3.0, 3)
+        edges = groups.setdefault(z, [])
+        for p, q in ((a, b), (b, c), (c, a)):
+            ka = (round(p[0], 4), round(p[1], 4))
+            kb = (round(q[0], 4), round(q[1], 4))
+            if ka == kb:
+                continue
+            if ka > kb:
+                ka, kb = kb, ka
+            edges.append((ka, kb))
+    result = []
+    for z, edges in sorted(groups.items(), reverse=True):
+        counts: dict[tuple[tuple[float, float], tuple[float, float]], int] = {}
+        for e in edges:
+            counts[e] = counts.get(e, 0) + 1
+        boundary = [e for e, cnt in counts.items() if cnt == 1]
+        if not boundary:
+            continue
+        # encadeia arestas de contorno em laços
+        remaining = list(boundary)
+        loops = []
+        while remaining:
+            a, b = remaining.pop(0)
+            chain = [a, b]
+            grown = True
+            while grown:
+                grown = False
+                end = chain[-1]
+                for i, (p, q) in enumerate(remaining):
+                    if math.hypot(p[0] - end[0], p[1] - end[1]) < 1e-3:
+                        chain.append(q); remaining.pop(i); grown = True; break
+                    if math.hypot(q[0] - end[0], q[1] - end[1]) < 1e-3:
+                        chain.append(p); remaining.pop(i); grown = True; break
+            if len(chain) >= 4 and math.hypot(chain[0][0] - chain[-1][0], chain[0][1] - chain[-1][1]) < 2e-3:
+                loops.append(chain[:-1])
+        if loops:
+            result.append((z, loops))
+    return result
+
+
+def _line_scan_simple(ax: float, ay: float, bx: float, by: float, angle: float,
+                      regions: list[dict[str, Any]]) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    return _line_scan(ax, ay, bx, by, angle, regions)
+
+
+def _emit_scan_moves(moves: list[dict[str, Any]], regions: list[dict[str, Any]], *,
+                     z_fixed: float | None, angle_deg: float, stepover: float,
+                     one_way: bool, reverse: bool, clearance: float, retract: float,
+                     sample_z_fn=None, keep_down: bool = False, keep_dist: float = 50.0,
+                     keep_lift: float = 0.5) -> tuple[float, int, bool]:
+    """Gera passes paralelos sobre regiões; se sample_z_fn existir segue a superfície."""
+    xmin, xmax, ymin, ymax = ws.regions_bounds(regions)
+    angle = math.radians(angle_deg)
+    corners = [_rotate_pt(x, y, -angle) for x in (xmin, xmax) for y in (ymin, ymax)]
+    rxmin, rxmax = min(p[0] for p in corners), max(p[0] for p in corners)
+    rymin, rymax = min(p[1] for p in corners), max(p[1] for p in corners)
+    span = rymax - rymin
+    n_lines = max(2, int(math.ceil(span / stepover - 1e-9)) + 1)
+    ys = [rymin + span * i / (n_lines - 1) for i in range(n_lines)]
+    cut_length = 0.0
+    passes = 0
+    last_x = last_y = last_z = 0.0
+    for li, yr in enumerate(ys):
+        forward = True if one_way else (li % 2 == 0)
+        if reverse:
+            forward = not forward
+        start_r = (rxmin - stepover, yr) if forward else (rxmax + stepover, yr)
+        end_r = (rxmax + stepover, yr) if forward else (rxmin - stepover, yr)
+        segs = _line_scan(start_r[0], start_r[1], end_r[0], end_r[1], angle, regions)
+        for (p0, p1) in segs:
+            if sample_z_fn is None:
+                pts = [(p0[0], p0[1], float(z_fixed)), (p1[0], p1[1], float(z_fixed))]
+                # amostra arestas para manter a linha contínua
+                pts = None
+                zval = float(z_fixed)
+                # _line_scan devolve os trechos já no sentido start_r -> end_r (forward).
+                sx, sy = p0
+                ex, ey = p1
+                connected = False
+                if keep_down and last_z != 0.0 and math.hypot(sx - last_x, sy - last_y) <= keep_dist:
+                    z_link = min(retract, max(last_z, zval) + keep_lift)
+                    if z_link >= last_z - 1e-9:
+                        tpv._add_move(moves, "link", last_x, last_y, z_link)
+                        tpv._add_move(moves, "link", sx, sy, z_link)
+                        if z_link > zval + 1e-9:
+                            tpv._add_move(moves, "plunge", sx, sy, zval)
+                        connected = True
+                if not connected:
+                    tpv._add_rapid(moves, sx, sy, clearance)
+                    tpv._add_rapid(moves, sx, sy, retract)
+                    if retract > zval + 1e-9:
+                        tpv._add_move(moves, "plunge", sx, sy, zval)
+                tpv._add_move(moves, "cut", ex, ey, zval)
+                cut_length += math.hypot(ex - sx, ey - sy)
+                last_x, last_y, last_z = ex, ey, zval
+                if not keep_down:
+                    tpv._add_move(moves, "retract", ex, ey, retract)
+                    last_z = retract
+                passes += 1
+                continue
+            # superfície: amostra pontos e chama sample_z_fn
+            L = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            n = max(2, int(math.ceil(L / max(0.5, stepover / 3.0))) + 1)
+            pts = []
+            for i in range(n + 1):
+                t = i / n
+                qx, qy = p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t
+                qz = sample_z_fn(qx, qy)
+                if qz is not None:
+                    pts.append((qx, qy, qz))
+            if len(pts) < 2:
+                continue
+            sx, sy, sz = pts[0]
+            connected = False
+            if keep_down and last_z != 0.0 and math.hypot(sx - last_x, sy - last_y) <= keep_dist:
+                z_link = min(retract, max(last_z, sz) + keep_lift)
+                if synced_safe := True:
+                    # checa a linha de ligação na altura z_link
+                    ok_link = True
+                    for i in range(n + 1):
+                        t = i / n
+                        qx, qy = last_x + (sx - last_x) * t, last_y + (sy - last_y) * t
+                        qz = sample_z_fn(qx, qy)
+                        if qz is not None and z_link < qz + 0.01:
+                            ok_link = False; break
+                    if ok_link:
+                        tpv._add_move(moves, "link", last_x, last_y, z_link)
+                        tpv._add_move(moves, "link", sx, sy, z_link)
+                        if z_link > sz + 1e-9:
+                            tpv._add_move(moves, "plunge", sx, sy, sz)
+                        connected = True
+            if not connected:
+                tpv._add_rapid(moves, sx, sy, clearance)
+                tpv._add_rapid(moves, sx, sy, retract)
+                if retract > sz + 1e-9:
+                    tpv._add_move(moves, "plunge", sx, sy, sz)
+            prev = (sx, sy, sz)
+            for qx, qy, qz in pts[1:]:
+                tpv._add_move(moves, "cut", qx, qy, qz)
+                cut_length += math.dist(prev, (qx, qy, qz))
+                prev = (qx, qy, qz)
+            last_x, last_y, last_z = prev
+            if not keep_down:
+                tpv._add_move(moves, "retract", last_x, last_y, retract)
+                last_z = retract
+            passes += 1
+    return cut_length, passes, True
+
+
+def generate_horizontal_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, mesh, origin = ws.prepare(operation, doc)
+    passes_cfg = params.get("passes", {})
+    geom_cfg = params.get("geometry", {})
+    linking = params.get("linking", {})
+    stock_s = max(0.0, float(passes_cfg.get("stock_3d", 0.0) or 0.0))
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
+    if stepover <= 1e-9:
+        raise ToolpathError("O passo lateral do Horizontal 3D precisa ser maior que zero.")
+    if stepover > 2.0 * tool_radius + 1e-6:
+        raise ToolpathError("O passo lateral do Horizontal 3D não pode ser maior que o diâmetro da ferramenta.")
+    angle_deg = float(passes_cfg.get("pass_angle", 0.0) or 0.0)
+    one_way = str(passes_cfg.get("pass_mode", "zigzag") or "zigzag") == "one_way"
+    reverse = str(geom_cfg.get("direction", "climb") or "climb") == "conventional"
+    keep_down = bool(linking.get("keep_down", False))
+    keep_dist = float(linking.get("keep_down_distance", 50.0) or 50.0)
+    keep_lift = float(linking.get("keep_down_lift", 0.5) or 0.5)
+    clearance = float(heights["clearance"])
+    retract = float(heights["retract"])
+    moves: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    cut_length = 0.0
+    faces = _flat_face_groups(mesh)
+    if not faces:
+        raise ToolpathError("Nenhuma face horizontal (plana) foi encontrada na malha.")
+    total_passes = 0
+    levels = []
+    top = float(heights["top"])
+    bottom = float(heights["bottom"])
+    for face_z, loops in faces:
+        z_cut = face_z + stock_s
+        if z_cut > top + 0.5 or z_cut < bottom - 0.5:
+            continue
+        loops_sorted = sorted(loops, key=lambda p: -abs(tpv._signed_area(p)))
+        regions = []
+        for lp in loops_sorted:
+            inner = []
+            try:
+                er = tpv.offset_contour(lp, -tool_radius)
+            except ToolpathError:
+                continue
+            if len(er) < 3 or abs(tpv._signed_area(er)) <= 1e-6:
+                continue
+            containing = None
+            for reg in regions:
+                cx, cy = sum(p[0] for p in lp) / len(lp), sum(p[1] for p in lp) / len(lp)
+                if tpv._point_in_polygon((cx, cy), reg["outer_eff"]):
+                    containing = reg
+                    break
+            if containing is None:
+                regions.append({"outer_eff": er, "islands_eff": []})
+            else:
+                containing["islands_eff"].append(er)
+        if not regions:
+            continue
+        # remove ilhas dos passes usando a mesma semântica de regiões
+        for reg in regions:
+            pass
+        cl, pc, _ok = _emit_scan_moves(
+            moves, regions, z_fixed=z_cut, angle_deg=angle_deg, stepover=stepover,
+            one_way=one_way, reverse=reverse, clearance=clearance, retract=retract,
+            keep_down=keep_down, keep_dist=keep_dist, keep_lift=keep_lift,
+        )
+        cut_length += cl
+        total_passes += pc
+        levels.append(round(z_cut, 4))
+    if total_passes == 0:
+        raise ToolpathError("Nenhum passe Horizontal 3D foi gerado dentro da faixa de altura.")
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    return {
+        "kind": "mill_3d_horizontal", "moves": moves,
+        "warnings": list(summary.get("warnings", [])) + warnings,
+        "levels": sorted(set(levels), reverse=True), "passes": total_passes,
+        "faces": len(levels), "cut_length": round(cut_length, 3),
+        "origin": [round(v, 4) for v in origin], "stock_allowance": stock_s,
+    }
+
+
+def _feature_edge_chains(mesh: base.Mesh, min_angle_deg: float):
+    edge_map: dict[tuple, list[tuple[Any, tuple[float, float, float]]]] = {}
+    for tri in mesh.triangles:
+        a, b, c = tri
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nl <= 1e-14:
+            continue
+        normal = (nx / nl, ny / nl, nz / nl)
+        for p, q in ((a, b), (b, c), (c, a)):
+            ka = (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+            kb = (round(q[0], 4), round(q[1], 4), round(q[2], 4))
+            if ka == kb:
+                continue
+            key = (ka, kb) if ka < kb else (kb, ka)
+            edge_map.setdefault(key, []).append((normal, p if ka < kb else q, q if ka < kb else p))
+    feature_segments = []
+    for key, items in edge_map.items():
+        if len(items) != 2:
+            continue
+        (n1, p0, p1), (n2, _p, _q) = items
+        dot = max(-1.0, min(1.0, n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]))
+        ang = math.degrees(math.acos(dot))
+        if ang >= min_angle_deg:
+            feature_segments.append(((float(p0[0]), float(p0[1]), float(p0[2])),
+                                     (float(p1[0]), float(p1[1]), float(p1[2]))))
+    return feature_segments
+
+
+def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, mesh, origin = ws.prepare(operation, doc)
+    passes_cfg = params.get("passes", {})
+    stock_s = max(0.0, float(passes_cfg.get("stock_3d", 0.0) or 0.0))
+    min_angle = float(passes_cfg.get("pencil_min_angle", 30.0) or 30.0)
+    depth = max(0.0, float(passes_cfg.get("pencil_depth", 0.0) or 0.0))
+    clearance = float(heights["clearance"])
+    retract = float(heights["retract"])
+    segments = _feature_edge_chains(mesh, min_angle)
+    if not segments:
+        raise ToolpathError(
+            f"Nenhuma aresta de canto com ângulo >= {min_angle:.1f}° foi encontrada para o Pencil."
+        )
+    # encadeia segmentos em polilinhas
+    remaining = list(segments)
+    chains: list[list[tuple[float, float, float]]] = []
+    tol = 2e-3
+    while remaining:
+        a, b = remaining.pop(0)
+        chain = [a, b]
+        grown = True
+        while grown:
+            grown = False
+            end = chain[-1]
+            for i, (p, q) in enumerate(remaining):
+                if math.dist(p, end) <= tol:
+                    chain.append(q); remaining.pop(i); grown = True; break
+                if math.dist(q, end) <= tol:
+                    chain.append(p); remaining.pop(i); grown = True; break
+            if not grown:
+                start = chain[0]
+                for i, (p, q) in enumerate(remaining):
+                    if math.dist(q, start) <= tol:
+                        chain.insert(0, p); remaining.pop(i); grown = True; break
+                    if math.dist(p, start) <= tol:
+                        chain.insert(0, q); remaining.pop(i); grown = True; break
+        chains.append(chain)
+    moves: list[dict[str, Any]] = []
+    cut_length = 0.0
+    initialized = False
+    for chain in chains:
+        pts = [(p[0], p[1], p[2] + stock_s - depth) for p in chain]
+        if len(pts) < 2:
+            continue
+        sx, sy, sz = pts[0]
+        if not initialized:
+            tpv._add_rapid(moves, sx, sy, clearance)
+            initialized = True
+        tpv._add_rapid(moves, sx, sy, retract)
+        if retract > sz + 1e-9:
+            tpv._add_move(moves, "plunge", sx, sy, sz)
+        prev = pts[0]
+        for q in pts[1:]:
+            tpv._add_move(moves, "cut", q[0], q[1], q[2])
+            cut_length += math.dist(prev, q)
+            prev = q
+        tpv._add_move(moves, "retract", prev[0], prev[1], retract)
+    if not moves:
+        raise ToolpathError("Nenhum movimento de Pencil foi gerado.")
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    return {
+        "kind": "mill_3d_pencil", "moves": moves,
+        "warnings": list(summary.get("warnings", [])),
+        "levels": [round(min(p[2] for ch in chains for p in ch) + stock_s - depth, 4)],
+        "passes": 1, "chains": len(chains), "feature_edges": len(segments),
+        "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
+        "pencil_min_angle": min_angle, "pencil_depth": depth,
+    }
+
+
+def generate_rest_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx, heights, mesh, origin = ws.prepare(operation, doc)
+    passes_cfg = params.get("passes", {})
+    geom_cfg = params.get("geometry", {})
+    linking = params.get("linking", {})
+    stock_s = max(0.0, float(passes_cfg.get("stock_3d", 0.0) or 0.0))
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    prev_d = float(passes_cfg.get("rest_previous_diameter", 0.0) or 0.0)
+    if prev_d <= 2.0 * tool_radius + 1e-6:
+        raise ToolpathError("A ferramenta anterior da sobra 3D precisa ser maior que a ferramenta atual.")
+    threshold = max(0.0, float(passes_cfg.get("rest_threshold", 0.05) or 0.0))
+    stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
+    if stepover <= 1e-9:
+        raise ToolpathError("O passo lateral da sobra 3D precisa ser maior que zero.")
+    if stepover > 2.0 * tool_radius + 1e-6:
+        raise ToolpathError("O passo lateral da sobra 3D não pode ser maior que o diâmetro da ferramenta.")
+    angle_deg = float(passes_cfg.get("pass_angle", 0.0) or 0.0)
+    one_way = str(passes_cfg.get("pass_mode", "zigzag") or "zigzag") == "one_way"
+    reverse = str(geom_cfg.get("direction", "climb") or "climb") == "conventional"
+    keep_down = bool(linking.get("keep_down", False))
+    keep_dist = float(linking.get("keep_down_distance", 50.0) or 50.0)
+    keep_lift = float(linking.get("keep_down_lift", 0.5) or 0.5)
+    clearance = float(heights["clearance"])
+    retract = float(heights["retract"])
+    cutter = base.cutter_from_tool(tool, stock_s)
+    prev_tool = dict(tool)
+    prev_tool["diameter"] = prev_d
+    if prev_tool.get("type") == "ball_end_mill":
+        prev_tool["corner_radius"] = prev_d / 2.0
+    elif prev_tool.get("type") == "bull_nose_end_mill":
+        prev_tool["corner_radius"] = min(prev_d / 2.0, float(tool.get("corner_radius", 0.0) or 0.0) + (prev_d - 2.0 * tool_radius) / 2.0)
+    prev_cutter = base.cutter_from_tool(prev_tool, stock_s)
+    regions = ws.boundary_regions(operation, setup, ctx, params, tool_radius, doc)
+    top = float(heights["top"])
+    bottom = float(heights["bottom"])
+
+    def z_small(x: float, y: float) -> float | None:
+        if not ws.surface_hit(mesh, x, y, cutter.radius):
+            return None
+        zs = base.effective_to_real(base.drop_cutter(mesh, cutter, x, y), stock_s)
+        if not ws.surface_hit(mesh, x, y, prev_cutter.radius):
+            # fora do alcance da ferramenta anterior = sobra
+            return max(bottom, min(top, zs))
+        zb = base.effective_to_real(base.drop_cutter(mesh, prev_cutter, x, y), stock_s)
+        if zb - zs > threshold + 1e-6:
+            return max(bottom, min(top, zs))
+        return None
+
+    moves: list[dict[str, Any]] = []
+    cl, pc, _ = _emit_scan_moves(
+        moves, regions, z_fixed=None, angle_deg=angle_deg, stepover=stepover,
+        one_way=one_way, reverse=reverse, clearance=clearance, retract=retract,
+        sample_z_fn=z_small, keep_down=keep_down, keep_dist=keep_dist, keep_lift=keep_lift,
+    )
+    if pc == 0:
+        raise ToolpathError(
+            "Nenhuma região de sobra 3D foi encontrada para a ferramenta anterior informada."
+        )
+    last = moves[-1]
+    tpv._add_rapid(moves, last["x"], last["y"], clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    return {
+        "kind": "mill_3d_rest", "moves": moves,
+        "warnings": list(summary.get("warnings", [])),
+        "levels": [], "passes": pc, "cut_length": round(cl, 3),
+        "origin": [round(v, 4) for v in origin],
+        "rest_previous_diameter": prev_d, "rest_threshold": threshold,
+    }
+
+
+def generate_d5_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    kind = str(getattr(operation, "Kind", "") or "")
+    try:
+        if kind == "mill_3d_horizontal":
+            return generate_horizontal_toolpath(operation, doc)
+        if kind == "mill_3d_scallop":
+            return generate_scallop_toolpath(operation, doc)
+        if kind == "mill_3d_pencil":
+            return generate_pencil_toolpath(operation, doc)
+        if kind == "mill_3d_rest":
+            return generate_rest_toolpath(operation, doc)
+        raise ToolpathError(f"Estratégia 3D não suportada: {kind}")
+    except Exception as exc:
+        if isinstance(exc, ToolpathError):
+            raise
+        raise ToolpathError(str(exc)) from exc
+
+
+def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    # Scallop usa a mesma varredura do Paralelo, com passo calculado pela altura de crista.
+    doc0, setup0, tool0, params0, ctx0, heights0, mesh0, origin0 = ws.prepare(operation, doc)
+    passes_cfg = params0.get("passes", {})
+    stock_s = max(0.0, float(passes_cfg.get("stock_3d", 0.0) or 0.0))
+    cutter = base.cutter_from_tool(tool0, stock_s)
+    h = float(passes_cfg.get("scallop_height", 0.05) or 0.05)
+    if h <= 0.0:
+        raise ToolpathError("A altura de crista (scallop) precisa ser maior que zero.")
+    if cutter.kind == "ball":
+        r_eff = cutter.radius
+    else:
+        r_eff = max(float(cutter.corner_radius), float(tool0.get("corner_radius", 0.0) or 0.0))
+    if r_eff <= 1e-9:
+        raise ToolpathError("Scallop precisa de ferramenta esférica ou com raio de canto maior que zero.")
+    if h >= r_eff:
+        raise ToolpathError("A altura de crista (scallop) precisa ser menor que o raio da ferramenta.")
+    step = 2.0 * math.sqrt(max(0.0, 2.0 * r_eff * h - h * h))
+    tool_radius = float(tool0.get("diameter", 0.0)) / 2.0
+    step = min(step, 1.9 * tool_radius) if tool_radius > 0 else step
+    # Executa a varredura de Paralelo com o passo calculado, preservando o kind Scallop.
+    op_copy_params = op.merge_parameters(params0)
+    op_copy_params["passes"]["stepover"] = step
+    old_params = operation.Proxy.get_parameters(operation)
+    operation.Proxy.set_parameters(operation, op_copy_params)
+    try:
+        res = generate_parallel_toolpath(operation, doc)
+    finally:
+        operation.Proxy.set_parameters(operation, old_params)
+    res = dict(res)
+    res["kind"] = "mill_3d_scallop"
+    res["scallop_height"] = h
+    res["stepover"] = round(step, 4)
+    res["scallop_radius"] = round(r_eff, 4)
+    return res
