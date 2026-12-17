@@ -84,6 +84,58 @@ def _hole_bounds(hole: dict[str, Any], ctx: dict[str, float], heights: dict[str,
     return top, bottom
 
 
+def _append_helix_arcs(moves: list[dict[str, Any]], cx: float, cy: float, radius: float,
+                       start_angle: float, top_z: float, bottom_z: float, turns: float,
+                       *, ccw: bool = True) -> tuple[float, float, float, float, int]:
+    """P6: hélice em arcos G2/G3 (cada arco <= 180°) com I/J relativos ao inicio."""
+    total = max(1e-6, float(turns)) * 2.0 * math.pi
+    n_arcs = max(1, int(math.ceil(float(turns) * 2.0 - 1e-9)))
+    direction = 1.0 if ccw else -1.0
+    prev_x = cx + radius * math.cos(start_angle)
+    prev_y = cy + radius * math.sin(start_angle)
+    prev_z = float(top_z)
+    length = 0.0
+    for k in range(1, n_arcs + 1):
+        frac = k / n_arcs
+        ang = start_angle + direction * total * frac
+        x = cx + radius * math.cos(ang)
+        y = cy + radius * math.sin(ang)
+        z = top_z + (bottom_z - top_z) * frac
+        mv = tpv._mv("cut", x, y, z)
+        mv.update({
+            "arc": "ccw" if ccw else "cw",
+            "i": round(cx - prev_x, 4),
+            "j": round(cy - prev_y, 4),
+        })
+        moves.append(mv)
+        dtheta = abs(total) / n_arcs
+        length += radius * dtheta + abs(z - prev_z)
+        prev_x, prev_y, prev_z = x, y, z
+    return prev_x, prev_y, prev_z, length, n_arcs
+
+
+def _offset_curve_xy(pts: list[tuple[float, float, float]], dist: float,
+                     side: str = "outside") -> list[tuple[float, float, float]]:
+    """Compensação no CAM para Trace/Engrave: desloca XY pela normal da curva."""
+    if abs(dist) < 1e-9 or len(pts) < 2:
+        return list(pts)
+    out: list[tuple[float, float, float]] = []
+    sign = 1.0 if side == "inside" else -1.0
+    n = len(pts)
+    for i, (x, y, z) in enumerate(pts):
+        a = pts[max(0, i - 1)]
+        b = pts[min(n - 1, i + 1)]
+        tx, ty = b[0] - a[0], b[1] - a[1]
+        L = math.hypot(tx, ty)
+        if L < 1e-12:
+            out.append((x, y, z))
+            continue
+        tx, ty = tx / L, ty / L
+        nx, ny = ty * sign, -tx * sign
+        out.append((x + nx * dist, y + ny * dist, z))
+    return out
+
+
 def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     doc, setup, tool, params, ctx = tpv._prepare_operation(operation, doc)
     heights = op.resolved_heights(params, ctx, setup)
@@ -134,17 +186,11 @@ def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             _add(moves, "plunge", cx, cy, bottom)
             cut_length += depth
         else:
-            segs = max(8, int(math.ceil(turns * 36)))
-            for i in range(1, segs + 1):
-                frac = (i - 1) / segs  # começa no topo e desce até o fundo ao completar turns
-                ang = seed + 2.0 * math.pi * turns * i / segs
-                z = top - depth * (i / segs)
-                x = cx + path_r * math.cos(ang)
-                y = cy + path_r * math.sin(ang)
-                prev_x = cx + path_r * math.cos(seed + 2.0 * math.pi * turns * (i - 1) / segs)
-                prev_y = cy + path_r * math.sin(seed + 2.0 * math.pi * turns * (i - 1) / segs)
-                _add(moves, "cut", x, y, z)
-                cut_length += math.hypot(x - prev_x, y - prev_y) + max(0.0, depth / segs if i == 1 else 0.0)
+            _ex, _ey, _ez, arc_len, _na = _append_helix_arcs(
+                moves, cx, cy, path_r, 0.0, top, bottom, turns, ccw=True
+            )
+            cut_length += arc_len
+            moves.append(tpv._mv("cut", cx + path_r, cy, bottom)) if False else None
         _add(moves, "retract", cx + path_r, cy, retract)
         levels.append(round(bottom, 4))
         hole_out.append({
@@ -224,7 +270,9 @@ def generate_circle_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     levels = tpv._depth_levels(top, target_bottom, multiple, max_stepdown)
     direction = str(geom_cfg.get("direction", "climb"))
     cw = (direction == "conventional") if mode != "boss" else (direction != "conventional")
-    pts = tpv._circle_polygon(cx, cy, path_r, 72)
+    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
+    pts = tpv._apply_smoothing(tpv._circle_polygon(cx, cy, path_r, 72), tolerance, smoothing, True)
     loop = tpv._orient_closed(pts, cw)
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
@@ -316,17 +364,12 @@ def generate_thread_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             tpv._add_move(moves, "plunge", sx, sy, feed_z)
         z_start = top
         tpv._add_move(moves, "plunge", sx, sy, z_start)
-        prev_x, prev_y, prev_z = sx, sy, z_start
-        for i in range(1, total_segs + 1):
-            frac = i / total_segs
-            ang = angle0 + 2.0 * math.pi * (total_segs / segments_per_turn) * frac
-            z = max(bottom, top - depth * frac)
-            x = cx + path_r * math.cos(ang)
-            y = cy + path_r * math.sin(ang)
-            tpv._add_move(moves, "cut", x, y, z)
-            cut_length += math.hypot(x - prev_x, y - prev_y)
-            prev_x, prev_y, prev_z = x, y, z
-        tpv._add_move(moves, "retract", prev_x, prev_y, retract)
+        # P6: rosca por arcos helicoidais G2/G3 (I/J no centro), não mais em G1.
+        _ex, _ey, _ez, arc_len, _na = _append_helix_arcs(
+            moves, cx, cy, path_r, angle0, z_start, bottom, turns, ccw=True
+        )
+        cut_length += arc_len
+        tpv._add_move(moves, "retract", _ex, _ey, retract)
     last = moves[-1]
     tpv._add_rapid(moves, last["x"], last["y"], clearance)
     tpv._audit_rapids(moves, retract, clearance)
@@ -401,14 +444,36 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
     heights = op.resolved_heights(params, ctx, setup)
     clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
     passes_cfg = params.get("passes", {})
+    geom_cfg = params.get("geometry", {})
     offset_z = float(passes_cfg.get("trace_offset", 0.0) or 0.0)
+    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
+    comp = str(geom_cfg.get("compensation", "off") or "off")
     chains = _curve_chains(operation, doc, ctx)
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if comp == "in_computer" and tool_radius > 0.0:
+        comp_dist = tool_radius
+    else:
+        comp_dist = 0.0
+    side = str(geom_cfg.get("side", "outside") or "outside")
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     min_z = None
     initialized = False
     for pts, _closed in chains:
-        z0 = max(-100000.0, min(clearance, pts[0][2] + offset_z))
+        if tolerance > 0.0 or smoothing > 0:
+            flat = tpv._apply_smoothing([(p[0], p[1]) for p in pts], tolerance, smoothing, _closed)
+            if tolerance > 0.0 and len(flat) < len(pts) and len(flat) >= 2:
+                # preserva Z interpolando pelos pontos originais mais próximos
+                new_pts = []
+                for qx, qy in flat:
+                    j = min(range(len(pts)), key=lambda k: (pts[k][0] - qx) ** 2 + (pts[k][1] - qy) ** 2)
+                    new_pts.append((qx, qy, pts[j][2]))
+                pts = new_pts
+        if comp_dist > 0.0:
+            pts = _offset_curve_xy(pts, comp_dist, side)
+        offset_z_local = offset_z
+        z0 = max(-100000.0, min(clearance, pts[0][2] + offset_z_local))
         sx, sy = pts[0][0], pts[0][1]
         if not initialized:
             tpv._add_rapid(moves, sx, sy, clearance)
@@ -445,7 +510,9 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         "kind": "mill_trace", "moves": moves, "warnings": warnings,
         "levels": [round(min_z, 4)] if min_z is not None else [],
         "passes": 1, "chains": len(chains), "cut_length": round(cut_length, 3),
-        "origin": _origin(ctx),
+        "origin": _origin(ctx), "compensation": comp,
+        "compensation_active": comp in ("in_control", "wear"),
+        "trace_offset": offset_z,
     }
 
 
@@ -454,6 +521,12 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     heights = op.resolved_heights(params, ctx, setup)
     clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
     passes_cfg = params.get("passes", {})
+    geom_cfg = params.get("geometry", {})
+    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
+    comp = str(geom_cfg.get("compensation", "off") or "off")
+    comp_dist = (float(tool.get("diameter", 0.0)) / 2.0) if comp == "in_computer" else 0.0
+    side = str(geom_cfg.get("side", "outside") or "outside")
     depth_total = float(passes_cfg.get("engrave_depth", 0.2) or 0.2)
     n_passes = max(1, int(passes_cfg.get("engrave_passes", 1) or 1))
     width = float(passes_cfg.get("engrave_width", 0.0) or 0.0)
@@ -487,6 +560,11 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         flat = [(p[0], p[1]) for p in pts]
         if closed and len(flat) > 2 and math.hypot(flat[0][0] - flat[-1][0], flat[0][1] - flat[-1][1]) < 1e-6:
             flat = flat[:-1]
+        if tolerance > 0.0 or smoothing > 0:
+            flat = tpv._apply_smoothing(flat, tolerance, smoothing, closed)
+        if comp_dist > 0.0 and len(flat) >= 2:
+            flat3 = _offset_curve_xy([(x, y, 0.0) for x, y in flat], comp_dist, side)
+            flat = [(x, y) for x, y, _z in flat3]
         if len(flat) < 2:
             continue
         for li, z in enumerate(levels):
@@ -521,7 +599,8 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         "kind": "mill_engrave", "moves": moves, "warnings": warnings,
         "levels": [round(float(z), 4) for z in levels], "passes": len(levels),
         "chains": len(chains), "cut_length": round(cut_length, 3),
-        "origin": _origin(ctx),
+        "origin": _origin(ctx), "compensation": comp,
+        "compensation_active": comp in ("in_control", "wear"),
     }
 
 
@@ -587,10 +666,12 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
             cut_length += ln
         last_x, last_y, last_z = ex, ey, z
 
+    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
     for region_index, region in enumerate(regions):
         prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
-        boundary = list(region["boundary"])
-        islands = [list(isl) for isl in region.get("islands", [])]
+        boundary = tpv._apply_smoothing(list(region["boundary"]), tolerance, smoothing, True)
+        islands = [tpv._apply_smoothing(list(isl), tolerance, smoothing, True) for isl in region.get("islands", [])]
         total_islands += len(islands)
         boundaries.append([[round(x, 4), round(y, 4)] for x, y in boundary])
         for isl in islands:
@@ -832,10 +913,12 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
     total_islands = 0
     cut_length = 0.0
     helix_radius = max(0.3, min(tool_radius * 0.5, helix_d / 2.0, spacing * 0.45))
+    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
     for region_index, region in enumerate(regions):
         prefix = f"Unidade {region_index + 1}" if len(regions) > 1 else "Cavidade"
-        boundary = list(region["boundary"])
-        islands = [list(isl) for isl in region.get("islands", [])]
+        boundary = tpv._apply_smoothing(list(region["boundary"]), tolerance, smoothing, True)
+        islands = [tpv._apply_smoothing(list(isl), tolerance, smoothing, True) for isl in region.get("islands", [])]
         total_islands += len(islands)
         boundaries.append([[round(x, 4), round(y, 4)] for x, y in boundary])
         for isl in islands:

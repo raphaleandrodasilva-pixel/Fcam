@@ -1101,8 +1101,18 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
+    tolerance_p = max(0.0, float(passes_cfg.get("tolerance", 0.01) or 0.0))
+    smoothing_p = max(0, int(passes_cfg.get("smoothing", 0) or 0))
     for chain in chains:
-        pts = [(p[0], p[1], p[2] + stock_s - depth) for p in chain]
+        orig_pts = [(p[0], p[1], p[2] + stock_s - depth) for p in chain]
+        if tolerance_p > 0.0 or smoothing_p > 0:
+            flat = tpv._apply_smoothing([(p[0], p[1]) for p in orig_pts], tolerance_p, smoothing_p, False)
+            pts = []
+            for qx, qy in flat:
+                j = min(range(len(orig_pts)), key=lambda k: (orig_pts[k][0] - qx) ** 2 + (orig_pts[k][1] - qy) ** 2)
+                pts.append((qx, qy, orig_pts[j][2]))
+        else:
+            pts = orig_pts
         if len(pts) < 2:
             continue
         sx, sy, sz = pts[0]
@@ -1224,37 +1234,212 @@ def generate_d5_toolpath(operation: Any, doc: Any | None = None) -> dict[str, An
 
 
 def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
-    # Scallop usa a mesma varredura do Paralelo, com passo calculado pela altura de crista.
-    doc0, setup0, tool0, params0, ctx0, heights0, mesh0, origin0 = ws.prepare(operation, doc)
-    passes_cfg = params0.get("passes", {})
+    """P6: Scallop 3D de crista constante calculada pela inclinação local.
+
+    Não é mais um Paralelo com passo fixo: a distância horizontal entre linhas
+    é ajustada em cada faixa por ``s = s0 * cos(theta)`` (theta = inclinação
+    local da superfície na direção do passo), garantindo crista <= h na
+    aproximação da esfera/canto; o Z de cada ponto segue a superfície com o
+    drop-cutter da ferramenta real.
+    """
+    doc, setup, tool, params, ctx, heights, mesh, origin = ws.prepare(operation, doc)
+    passes_cfg = params.get("passes", {})
+    geom_cfg = params.get("geometry", {})
+    linking = params.get("linking", {})
     stock_s = max(0.0, float(passes_cfg.get("stock_3d", 0.0) or 0.0))
-    cutter = base.cutter_from_tool(tool0, stock_s)
+    cutter = base.cutter_from_tool(tool, stock_s)
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta do Scallop tem diâmetro zero.")
     h = float(passes_cfg.get("scallop_height", 0.05) or 0.05)
     if h <= 0.0:
         raise ToolpathError("A altura de crista (scallop) precisa ser maior que zero.")
     if cutter.kind == "ball":
         r_eff = cutter.radius
     else:
-        r_eff = max(float(cutter.corner_radius), float(tool0.get("corner_radius", 0.0) or 0.0))
+        r_eff = max(float(cutter.corner_radius), float(tool.get("corner_radius", 0.0) or 0.0))
     if r_eff <= 1e-9:
         raise ToolpathError("Scallop precisa de ferramenta esférica ou com raio de canto maior que zero.")
     if h >= r_eff:
         raise ToolpathError("A altura de crista (scallop) precisa ser menor que o raio da ferramenta.")
-    step = 2.0 * math.sqrt(max(0.0, 2.0 * r_eff * h - h * h))
-    tool_radius = float(tool0.get("diameter", 0.0)) / 2.0
-    step = min(step, 1.9 * tool_radius) if tool_radius > 0 else step
-    # Executa a varredura de Paralelo com o passo calculado, preservando o kind Scallop.
-    op_copy_params = op.merge_parameters(params0)
-    op_copy_params["passes"]["stepover"] = step
-    old_params = operation.Proxy.get_parameters(operation)
-    operation.Proxy.set_parameters(operation, op_copy_params)
-    try:
-        res = generate_parallel_toolpath(operation, doc)
-    finally:
-        operation.Proxy.set_parameters(operation, old_params)
-    res = dict(res)
-    res["kind"] = "mill_3d_scallop"
-    res["scallop_height"] = h
-    res["stepover"] = round(step, 4)
-    res["scallop_radius"] = round(r_eff, 4)
-    return res
+    base_step = 2.0 * math.sqrt(max(0.0, 2.0 * r_eff * h - h * h))
+    base_step = min(base_step, 1.9 * tool_radius)
+    if base_step <= 1e-9:
+        raise ToolpathError("Passo de Scallop nulo; verifique altura de crista e ferramenta.")
+    angle_deg = float(passes_cfg.get("pass_angle", 0.0) or 0.0)
+    angle = math.radians(angle_deg)
+    tolerance = max(0.01, float(passes_cfg.get("tolerance", 0.05) or 0.05))
+    sample_step = max(0.1, min(base_step, tolerance * 5.0))
+    one_way = str(passes_cfg.get("pass_mode", "zigzag") or "zigzag") == "one_way"
+    direction = str(geom_cfg.get("direction", "climb") or "climb")
+    clearance = float(heights["clearance"])
+    retract = float(heights["retract"])
+    z_top = float(heights["top"])
+    z_bottom = float(heights["bottom"])
+    stay_down = bool(linking.get("keep_down", False))
+    keep_dist = float(linking.get("keep_down_distance", 50.0) or 50.0)
+    keep_lift = float(linking.get("keep_down_lift", 0.5) or 0.5)
+    regions = ws.boundary_regions(operation, setup, ctx, params, tool_radius, doc)
+    xmin, xmax, ymin, ymax = ws.regions_bounds(regions)
+    corners = [_rotate_pt(x, y, -angle) for x in (xmin, xmax) for y in (ymin, ymax)]
+    rxmin, rxmax = min(p[0] for p in corners), max(p[0] for p in corners)
+    rymin, rymax = min(p[1] for p in corners), max(p[1] for p in corners)
+    if rymax - rymin <= 1e-9:
+        raise ToolpathError("A fronteira do Scallop é degenerada na direção do passo.")
+
+    def surface_z(x: float, y: float) -> float | None:
+        if not ws.surface_hit(mesh, x, y, cutter.radius):
+            return None
+        z_real = base.effective_to_real(base.drop_cutter(mesh, cutter, x, y), stock_s)
+        if z_real > z_top + 1e-3:
+            z_real = z_top
+        if z_real < z_bottom - 1e-3:
+            return None
+        return z_real
+
+    # Direção do passo (perpendicular às linhas de varredura) no mundo.
+    ux, uy = -math.sin(angle), math.cos(angle)
+    delta = max(0.15, min(1.0, base_step * 0.25))
+
+    def local_slope_cos(yr: float) -> float:
+        """Menor cos(theta) (pior inclinação) ao longo da faixa de varredura."""
+        worst = 1.0
+        found = False
+        for frac in (0.02, 0.15, 0.35, 0.5, 0.65, 0.85, 0.98):
+            xr = rxmin + (rxmax - rxmin) * frac
+            wx, wy = _rotate_pt(xr, yr, angle)
+            if not ws.point_in_regions(wx, wy, regions):
+                continue
+            z0 = surface_z(wx, wy)
+            if z0 is None:
+                continue
+            zp = surface_z(wx + ux * delta, wy + uy * delta)
+            zm = surface_z(wx - ux * delta, wy - uy * delta)
+            if zp is None or zm is None:
+                continue
+            dz = abs(zp - zm) / (2.0 * delta)
+            cos_t = 1.0 / math.sqrt(1.0 + dz * dz)
+            worst = min(worst, cos_t)
+            found = True
+        return worst if found else 1.0
+
+    # Gera posições de linhas com passo variável conforme a inclinação local.
+    ys_rot: list[float] = []
+    steps_used: list[float] = []
+    yr = rymin
+    guard = 0
+    min_step_allowed = max(0.05, base_step * 0.04)
+    while yr <= rymax + 1e-9 and guard < 20000:
+        guard += 1
+        ys_rot.append(yr)
+        cos_t = local_slope_cos(yr)
+        step_allowed = max(min_step_allowed, base_step * max(0.02, cos_t))
+        step_allowed = min(base_step, step_allowed)
+        if yr + step_allowed >= rymax - 1e-6:
+            if rymax - yr > 1e-6:
+                steps_used.append(rymax - yr)
+                ys_rot.append(rymax)
+            break
+        steps_used.append(step_allowed)
+        yr += step_allowed
+    if len(ys_rot) < 2:
+        ys_rot = [rymin, rymax]
+        steps_used = [rymax - rymin]
+
+    moves: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    cut_length = 0.0
+    passes_count = 0
+    initialized = False
+    last_x = last_y = last_z = 0.0
+
+    def add(t: str, x: float, y: float, z: float) -> None:
+        tpv._add_move(moves, t, x, y, z)
+
+    def link_safe(ax: float, ay: float, bx: float, by: float, z_link: float) -> bool:
+        L = math.hypot(bx - ax, by - ay)
+        n = max(2, int(math.ceil(L / 0.5)))
+        for i in range(n + 1):
+            t = i / n
+            qx, qy = ax + (bx - ax) * t, ay + (by - ay) * t
+            sz = surface_z(qx, qy)
+            if sz is not None and z_link < sz + 0.01:
+                return False
+        return True
+
+    for li, yr in enumerate(ys_rot):
+        forward = True if one_way else (li % 2 == 0)
+        if direction == "conventional":
+            forward = not forward
+        start_r = (rxmin - base_step, yr) if forward else (rxmax + base_step, yr)
+        end_r = (rxmax + base_step, yr) if forward else (rxmin - base_step, yr)
+        segs = _line_scan(start_r[0], start_r[1], end_r[0], end_r[1], angle, regions)
+        for (p0, p1) in segs:
+            L = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            if L <= 1e-9:
+                continue
+            n = max(1, int(math.ceil(L / sample_step)))
+            pts: list[tuple[float, float, float]] = []
+            for i in range(n + 1):
+                t = i / n
+                qx, qy = p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t
+                z = surface_z(qx, qy)
+                if z is not None:
+                    pts.append((qx, qy, z))
+            if len(pts) < 2:
+                continue
+            passes_count += 1
+            sx, sy, sz = pts[0]
+            connected = False
+            if initialized and stay_down:
+                dist = math.hypot(sx - last_x, sy - last_y)
+                z_link = min(retract, max(last_z, sz) + keep_lift)
+                if (dist <= keep_dist + 1e-9 and link_safe(last_x, last_y, sx, sy, z_link)
+                        and z_link >= max(last_z, sz) - 1e-9):
+                    if abs(z_link - last_z) > 1e-9:
+                        add("link", last_x, last_y, z_link)
+                    add("link", sx, sy, z_link)
+                    add("plunge", sx, sy, sz)
+                    connected = True
+            if not connected:
+                if not initialized:
+                    tpv._add_rapid(moves, sx, sy, clearance)
+                    initialized = True
+                tpv._add_rapid(moves, sx, sy, retract)
+                if retract > sz + 1e-9:
+                    add("plunge", sx, sy, sz)
+            prev = (sx, sy, sz)
+            for (qx, qy, qz) in pts[1:]:
+                add("cut", qx, qy, qz)
+                cut_length += math.dist(prev, (qx, qy, qz))
+                prev = (qx, qy, qz)
+            last_x, last_y, last_z = prev
+            if not stay_down:
+                add("retract", last_x, last_y, retract)
+    if not initialized:
+        raise ToolpathError("Nenhum ponto de corte do Scallop caiu sobre a malha.")
+    if last_z < retract - 1e-9:
+        add("retract", last_x, last_y, retract)
+    tpv._add_rapid(moves, last_x, last_y, clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    warnings = list(summary.get("warnings", [])) + warnings
+    flute = float(tool.get("flute_length", 0.0) or 0.0)
+    depth = max(0.0, mesh.zmax - mesh.zmin)
+    if flute > 0.0 and depth > flute + 1e-9:
+        warnings.append(
+            f"A profundidade 3D ({depth:.2f} mm) passa do comprimento de corte da ferramenta ({flute:.2f} mm)."
+        )
+    return {
+        "kind": "mill_3d_scallop", "moves": moves, "warnings": warnings,
+        "levels": [round(z_top, 4), round(z_bottom, 4)],
+        "passes": passes_count, "scan_lines": len(ys_rot),
+        "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
+        "cutter_kind": cutter.kind, "stock_allowance": stock_s,
+        "scallop_height": h, "stepover": round(base_step, 4),
+        "scallop_radius": round(r_eff, 4),
+        "variable_step": True,
+        "scallop_spacing_min": round(min(steps_used), 4) if steps_used else 0.0,
+        "scallop_spacing_max": round(max(steps_used), 4) if steps_used else 0.0,
+        "scallop_steps": [round(v, 4) for v in steps_used],
+    }

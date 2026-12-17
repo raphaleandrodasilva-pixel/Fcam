@@ -110,7 +110,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None) -> str:
     # Compensação no controle/desgaste: emite G41/G42 ao redor do primeiro corte.
     compensation = str(params.get("geometry", {}).get("compensation", "off"))
     comp_code = ""
-    if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot") and compensation in ("in_control", "wear"):
+    if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_trace", "mill_engrave") and compensation in ("in_control", "wear"):
         direction = str(params.get("geometry", {}).get("direction", "climb"))
         comp_code = "G41" if direction == "climb" else "G42"
 
@@ -282,7 +282,7 @@ def _operation_section(operation: Any, index: int | None = None) -> list[str]:
     lines.append(wcs_name)
     compensation = str(params.get("geometry", {}).get("compensation", "off"))
     comp_code = ""
-    if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot") and compensation in ("in_control", "wear"):
+    if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_trace", "mill_engrave") and compensation in ("in_control", "wear"):
         direction = str(params.get("geometry", {}).get("direction", "climb"))
         comp_code = "G41" if direction == "climb" else "G42"
     if kind == "mill_drill" and isinstance(data.get("hole_list"), list) and data["hole_list"]:

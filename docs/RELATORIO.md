@@ -33,7 +33,7 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 | Parte 3 — P3 | FEITO | Modelos reutilizáveis em JSON: sequência real centro + furo + rosca cria operações na árvore, salva/reabre e persiste no .FCStd; rollback em erro. |
 | Parte 3 — P4 | FEITO (com fallback seguro; OCL real do snap segfaulta neste ambiente) | Drop-cutter/waterline chamam OpenCamLib quando disponível; aviso na tela quando falta/instável; comparação rampa 0,354 / 1,5 testada. |
 | Parte 3 — P5 | FEITO (parcial em desempenho: area C++ usado com cache por seção; geometrias simples ainda gastam ~4 s por região no snap) | `area.Adaptive2d` real no Adaptive 2D e nas cavidades do desbaste 3D; várias regiões e ilhas; fallback com aviso. |
-| Parte 3 — P6 | NÃO FEITO | — |
+| Parte 3 — P6 | FEITO PARCIAL (pré-furação, tolerância/suavização, rest 2D por cantos + passe radial, arcos G2/G3, compensação Trace/Engrave, Scallop variável; itens 3D sem normal de superfície/booleano completo) | Detalhes e limites em “Parte 3 — P6”. |
 | Parte 4 — W1 | NÃO FEITO | — |
 | Parte 4 — W2/W3/W4 | NÃO FEITO | — |
 
@@ -467,6 +467,79 @@ FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh
 **Como testar**
 - `scripts/test.sh` (105 testes, ~133 s), `scripts/test_ui.sh`,
   `scripts/test_gui.sh`.
+
+### Parte 3 — P6: demais itens (FEITO PARCIAL, com limites declarados)
+
+**Feito**
+- **Pré-furação no ponto de entrada**: `passes.pre_drill_entry` + `pre_drill_depth`
+  (padrão desligado); `apply_pre_drill_entry` em `fcam/toolpath.py` prefixa o
+  percurso de contorno/cavidade/Adaptive com picadas (`plunge`/`retract`) no
+  ponto escolhido em Ligações → `entry` (modo absoluto/ponto convertido para
+  WCS) ou no primeiro corte; UI ganhou “Pré-furar ponto de entrada” e
+  “Profundidade da pré-furação”; resultado traz `pre_drill {x,y,top,bottom}`.
+- **Tolerância e suavização**: campos agora visíveis para todas as estratégias
+  de fresamento; aplicados em contorno, cavidade, Facear por seleção, Circular,
+  Adaptive (limites e tolerância do C++), Trace e Engrave e Pencil 3D;
+  `_apply_smoothing` (Douglas-Peucker + Chaikin).
+- **Rest machining 2D**: além do passe radial existente, o contorno detecta os
+  cantos e gera laços locais no canto em cada nível (marcados
+  `corner_rest: true`, `rest_corners` no resultado), com direção livre a partir
+  do offset da ferramenta; UI mantém os campos.
+- **Arcos G2/G3 em Bore e Roscar**: `_append_helix_arcs` gera arcos
+  helicoidais de até 180° com `arc: ccw`, `i`, `j` (centro relativo ao início);
+  o pós Fanuc emite `G03 X Y Z I J F` (e G02 quando sense horário). Testes
+  existentes de contagem de passes por passo/entradas continuam válidos.
+- **Trace e Engrave com compensação**: `compensation` no CAM desloca XY pela
+  normal (raio da ferramenta), no controle/desgaste mantém caminho nominal e o
+  pós emite `G41/G42 D` + `G40` também para Trace/Engrave; `trace_offset`
+  desloca a curva 3D em Z; tolerância/suavização aplicadas; resultado informa
+  `compensation`/`compensation_active`.
+- **Scallop 3D de crista constante real**: substituiu o Paralelo de passo fixo
+  por varredura com passo variável por faixa, calculado pela inclinação local
+  do mesh na direção do passo (`s = s0·cosθ`, `s0 = 2√(2Rh−h²)`), com o Z de
+  cada ponto pelo drop-cutter real; devolve `variable_step`,
+  `scallop_steps`, `scallop_spacing_min/max`, mantendo `stepover` base e
+  `scallop_height`.
+- **Pencil 3D**: tolerância/suavização nas cadeias de arestas de canto;
+  `rest` 3D mantém varredura com ferramenta anterior e limiar.
+- Testes: `tests/test_p6.py` (pré-furação WCS/picadas; tolerância em Circular;
+  rest com `rest_corners ≥ 4` e movimentos locais; Bore/Rosca com arcos e
+  G03/I/J no pós; Trace in_control com G41/G40 e in_computer deslocando ~Ø/2;
+  Engrave in_computer; Scallop com passos variáveis ≤ passo base e redução de
+  linhas ao aumentar a crista). `scripts/test.sh` 108 testes OK (~148 s),
+  `scripts/test_ui.sh` OK.
+
+**Parcial / não feito**
+- **Tolerância/suavização “em todas”**: Furação/Bore/Rosca não aplicam Chaikin
+  (Bore/Rosca usam arcos nativos); Facear no modo bruto (retângulo/cilindro) não
+  tem contorno curvo a suavizar; estratégias 3D de superfície usam tolerância
+  de malha/amostragem, não suavização Chaikin 3D; torneamento e fio têm seus
+  próprios campos.
+- **Rest machining 2D**: não faz diferença booleana da área residual de uma
+  ferramenta anterior; gera passes locais nos cantos e mantém o passe radial
+  extra (necessário ao teste herdado). Em cavidades (pocket) o rest ainda não
+  foi estendido.
+- **Trace/Engrave**: o “offset 3D” do Trace é deslocamento vertical em Z
+  (`trace_offset`) + compensação lateral XY; não desloca pela normal da
+  superfície 3D ponto a ponto. Engrave continua projetando em Z global para os
+  níveis de profundidade.
+- **Pré-furação**: usa a mesma ferramenta da operação (picadas), não cria uma
+  operação de furação separada com broca própria; aplicada a contorno,
+  cavidade e Adaptive.
+- **Pencil/Sobra 3D completos**: Pencil segue arestas de canto da malha acima
+  do ângulo mínimo (convexas e côncavas, sem separar vale/crista) e Sobra 3D
+  compara drop-cutter da ferramenta atual com a anterior por varredura; não é
+  uma reconstrução volumétrica completa de todas as regiões de sobra.
+
+**Decisões**
+- Arcos usam dois semicírculos por volta para evitar círculo completo ambíguo
+  em controles Fanuc; o simulador/desenho continua vendo segmentos neutros.
+- Scallop variável usa inclinação local por diferenças finitas do drop-cutter,
+  que é conservador e funciona com qualquer malha/ferramenta suportada.
+
+**Como testar**
+- `scripts/test.sh`, `scripts/test_ui.sh`, `scripts/test_gui.sh`; arquivo
+  dedicado `tests/test_p6.py`.
 
 ## Limitações conhecidas (herdadas de `fb845a8`)
 

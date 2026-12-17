@@ -1534,6 +1534,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     last_y = 0.0
     last_z = 0.0
     warnings: list[str] = []
+    rest_corners = 0
 
     def emit_path_pass(path: list[tuple[float, float]], closed: bool, z: float, z_from: float,
                        level_index: int, orientation_sign: float, use_ramp: bool,
@@ -1766,6 +1767,69 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                                use_ramp, use_tabs=use_tabs, tab_top=tab_top)
                 prev_level = z
                 pass_index += 1
+        # P6: rest machining real dos cantos — detecta os cantos do contorno e
+        # acrescenta pequenos laços locais no canto (além do passe radial de
+        # desbaste, mantido por compatibilidade).
+        if closed and rest_machining and rest_tool_diameter > 2.0 * tool_radius + 1e-9:
+            try:
+                cur_corner_path = path_for_offset(rough_offset)
+                rest_r = (rest_tool_diameter - 2.0 * tool_radius) / 2.0
+                rc = max(0.25, min(2.0, rest_r * 0.5))
+                corner_loops: list[list[tuple[float, float]]] = []
+                seen_keys: set[tuple[float, float]] = set()
+                for vx, vy in oriented:
+                    if not cur_corner_path:
+                        continue
+                    ci = min(range(len(cur_corner_path)),
+                             key=lambda k: (cur_corner_path[k][0] - vx) ** 2 + (cur_corner_path[k][1] - vy) ** 2)
+                    cx_p, cy_p = cur_corner_path[ci]
+                    if (round(cx_p, 3), round(cy_p, 3)) in seen_keys:
+                        continue
+                    seen_keys.add((round(cx_p, 3), round(cy_p, 3)))
+                    dx, dy = cx_p - vx, cy_p - vy
+                    dl = math.hypot(dx, dy)
+                    if dl < 1e-9:
+                        # usa a normal do lado como direção livre
+                        dx, dy = 0.0, 0.0
+                        try:
+                            prev_pt = oriented[(oriented.index((vx, vy)) - 1) % len(oriented)]
+                            next_pt = oriented[(oriented.index((vx, vy)) + 1) % len(oriented)]
+                            tx, ty = _unit(next_pt[0] - prev_pt[0], next_pt[1] - prev_pt[1])
+                            dx, dy = ty, -tx
+                            dl = 1.0
+                        except Exception:
+                            dx, dy, dl = 1.0, 0.0, 1.0
+                    ux, uy = dx / dl, dy / dl
+                    tx, ty = -uy, ux
+                    corner_loops.append([
+                        (cx_p, cy_p),
+                        (cx_p + ux * rc + tx * rc, cy_p + uy * rc + ty * rc),
+                        (cx_p + ux * 2.0 * rc, cy_p + uy * 2.0 * rc),
+                        (cx_p + ux * rc - tx * rc, cy_p + uy * rc - ty * rc),
+                        (cx_p, cy_p),
+                    ])
+                for z in levels:
+                    for loop_pts in corner_loops:
+                        sx_c, sy_c = loop_pts[0]
+                        if not initialized:
+                            _add_rapid(moves, sx_c, sy_c, clearance)
+                            initialized = True
+                        _add_rapid(moves, sx_c, sy_c, retract)
+                        if retract > z + 1e-9:
+                            _add_move(moves, "plunge", sx_c, sy_c, z)
+                        prev_c = loop_pts[0]
+                        for qx, qy in loop_pts[1:]:
+                            mv = _mv("cut", qx, qy, z)
+                            mv["corner_rest"] = True
+                            moves.append(mv)
+                            cut_length += math.hypot(qx - prev_c[0], qy - prev_c[1])
+                            prev_c = (qx, qy)
+                        _add_move(moves, "retract", prev_c[0], prev_c[1], retract)
+                        last_x, last_y = prev_c[0], prev_c[1]
+                        last_z = retract
+                rest_corners += len(corner_loops)
+            except ToolpathError:
+                pass
         # Acabamento no fundo (separado dos passes radiais) + passe de mola.
         extra_bottom = bottom_finish_passes + (1 if spring_pass else 0)
         if extra_bottom > 0:
@@ -1802,6 +1866,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         "contour_points": len(chains[0]["points"]) if chains else 0,
         "offset": round(float(rough_offset if chains else 0.0), 4),
         "chains": len(chains),
+        "rest_corners": rest_corners,
         "origin": _origin(ctx),
     }
 
@@ -2031,6 +2096,8 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                         emit_line(a, b, z, first=(line_index == 0 and li == 0))
                         line_index += 1
 
+    tolerance_face = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing_face = int(passes_cfg.get("smoothing", 0) or 0)
     if boundary_mode == "selection":
         geometry = operation.Proxy.get_geometry(operation)
         contour = geometry.get("contour") if isinstance(geometry, dict) else None
@@ -2048,6 +2115,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             pts = [(x - origin_x, y - origin_y) for x, y in chain.get("points", [])]
             if abs(angle_rad) > 1e-12:
                 pts = [_rotate_pt(pt, -angle_rad) for pt in pts]
+            pts = _apply_smoothing(pts, tolerance_face, smoothing_face, True)
             if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
                 warnings.append("Contorno degenerado da fronteira foi ignorado.")
                 continue
@@ -2056,6 +2124,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 ipts = [(x - origin_x, y - origin_y) for x, y in isl]
                 if abs(angle_rad) > 1e-12:
                     ipts = [_rotate_pt(pt, -angle_rad) for pt in ipts]
+                ipts = _apply_smoothing(ipts, tolerance_face, smoothing_face, True)
                 if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
                     loops.append((abs(_signed_area(ipts)), ipts))
         if not loops:
@@ -3049,6 +3118,96 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
 # Dispatcher
 # ---------------------------------------------------------------------------
 
+def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """P6: acrescenta pré-furação (pica-pau) no ponto de entrada antes do percurso."""
+    if not isinstance(result, dict) or not result.get("ok", True) or not result.get("moves"):
+        return result
+    doc = operation.Document
+    setup = getattr(operation, "Setup", None)
+    tool_obj = getattr(operation, "Tool", None)
+    if tool_obj is None:
+        return result
+    try:
+        params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    except Exception:
+        return result
+    passes = params.get("passes", {})
+    if not bool(passes.get("pre_drill_entry", False)):
+        return result
+    try:
+        tool = tool_obj.Proxy.get_tool_data(tool_obj)
+        ctx = stock_context_for_setup(setup)
+        heights = op.resolved_heights(params, ctx, setup)
+    except Exception:
+        return result
+    origin = result.get("origin") or [0.0, 0.0, 0.0]
+    ox, oy = float(origin[0]), float(origin[1])
+    linking = params.get("linking", {})
+    entry = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
+    xy = None
+    if entry.get("mode") in ("absolute", "point"):
+        try:
+            xy = (float(entry.get("x", 0.0)) - ox, float(entry.get("y", 0.0)) - oy)
+        except (TypeError, ValueError):
+            xy = None
+    if xy is None:
+        # sem ponto explícito: usa o primeiro ponto de corte/entrada do percurso
+        for mv in result.get("moves", []):
+            if mv.get("type") in ("cut", "plunge", "ramp", "lead_in"):
+                xy = (float(mv.get("x", 0.0)), float(mv.get("y", 0.0)))
+                break
+    if xy is None:
+        return result
+    x, y = float(xy[0]), float(xy[1])
+    clearance = float(heights["clearance"])
+    retract = float(heights["retract"])
+    feed_z = float(heights["feed"])
+    top = float(heights["top"])
+    bottom = float(heights["bottom"])
+    depth_param = float(passes.get("pre_drill_depth", 0.0) or 0.0)
+    if depth_param > 0.0:
+        target = max(bottom, top - depth_param)
+    else:
+        target = bottom
+    if target >= top - 1e-9:
+        return result
+    max_peck = max(0.5, float(passes.get("max_stepdown", 2.0) or 2.0))
+    max_peck = min(max_peck, 5.0)
+    prefix: list[dict[str, Any]] = []
+    _add_rapid(prefix, x, y, clearance)
+    _add_rapid(prefix, x, y, retract)
+    if retract > feed_z + 1e-9:
+        _add_move(prefix, "plunge", x, y, feed_z)
+    # entrada até o topo em avanço e depois picadas (quebra-cavaco)
+    _add_move(prefix, "plunge", x, y, top)
+    z = top
+    cut_len = 0.0
+    while z > target + 1e-9:
+        z_next = max(target, z - max_peck)
+        _add_move(prefix, "plunge", x, y, z_next)
+        cut_len += z - z_next
+        if z_next > target + 1e-9:
+            # pequeno recuo para quebrar cavaco e volta
+            _add_move(prefix, "retract", x, y, min(retract, z_next + 1.0))
+            _add_move(prefix, "plunge", x, y, z_next)
+        z = z_next
+    _add_move(prefix, "retract", x, y, retract)
+    moves = prefix + list(result.get("moves", []))
+    result = dict(result)
+    result["moves"] = moves
+    result["cut_length"] = round(float(result.get("cut_length", 0.0) or 0.0) + cut_len, 3)
+    result["pre_drill"] = {
+        "x": round(x, 4), "y": round(y, 4), "top": round(top, 4),
+        "bottom": round(target, 4), "tool_diameter": round(float(tool.get("diameter", 0.0)), 4),
+    }
+    warns = list(result.get("warnings", []) or [])
+    warns.append(
+        f"Pré-furação no ponto de entrada ({x:.2f}, {y:.2f}) até Z {target:.2f} com Ø{float(tool.get('diameter', 0.0)):.2f}."
+    )
+    result["warnings"] = warns
+    return result
+
+
 def generate_operation(operation: Any) -> dict[str, Any]:
     """Gera e grava a trajetória na operação; nunca levanta exceção."""
     doc = operation.Document
@@ -3100,6 +3259,9 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             raise ToolpathError(
                 f"A geração de trajetória para “{operations.op_type_label(kind)}” ainda não foi implementada nesta família."
             )
+        if kind in ("mill_adaptive", "mill_pocket_2d", "mill_contour_2d", "mill_chamfer_2d", "mill_slot"):
+            result = apply_pre_drill_entry(operation, result)
+            result["ok"] = True
         if kind.startswith("mill_3d_"):
             try:
                 from .mill3d import base as m3base

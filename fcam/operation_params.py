@@ -203,6 +203,8 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "open_extension_end": 0.0,
         "rest_machining": False,
         "rest_tool_diameter": 0.0,
+        "pre_drill_entry": False,
+        "pre_drill_depth": 0.0,
         "pass_direction": "x",
         "pass_mode": "zigzag",
         "pass_angle": 0.0,
@@ -321,6 +323,7 @@ _FLOAT_FIELDS = {
     ("passes", "open_extension_start"),
     ("passes", "open_extension_end"),
     ("passes", "rest_tool_diameter"),
+    ("passes", "pre_drill_depth"),
     ("passes", "stepover_min"),
     ("passes", "stepover_max"),
     ("passes", "dwell_time"),
@@ -532,6 +535,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     params["passes"]["tabs"] = bool(params["passes"].get("tabs", False))
     params["passes"]["lathe_groove_finish"] = bool(params["passes"].get("lathe_groove_finish", True))
     params["passes"]["rest_machining"] = bool(params["passes"].get("rest_machining", False))
+    params["passes"]["pre_drill_entry"] = bool(params["passes"].get("pre_drill_entry", False))
     params["passes"]["tab_positions"] = str(params["passes"].get("tab_positions", "") or "")
     for group, key in (("geometry", "side"), ("geometry", "direction"), ("geometry", "compensation"),
                        ("geometry", "boundary_mode"), ("geometry", "tool_position"),
@@ -823,6 +827,8 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A extensão final do contorno aberto não pode ser negativa.")
     if float(passes.get("rest_tool_diameter", 0.0)) < 0.0:
         errors.append("O diâmetro da ferramenta anterior (usinagem de sobra) não pode ser negativo.")
+    if float(passes.get("pre_drill_depth", 0.0)) < 0.0:
+        errors.append("A profundidade da pré-furação não pode ser negativa.")
     if float(passes.get("stepover_min", 0.0)) < 0.0:
         errors.append("O passo lateral mínimo não pode ser negativo.")
     if float(passes.get("stepover_max", 0.0)) < 0.0:

@@ -1060,6 +1060,15 @@ class OperationDialog(QtWidgets.QDialog):
         self.rest_tool_diameter_spin = self._spin(0.0, 1000.0, 2, 1.0, " mm")
         self.rest_tool_diameter_spin.setToolTip("Diâmetro da ferramenta anterior (maior) para calcular a sobra.")
         form.addRow("Ø ferramenta anterior", self.rest_tool_diameter_spin)
+        self.pre_drill_entry_check = QtWidgets.QCheckBox("Pré-furar ponto de entrada")
+        self.pre_drill_entry_check.setToolTip(
+            "Antes do percurso, executa pré-furação (picadas) no ponto de entrada escolhido ou no primeiro corte."
+        )
+        self.pre_drill_entry_check.toggled.connect(self._on_changed)
+        form.addRow("", self.pre_drill_entry_check)
+        self.pre_drill_depth_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
+        self.pre_drill_depth_spin.setToolTip("Profundidade da pré-furação abaixo do topo (0 = até o fundo da operação).")
+        form.addRow("Profundidade da pré-furação", self.pre_drill_depth_spin)
         self.bore_diameter_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
         self.bore_diameter_spin.setToolTip("Diâmetro acabado do Bore (0 = diâmetro do furo detectado).")
         form.addRow("Ø do Bore", self.bore_diameter_spin)
@@ -1721,6 +1730,8 @@ class OperationDialog(QtWidgets.QDialog):
         self.open_ext_end_spin.setValue(float(params["passes"].get("open_extension_end", 0.0)))
         self.rest_machining_check.setChecked(bool(params["passes"].get("rest_machining", False)))
         self.rest_tool_diameter_spin.setValue(float(params["passes"].get("rest_tool_diameter", 0.0)))
+        self.pre_drill_entry_check.setChecked(bool(params["passes"].get("pre_drill_entry", False)))
+        self.pre_drill_depth_spin.setValue(float(params["passes"].get("pre_drill_depth", 0.0)))
         self.bore_diameter_spin.setValue(float(params["passes"].get("bore_diameter", 0.0)))
         self.bore_pitch_spin.setValue(float(params["passes"].get("bore_pitch", 1.0)))
         self.bore_depth_spin.setValue(float(params["passes"].get("bore_depth", 0.0)))
@@ -2048,6 +2059,8 @@ class OperationDialog(QtWidgets.QDialog):
                 "open_extension_end": float(self.open_ext_end_spin.value()),
                 "rest_machining": bool(self.rest_machining_check.isChecked()),
                 "rest_tool_diameter": float(self.rest_tool_diameter_spin.value()),
+                "pre_drill_entry": bool(self.pre_drill_entry_check.isChecked()),
+                "pre_drill_depth": float(self.pre_drill_depth_spin.value()),
                 "bore_diameter": float(self.bore_diameter_spin.value()),
                 "bore_pitch": float(self.bore_pitch_spin.value()),
                 "bore_depth": float(self.bore_depth_spin.value()),
@@ -2831,8 +2844,12 @@ class OperationDialog(QtWidgets.QDialog):
         self._set_row_visible(pform, getattr(self, "bottom_finish_passes_spin", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "spring_pass_check", None), is_contour_like or is_pocket)
         self._set_row_visible(pform, getattr(self, "depth_order_combo", None), is_pocket)
-        self._set_row_visible(pform, getattr(self, "tolerance_spin", None), is_contour_like or is_pocket or is_3d)
-        self._set_row_visible(pform, getattr(self, "smoothing_spin", None), is_contour_like or is_pocket)
+        # P6: tolerância e suavização aparecem para todas as estratégias de fresamento.
+        self._set_row_visible(pform, getattr(self, "tolerance_spin", None), not is_lathe)
+        self._set_row_visible(pform, getattr(self, "smoothing_spin", None), not is_lathe)
+        for attr in ("pre_drill_entry_check", "pre_drill_depth_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None),
+                                  is_contour_like or is_pocket or is_adaptive)
         for attr in ("taper_angle_spin", "tabs_check", "tab_mode_combo", "tab_count_spin",
                      "tab_positions_edit", "tab_width_spin", "tab_height_spin", "tab_angle_spin",
                      "tab_shape_combo", "open_ext_start_spin", "open_ext_end_spin",
