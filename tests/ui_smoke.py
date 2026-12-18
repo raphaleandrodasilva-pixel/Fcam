@@ -1529,6 +1529,105 @@ def main_p1_live_selection_and_linking_visibility():
             assert dialog.contour_list.count() == 1 and "Nenhuma" in dialog.contour_list.item(0).text()
             dialog.close()
             app.processEvents()
+            # Adaptive: esconder o editor durante a seleção e acumular
+            # contornos um por vez pelo botão +, sem depender de Ctrl.
+            class AdaptiveSel:
+                def __init__(self):
+                    self.refs = []
+
+                def clearSelection(self):
+                    self.refs = []
+
+                def addSelection(self, _obj, sub):
+                    self.refs.append(str(sub))
+
+                def getSelectionEx(self):
+                    if not self.refs:
+                        return []
+                    return [types.SimpleNamespace(Object=box, SubElementNames=list(self.refs))]
+
+            adaptive_sel = AdaptiveSel()
+            adaptive_gui = types.SimpleNamespace(
+                Selection=adaptive_sel, getMainWindow=lambda: None,
+            )
+            adaptive_dialog = OperationDialog(
+                doc, job, None, initial_kind="mill_adaptive",
+                family="milling", freecad_gui=adaptive_gui,
+            )
+            adaptive_dialog.show()
+            adaptive_dialog.tabs.setCurrentIndex(1)
+            app.processEvents()
+            adaptive_dialog._on_machining_select_clicked()
+            app.processEvents()
+            try:
+                assert adaptive_dialog._live_selecting
+                assert not adaptive_dialog.isVisible()
+                mini = adaptive_dialog._selection_mini
+                assert mini is not None and mini.add_contour_btn.isVisible()
+                assert mini.contours_list.isVisible()
+
+                adaptive_sel.refs = ["Face1"]
+                adaptive_dialog._poll_live_selection()
+                app.processEvents()
+                assert mini.add_contour_btn.isEnabled()
+                assert "Seleção atual" in mini.contours_list.item(0).text()
+                mini.add_contour_btn.click()
+                app.processEvents()
+                assert adaptive_sel.refs == []
+                assert mini.contours_list.count() == 1
+                assert "Contorno 1" in mini.contours_list.item(0).text()
+
+                adaptive_sel.refs = ["Face2"]
+                adaptive_dialog._poll_live_selection()
+                app.processEvents()
+                mini.add_contour_btn.click()
+                app.processEvents()
+                assert mini.contours_list.count() == 2
+                assert mini.remove_contour_btn.isVisible()
+                mini.contours_list.setCurrentRow(0)
+                assert mini.remove_contour_btn.isEnabled()
+                mini.remove_contour_btn.click()
+                app.processEvents()
+                assert mini.contours_list.count() == 1
+                mini.accept_btn.click()
+                app.processEvents()
+                assert adaptive_dialog.isVisible()
+                assert not adaptive_dialog._live_selecting
+                assert adaptive_dialog._contour_refs() == [
+                    ["Bloco", "Face2"],
+                ], adaptive_dialog._contour_refs()
+
+                adaptive_dialog._on_avoid_select_clicked()
+                app.processEvents()
+                assert not adaptive_dialog.isVisible()
+                avoid_mini = adaptive_dialog._selection_mini
+                assert avoid_mini is not None
+                assert avoid_mini.add_contour_btn.text() == "+ Adicionar geometria"
+                adaptive_sel.refs = ["Face3"]
+                adaptive_dialog._poll_live_selection()
+                app.processEvents()
+                avoid_mini.add_contour_btn.click()
+                app.processEvents()
+                assert avoid_mini.contours_list.count() == 1
+                avoid_mini.contours_list.setCurrentRow(0)
+                assert avoid_mini.remove_contour_btn.isEnabled()
+                avoid_mini.remove_contour_btn.click()
+                app.processEvents()
+                assert avoid_mini.contours_list.count() == 0
+                adaptive_sel.refs = ["Face4"]
+                adaptive_dialog._poll_live_selection()
+                app.processEvents()
+                avoid_mini.add_contour_btn.click()
+                app.processEvents()
+                avoid_mini.accept_btn.click()
+                app.processEvents()
+                assert adaptive_dialog.isVisible()
+                assert adaptive_dialog._extra_group_refs("check") == [
+                    ["Bloco", "Face4"],
+                ], adaptive_dialog._extra_group_refs("check")
+            finally:
+                adaptive_dialog.close()
+                app.processEvents()
             # Janela de seleção estilo Fusion/NX: lista contornos/cadeias/faces e
             # devolve lado do corte/limite escolhido.
             from fcam.operation_editor import ContourSelectionBar
@@ -2002,9 +2101,13 @@ def main_tolerance_boundary_open_chain():
             assert ad.title_label.text() == "Adaptive 2D", ad.title_label.text()
             assert ad.windowTitle() == "Fcam — Adaptive 2D", ad.windowTitle()
             assert "Nova operação" in ad.subtitle_label.text()
+            # Adaptive 2D: sem combo de tipo de geometria; seleção direta (Pocket/Contour).
             mkeys = [ad.extra_group_combo.itemData(i) for i in range(ad.extra_group_combo.count())]
-            assert mkeys == ["primary", "cut_area", "wall_geometry", "trim_boundary"], mkeys
+            assert mkeys == ["primary"], mkeys
+            assert not ad.extra_group_combo.isVisible()
+            assert ad._current_machining_group() == "primary"
             assert ad.avoid_geometry_widget.isVisible()
+            assert "protegidas" in ad.avoid_title_label.text().lower()
             assert "Optimal Load" in ad.adaptive_load_spin.toolTip()
             assert not ad.direction_combo.isVisible()
             ad.direction_combo.blockSignals(True)
@@ -2012,15 +2115,15 @@ def main_tolerance_boundary_open_chain():
             ad.direction_combo.blockSignals(False)
             assert ad._collect_params()["geometry"]["direction"] == "climb"
             assert "concordante" in ad._geometry_help_text().lower()
-            ad._apply_selected_contour_refs([["Placa", "Face1"]], group="cut_area")
+            ad._apply_selected_contour_refs([["Placa", "Face1"]], group="primary")
             ad._apply_selected_contour_refs([["Placa", "Face2"]], group="check")
             app.processEvents()
             mach_txt = " | ".join(ad.extra_geometry_list.item(i).text()
                                   for i in range(ad.extra_geometry_list.count()))
             avoid_txt = " | ".join(ad.avoid_geometry_list.item(i).text()
                                    for i in range(ad.avoid_geometry_list.count()))
-            assert "Cut Area" in mach_txt and "Check" not in mach_txt, mach_txt
-            assert "Check" in avoid_txt and "Placa" in avoid_txt and "Cut Area" not in avoid_txt, avoid_txt
+            assert "Pocket / Contour" in mach_txt and "Check" not in mach_txt, mach_txt
+            assert "Check" in avoid_txt and "Placa" in avoid_txt, avoid_txt
             # Instruções específicas do Adaptive conforme o lado da boundary.
             ad._select_target = "contour"
             ad.boundary_side_combo.setCurrentIndex(ad.boundary_side_combo.findData("inside"))
@@ -2040,8 +2143,8 @@ def main_tolerance_boundary_open_chain():
             bar_a = ContourSelectionBar(
                 doc, [], parent=None,
                 freecad_gui=types.SimpleNamespace(Selection=None, getMainWindow=lambda: None),
-                kind="mill_adaptive", title="Selecionar Cut Area",
-                options={"group": "cut_area", "boundary_side": "inside", "direction": "climb",
+                kind="mill_adaptive", title="Selecionar geometria",
+                options={"group": "primary", "boundary_side": "inside", "direction": "climb",
                          "extra_groups": True, "auto_walls": True},
             )
             bar_a.show(); app.processEvents()
@@ -2050,7 +2153,7 @@ def main_tolerance_boundary_open_chain():
             assert bar_a.boundary_side_combo is None and bar_a.boundary_mode_combo is None
             assert bar_a.tool_position_combo is None
             _ra = bar_a.selected_result()
-            assert _ra["group"] == "cut_area" and "side" not in _ra and "boundary_side" not in _ra
+            assert _ra["group"] == "primary" and "side" not in _ra and "boundary_side" not in _ra
             bar_a.close(); app.processEvents()
         finally:
             ad.close(); app.processEvents()
