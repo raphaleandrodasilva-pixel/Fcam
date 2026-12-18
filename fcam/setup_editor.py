@@ -700,7 +700,7 @@ class SetupDialog(QtWidgets.QDialog):
     def _build_setup_tab(self) -> None:
         page = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(8, 4, 8, 4)
         form = self._new_form()
 
         self.name_edit = self._line_edit("Ex.: Setup 1 — face superior")
@@ -743,14 +743,17 @@ class SetupDialog(QtWidgets.QDialog):
         form.addRow("Fixação", self.fixture_edit)
 
         wcs_group = QtWidgets.QGroupBox("Sistema de coordenadas da peça (WCS)")
+        wcs_group.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Minimum)
+        self.wcs_group = wcs_group
         wcs_form = self._new_form()
-        wcs_form.setContentsMargins(8, 12, 8, 8)
+        wcs_form.setContentsMargins(10, 12, 10, 10)
+        wcs_form.setVerticalSpacing(7)
         self.wcs_name_combo = QtWidgets.QComboBox()
         self.wcs_name_combo.setEditable(True)
         for name in ("G54", "G55", "G56", "G57", "G58", "G59"):
             self.wcs_name_combo.addItem(name)
         self.wcs_name_combo.currentTextChanged.connect(self._on_changed)
-        wcs_form.addRow("Offset de trabalho", self.wcs_name_combo)
+        wcs_form.addRow("Offset", self.wcs_name_combo)
         self.origin_point_combo = QtWidgets.QComboBox()
         self.origin_point_combo.addItem("Personalizado", "custom")
         self.origin_point_combo.setToolTip(
@@ -759,11 +762,12 @@ class SetupDialog(QtWidgets.QDialog):
         self.origin_point_combo.currentIndexChanged.connect(self._on_origin_combo_changed)
         wcs_form.addRow("Ponto de origem", self.origin_point_combo)
         origin_row = QtWidgets.QHBoxLayout()
-        origin_row.setSpacing(6)
+        origin_row.setSpacing(4)
         self.wcs_x = self._spin(-100000.0, 100000.0, 2, 1.0)
         self.wcs_y = self._spin(-100000.0, 100000.0, 2, 1.0)
         self.wcs_z = self._spin(-100000.0, 100000.0, 2, 1.0)
         for widget in (self.wcs_x, self.wcs_y, self.wcs_z):
+            widget.setMinimumWidth(64)
             widget.valueChanged.disconnect(self._on_changed)
             widget.valueChanged.connect(self._on_origin_spin_changed)
         for label, widget in (("X", self.wcs_x), ("Y", self.wcs_y), ("Z", self.wcs_z)):
@@ -771,19 +775,20 @@ class SetupDialog(QtWidgets.QDialog):
             origin_row.addWidget(widget, 1)
         wcs_form.addRow("Origem (mm)", origin_row)
         rot_row = QtWidgets.QHBoxLayout()
-        rot_row.setSpacing(6)
+        rot_row.setSpacing(4)
         self.wcs_rx = self._spin(-360.0, 360.0, 2, 1.0, "°")
         self.wcs_ry = self._spin(-360.0, 360.0, 2, 1.0, "°")
         self.wcs_rz = self._spin(-360.0, 360.0, 2, 1.0, "°")
         for widget in (self.wcs_rx, self.wcs_ry, self.wcs_rz):
+            widget.setMinimumWidth(64)
             widget.setToolTip("Rotação do WCS em torno do eixo global do modelo (graus).")
             widget.valueChanged.connect(self._on_changed)
         for label, widget in (("X", self.wcs_rx), ("Y", self.wcs_ry), ("Z", self.wcs_rz)):
             rot_row.addWidget(QtWidgets.QLabel(label))
             rot_row.addWidget(widget, 1)
-        wcs_form.addRow("Rotação (graus)", rot_row)
+        wcs_form.addRow("Rotação (°)", rot_row)
         align_row = QtWidgets.QHBoxLayout()
-        align_row.setSpacing(6)
+        align_row.setSpacing(4)
         self.wcs_reset_btn = QtWidgets.QPushButton("Zerar rotação")
         self.wcs_reset_btn.setToolTip("Volta o WCS alinhado aos eixos X/Y/Z do modelo.")
         self.wcs_reset_btn.clicked.connect(self._reset_wcs_rotation)
@@ -793,17 +798,18 @@ class SetupDialog(QtWidgets.QDialog):
         self.wcs_align_x_btn = QtWidgets.QPushButton("X à aresta…")
         self.wcs_align_x_btn.setToolTip("Alinha o eixo X do WCS à direção da aresta selecionada (giro em Z).")
         self.wcs_align_x_btn.clicked.connect(self._align_wcs_x_to_selected_edge)
-        align_row.addWidget(self.wcs_reset_btn)
-        align_row.addWidget(self.wcs_align_z_btn)
-        align_row.addWidget(self.wcs_align_x_btn)
+        for btn in (self.wcs_reset_btn, self.wcs_align_z_btn, self.wcs_align_x_btn):
+            btn.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            btn.setMinimumHeight(26)
+            align_row.addWidget(btn, 1)
         wcs_form.addRow("Alinhar", align_row)
         hint = QtWidgets.QLabel(
-            "Clique em um ponto branco do bloco ou escolha na lista. Topo do estoque em Z=0 e centro do topo em X=Y=0; "
-            "as setas mostram X (vermelho), Y (verde) e Z (azul). A rotação inclina o WCS para peças/faces inclinadas "
-            "(compensada no pós Fanuc nativo; perfis sem suporte bloqueiam)."
+            "Topo do estoque em Z=0 e centro em X=Y=0. A rotação orienta o WCS para faces inclinadas "
+            "(compensada no pós Fanuc; perfis sem suporte bloqueiam)."
         )
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
+        hint.setMinimumHeight(30)
         wcs_form.addRow(hint)
         wcs_group.setLayout(wcs_form)
         form.addRow(wcs_group)
@@ -859,7 +865,12 @@ class SetupDialog(QtWidgets.QDialog):
 
         layout.addLayout(form)
         layout.addStretch(1)
-        self.tabs.addTab(page, "Setup")
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(page)
+        self.tabs.addTab(scroll, "Setup")
 
     def _build_stock_tab(self) -> None:
         page = QtWidgets.QWidget()

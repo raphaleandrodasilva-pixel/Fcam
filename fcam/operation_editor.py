@@ -653,6 +653,61 @@ class _PreviewOperation:
         self.StatusMessage = ""
 
 
+class _ContourDirectionWidget(QtWidgets.QWidget):
+    """Linha da lista de contornos com indicador de sentido clicável para inverter."""
+
+    def __init__(self, text: str, item: Any, list_widget: Any, on_invert: Any, *, foreground: Any = None):
+        super().__init__()
+        self._item = item
+        self._list = list_widget
+        self._on_invert = on_invert
+        self.setStyleSheet("background: transparent;")
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(4, 1, 4, 1)
+        row.setSpacing(8)
+        self.label = QtWidgets.QLabel(text)
+        self.label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
+        self.label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
+        if foreground is not None:
+            self.label.setStyleSheet(f"color:{foreground.name()};")
+        row.addWidget(self.label, 1)
+        self.invert_btn = QtWidgets.QToolButton()
+        self.invert_btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        self.invert_btn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.invert_btn.setStyleSheet(
+            "QToolButton { color:#0B5FB8; background:#F2F7FD; border:1px solid #B9D4F3;"
+            " border-radius:5px; padding:2px 8px; font-weight:700; font-size:11px; }"
+            "QToolButton:hover { background:#DFECFB; border-color:#7FB2EE; }"
+        )
+        self.invert_btn.clicked.connect(self._on_invert_clicked)
+        row.addWidget(self.invert_btn)
+
+    def set_direction(self, cw: bool, side_label: str, direction_label: str) -> None:
+        self.invert_btn.setText("↻ horário" if cw else "↺ anti-horário")
+        self.invert_btn.setToolTip(
+            f"Lado: {side_label} · Sentido: {direction_label}. Clique para inverter o sentido do contorno."
+        )
+
+    def _on_invert_clicked(self) -> None:
+        try:
+            if self._list is not None and self._item is not None:
+                self._list.setCurrentItem(self._item)
+        except Exception:
+            pass
+        try:
+            self._on_invert()
+        except Exception:
+            pass
+
+    def mousePressEvent(self, event: Any) -> None:  # noqa: N802
+        try:
+            if self._list is not None and self._item is not None:
+                self._list.setCurrentItem(self._item)
+        except Exception:
+            pass
+        super().mousePressEvent(event)
+
+
 class OperationDialog(QtWidgets.QDialog):
     """Cria ou edita uma operação de fresamento com prévia e validação ao vivo."""
 
@@ -1447,22 +1502,10 @@ class OperationDialog(QtWidgets.QDialog):
         self.same_diameter_check.toggled.connect(self._on_same_diameter_toggled)
         layout.addWidget(self.same_diameter_check)
 
-        self.arrow_row_widget = QtWidgets.QWidget()
-        arrow_row = QtWidgets.QHBoxLayout(self.arrow_row_widget)
-        arrow_row.setContentsMargins(12, 2, 12, 2)
-        arrow_row.setSpacing(8)
-        arrow_row.addWidget(QtWidgets.QLabel("Seta do contorno (lado e sentido)"))
-        self.direction_arrow_btn = QtWidgets.QToolButton()
-        self.direction_arrow_btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
-        self.direction_arrow_btn.setStyleSheet(
-            "QToolButton { font-size: 14px; font-weight: 700; color: #0B6FD6; "
-            "background:#FFFFFF; border:1px solid #C5D0DD; border-radius:6px; padding:5px 10px; }"
-        )
-        self.direction_arrow_btn.setToolTip("Mostra o lado e o sentido de corte; clique para inverter o sentido.")
-        self.direction_arrow_btn.clicked.connect(self._on_toggle_direction_arrow)
-        arrow_row.addWidget(self.direction_arrow_btn)
-        arrow_row.addStretch(1)
-        layout.addWidget(self.arrow_row_widget)
+        # O sentido/lado do contorno fica dentro da lista de contornos; não há
+        # mais uma linha separada de "Seta do contorno".
+        self.arrow_row_widget = None
+        self.direction_arrow_btn = None
 
         self.diameter_filter_widget = QtWidgets.QWidget()
         filter_layout = QtWidgets.QHBoxLayout(self.diameter_filter_widget)
@@ -4022,6 +4065,63 @@ class OperationDialog(QtWidgets.QDialog):
         nm = str(getattr(obj, "Label", obj_name))
         return (nm if sub == "Sketch" else f"{nm}  ·  {sub}"), True
 
+    def _contour_direction_kinds(self) -> bool:
+        kind = self._kind()
+        return kind in (
+            "mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_pocket_2d",
+            "mill_adaptive", "mill_trace", "mill_engrave",
+        ) or kind.startswith("wire_")
+
+    def _contour_direction_labels(self) -> tuple[bool, str, str]:
+        kind = self._kind()
+        if kind in ("mill_pocket_2d", "mill_adaptive"):
+            side_label = op.BOUNDARY_SIDES.get(str(self.boundary_side_combo.currentData() or "inside"), "?")
+        else:
+            side_label = op.SIDES.get(str(self.side_combo.currentData() or "outside"), "?")
+        direction_label = (
+            "Concordante (fixo)" if kind == "mill_adaptive"
+            else op.DIRECTIONS.get(str(self.direction_combo.currentData() or "climb"), "?")
+        )
+        return self._contour_rotation_clockwise(), side_label, direction_label
+
+    def _attach_contour_direction_widget(self, list_w: Any, item: Any, text: str,
+                                         foreground: Any = None) -> None:
+        if not self._contour_direction_kinds():
+            return
+        widget = _ContourDirectionWidget(text, item, list_w, self._invert_contour_direction,
+                                         foreground=foreground)
+        cw, side_label, direction_label = self._contour_direction_labels()
+        widget.set_direction(cw, side_label, direction_label)
+        item.setSizeHint(QtCore.QSize(0, 31))
+        list_w.setItemWidget(item, widget)
+
+    def _refresh_contour_direction_widgets(self) -> None:
+        if not hasattr(self, "extra_geometry_list") or not self._contour_direction_kinds():
+            return
+        cw, side_label, direction_label = self._contour_direction_labels()
+        for i in range(self.extra_geometry_list.count()):
+            item = self.extra_geometry_list.item(i)
+            widget = self.extra_geometry_list.itemWidget(item)
+            if isinstance(widget, _ContourDirectionWidget):
+                widget.set_direction(cw, side_label, direction_label)
+
+    def _invert_contour_direction(self) -> None:
+        if self._loading:
+            return
+        current = str(self.direction_combo.currentData() or "climb")
+        if self._kind() == "mill_adaptive":
+            current_side = str(self.boundary_side_combo.currentData() or "inside")
+            new_side = "outside" if current_side == "inside" else "inside"
+            self.boundary_side_combo.blockSignals(True)
+            self.boundary_side_combo.setCurrentIndex(max(0, self.boundary_side_combo.findData(new_side)))
+            self.boundary_side_combo.blockSignals(False)
+        else:
+            new_value = "conventional" if current == "climb" else "climb"
+            self._set_combo(self.direction_combo, new_value)
+        self._refresh_contour_direction_widgets()
+        self._update_arrow_button()
+        self._on_changed()
+
     def _refresh_geometry_list(self) -> None:
         self._fill_machining_geometry_list()
         self._fill_avoid_geometry_list()
@@ -4089,6 +4189,8 @@ class OperationDialog(QtWidgets.QDialog):
                 item.setForeground(QtGui.QColor("#C0273A"))
             item.setData(QtCore.Qt.UserRole, ("primary", idx, [ref[0], ref[1]]))
             list_w.addItem(item)
+            self._attach_contour_direction_widget(list_w, item, f"Principal: {target}",
+                                                  QtGui.QColor("#C0273A") if not ok else None)
             count += 1
         # Geometrias extras de usinagem (Cut Area / Paredes / Trim); Check fica no outro cartão.
         for key in MACHINING_EXTRA_KEYS:
@@ -4103,6 +4205,8 @@ class OperationDialog(QtWidgets.QDialog):
                     item.setForeground(QtGui.QColor("#C0273A"))
                 item.setData(QtCore.Qt.UserRole, (key, idx, [ref[0], ref[1]]))
                 list_w.addItem(item)
+                self._attach_contour_direction_widget(list_w, item, f"{short}: {target}",
+                                                      QtGui.QColor("#C0273A") if not ok else None)
                 count += 1
             if auto and not refs:
                 item = QtWidgets.QListWidgetItem(f"{short}: automáticas (use Cut Area)")
@@ -4497,40 +4601,11 @@ class OperationDialog(QtWidgets.QDialog):
         return False
 
     def _update_arrow_button(self) -> None:
-        if not hasattr(self, "direction_arrow_btn"):
-            return
-        kind = self._kind()
-        visible = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_pocket_2d",
-                           "mill_adaptive")
-        if hasattr(self, "arrow_row_widget"):
-            self.arrow_row_widget.setVisible(visible)
-        if not visible:
-            return
-        if kind in ("mill_pocket_2d", "mill_adaptive"):
-            side_label = op.BOUNDARY_SIDES.get(str(self.boundary_side_combo.currentData() or "inside"), "?")
-        else:
-            side_label = op.SIDES.get(str(self.side_combo.currentData() or "outside"), "?")
-        direction_label = (
-            "Concordante (fixo)" if kind == "mill_adaptive"
-            else op.DIRECTIONS.get(str(self.direction_combo.currentData() or "climb"), "?")
-        )
-        cw = self._contour_rotation_clockwise()
-        self.direction_arrow_btn.setText(
-            f"{side_label} · {'↻ horário' if cw else '↺ anti-horário'}"
-        )
-        self.direction_arrow_btn.setToolTip(
-            f"Lado: {side_label} · Sentido: {direction_label} → {'horário' if cw else 'anti-horário'}. "
-            "Clique para inverter o sentido de corte (também mostrado no viewport)."
-        )
+        """Atualiza o sentido exibido nos itens da lista de contornos."""
+        self._refresh_contour_direction_widgets()
 
     def _on_toggle_direction_arrow(self) -> None:
-        if self._loading:
-            return
-        current = str(self.direction_combo.currentData())
-        new_value = "conventional" if current == "climb" else "climb"
-        self._set_combo(self.direction_combo, new_value)
-        self._update_arrow_button()
-        self._on_changed()
+        self._invert_contour_direction()
 
     def _on_simulate(self) -> None:
         op_obj = self._op

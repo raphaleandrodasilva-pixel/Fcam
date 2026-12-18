@@ -105,33 +105,74 @@ def _remove_entry(entry: dict[str, Any]) -> None:
         pass
 
 
+_CLEANING_PREVIEWS = False
+
+
 def _cleanup_orphan_previews(doc: Any) -> None:
     """Remove pastas Trajetória que não estão ligadas a nenhuma operação.
 
     Limpa duplicatas criadas por versões anteriores (quando a remoção da
     prévia antiga falhava) sem tocar nas prévias válidas de outras operações.
     """
+    global _CLEANING_PREVIEWS
+    if _CLEANING_PREVIEWS or doc is None:
+        return
+    _CLEANING_PREVIEWS = True
     try:
         referenced = set()
-        for obj in doc.Objects:
-            preview = getattr(obj, "PreviewGroup", None)
-            if preview is not None:
-                referenced.add(preview.Name)
         for obj in list(doc.Objects):
-            if str(getattr(obj, "TypeId", "")) != "App::DocumentObjectGroup":
+            try:
+                preview = getattr(obj, "PreviewGroup", None)
+                if preview is not None:
+                    referenced.add(preview.Name)
+            except Exception:
+                pass
+        for obj in list(doc.Objects):
+            try:
+                if str(getattr(obj, "TypeId", "")) != "App::DocumentObjectGroup":
+                    continue
+                label = str(getattr(obj, "Label", ""))
+                if not (label.startswith("Trajetória") or label.startswith("Trajetoria")):
+                    continue
+                if obj.Name in referenced:
+                    continue
+                for child in list(getattr(obj, "Group", []) or []):
+                    cname = str(getattr(child, "Name", "") or "")
+                    if cname and doc.getObject(cname) is not None:
+                        doc.removeObject(cname)
+                oname = str(getattr(obj, "Name", "") or "")
+                if oname and doc.getObject(oname) is not None:
+                    doc.removeObject(oname)
+            except Exception:
                 continue
-            label = str(getattr(obj, "Label", ""))
-            if not (label.startswith("Trajetória") or label.startswith("Trajetoria")):
-                continue
-            if obj.Name in referenced:
-                continue
-            for child in list(getattr(obj, "Group", []) or []):
-                if doc.getObject(child.Name) is not None:
-                    doc.removeObject(child.Name)
-            if doc.getObject(obj.Name) is not None:
-                doc.removeObject(obj.Name)
     except Exception:
         pass
+    finally:
+        _CLEANING_PREVIEWS = False
+
+
+def schedule_orphan_preview_cleanup(doc: Any) -> None:
+    """Agenda a limpeza de pastas Trajetória órfãs após operações nativas da árvore."""
+    if doc is None:
+        return
+    try:
+        from PySide6 import QtCore  # type: ignore
+    except Exception:
+        try:
+            from PySide2 import QtCore  # type: ignore
+        except Exception:
+            try:
+                _cleanup_orphan_previews(doc)
+            except Exception:
+                pass
+            return
+    try:
+        QtCore.QTimer.singleShot(0, lambda d=doc: _cleanup_orphan_previews(d))
+    except Exception:
+        try:
+            _cleanup_orphan_previews(doc)
+        except Exception:
+            pass
 
 
 def _drop_old_preview(doc: Any, operation: Any) -> None:

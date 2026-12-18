@@ -121,7 +121,9 @@ limitação):
 - **Interface limpa:** tooltips claros de alto contraste independentes do tema,
   ajuda contextual oculta (`?`) no lugar dos textos tutoriais fixos da aba
   Geometria, prévia 3D temporária da ferramenta ao selecioná-la na árvore e
-  indicador visual de lado/sentido (setas, offset e início/fim) em contornos.
+  indicador visual de lado/sentido (setas, offset e início/fim) em contornos;
+  cada item da lista de contornos exibe ↻ horário / ↺ anti-horário e permite
+  inverter o sentido com um clique.
 - **Verificar posição e simulação:** clique nas linhas do percurso funciona
   com o viewport focado ou não, setas ←/→ e Esc funcionam, e a varredura de
   colisão usa amostragem adaptativa com cache de poses para percursos longos.

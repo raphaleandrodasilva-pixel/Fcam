@@ -100,6 +100,10 @@ class FcamJob:
     def onDocumentRestored(self, obj: Any) -> None:
         obj.Proxy = self
         self._ensure_props(obj)
+        try:
+            normalize_operation_setups(obj)
+        except Exception:
+            pass
 
     def __getstate__(self) -> dict[str, Any]:
         return {}
@@ -858,6 +862,18 @@ class FcamJobViewProvider(_BaseViewProvider):
     def __init__(self, vobj: Any | None = None):
         super().__init__(vobj, icon="fcam_job")
 
+    def attach(self, vobj: Any) -> None:
+        super().attach(vobj)
+        try:
+            normalize_operation_setups(self.Object)
+        except Exception:
+            pass
+        try:
+            from . import viewport as _vp
+            _vp.schedule_orphan_preview_cleanup(getattr(self.Object, "Document", None))
+        except Exception:
+            pass
+
     def claimChildren(self) -> list[Any]:
         group = list(getattr(self.Object, "Group", None) or [])
         # As pastas de ferramentas pertencem visualmente aos seus setups e as
@@ -1332,6 +1348,27 @@ class FcamOperationViewProvider(_BaseViewProvider):
     def updateData(self, fp: Any, prop: str) -> None:
         return None
 
+    def detach(self, vobj: Any) -> None:
+        try:
+            obj = self.Object
+            if obj is not None:
+                from . import viewport as _vp
+                _vp.clear_toolpath(obj)
+        except Exception:
+            pass
+
+    def onDelete(self, vobj: Any) -> None:  # FreeCAD chama ao remover o objeto
+        try:
+            obj = self.Object
+            if obj is not None:
+                from . import viewport as _vp
+                _vp.clear_toolpath(obj)
+                doc = getattr(obj, "Document", None)
+                if doc is not None:
+                    _vp.schedule_orphan_preview_cleanup(doc)
+        except Exception:
+            pass
+
     def onChanged(self, vobj: Any, prop: str) -> None:
         # O olho da operação na árvore mostra/oculta diretamente a Trajetória.
         if prop == "Visibility" and self.Object is not None:
@@ -1515,6 +1552,46 @@ def _folder_setup(folder: Any, job_or_group: Any = None) -> Any:
 
 def _is_operation(obj: Any) -> bool:
     return hasattr(obj, "Kind") and hasattr(obj, "ParametersJson")
+
+
+def normalize_operation_setups(job: Any) -> None:
+    """Garante Setup em operações antigas/sem vínculo para aparecerem dentro do Setup."""
+    try:
+        setups = job_setups(job)
+        if not setups:
+            return
+        ops = job_operations(job)
+        active = getattr(job, "ActiveSetup", None)
+        for op in ops:
+            try:
+                if getattr(op, "Setup", None) is not None:
+                    continue
+                family = operations.op_family(str(getattr(op, "Kind", "") or ""))
+                chosen = None
+                if active is not None and setup_compatible(active, family):
+                    chosen = active
+                else:
+                    compatible = [s for s in setups if setup_compatible(s, family)]
+                    chosen = compatible[0] if compatible else active or setups[0]
+                if chosen is not None:
+                    op.Setup = chosen
+            except Exception:
+                continue
+        # Atualiza as listas de claimChildren da árvore.
+        try:
+            doc = getattr(job, "Document", None)
+            if doc is not None and App.GuiUp:
+                for obj in doc.Objects:
+                    vo = getattr(obj, "ViewObject", None)
+                    if vo is not None:
+                        try:
+                            vo.update()
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+    except Exception:
+        pass
 
 
 def find_job(doc: Any) -> Any | None:
@@ -1985,3 +2062,73 @@ def delete_operation(operation: Any) -> bool:
     except Exception:
         return False
     return False
+
+# ---------------------------------------------------------------------------
+# Observador global: qualquer exclusão de operação (inclusive Delete nativo da
+# árvore) limpa as pastas Trajetória órfãs no próximo ciclo de eventos.
+# ---------------------------------------------------------------------------
+_DELETION_OBSERVER = None
+
+
+class _FcamDocumentCleanupObserver:
+    def _on_removed(self, *args: Any) -> None:
+        try:
+            obj = args[0] if args else None
+            doc = getattr(obj, "Document", None) if obj is not None else None
+            if doc is None:
+                return
+            try:
+                from . import viewport as _vp
+                if obj is not None and _is_operation(obj):
+                    try:
+                        _vp.clear_toolpath(obj)
+                    except Exception:
+                        pass
+                _vp.schedule_orphan_preview_cleanup(doc)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def slotDeletedObject(self, *args: Any) -> None:
+        self._on_removed(*args)
+
+    def slotRemovedObject(self, *args: Any) -> None:
+        self._on_removed(*args)
+
+    # Métodos exigidos pelo contrato de DocumentObserver (no-op)
+    def slotCreatedObject(self, *args: Any) -> None:
+        return None
+
+    def slotChangedObject(self, *args: Any) -> None:
+        return None
+
+    def slotRelabelObject(self, *args: Any) -> None:
+        return None
+
+    def slotActivatedObject(self, *args: Any) -> None:
+        return None
+
+    def slotStartRecompute(self, *args: Any) -> None:
+        return None
+
+    def slotFinishRecompute(self, *args: Any) -> None:
+        return None
+
+
+def install_document_cleanup_observer() -> None:
+    global _DELETION_OBSERVER
+    if _DELETION_OBSERVER is not None:
+        return
+    try:
+        obs = _FcamDocumentCleanupObserver()
+        App.addDocumentObserver(obs)
+        _DELETION_OBSERVER = obs
+    except Exception:
+        _DELETION_OBSERVER = None
+
+
+try:
+    install_document_cleanup_observer()
+except Exception:
+    pass

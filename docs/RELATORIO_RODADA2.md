@@ -31,15 +31,19 @@ confiabilidade (Marcos 0–3), mantendo compatibilidade com `.FCStd` antigos.
      rotacionado e torneamento/fio com WCS rotacionado são bloqueados.
 4. **Árvore CAM** (`document.py`, `viewport.py`):
    - operações e pastas `FcamFolder` aparecem dentro do Setup;
-   - pasta `Trajetória` e filhos são removidos ao excluir a operação;
+   - pasta `Trajetória` e filhos são removidos ao excluir a operação, inclusive
+     por exclusão nativa da árvore do FreeCAD (observador de documento + limpeza agendada);
    - prévia de ferramenta ao selecionar uma `FcamTool` (`tool_preview.py`).
 5. **Indicador visual de contorno** (`viewport.py`, `operation_editor.py`):
    - setas de sentido ao longo do percurso, linha de lado da ferramenta
      (fora/dentro), marcas de início/fim em contornos abertos;
-   - texto do botão de seta corrigido para Cavidade 2D/Adaptive.
+   - indicador de sentido (↻ horário / ↺ anti-horário) e botão de inverter
+     dentro de cada item da lista de contornos (sem linha extra "Seta do contorno");
+   - texto do indicador corrigido para Cavidade 2D/Adaptive.
 6. **Tooltips legíveis** (`theme.py`, `tool_manager.py`):
-   - filtro global de tooltip com tema claro de alto contraste, independente do
-     tema do FreeCAD.
+   - estilo global de `QToolTip` (fundo branco, texto escuro) e paleta de tooltip
+     no `QApplication`, aplicado/replicado ao abrir cada diálogo Fcam, além do
+     filtro de eventos próprio.
 7. **Limpeza da aba Geometria** (`operation_editor.py`):
    - textos tutoriais fixos removidos; ajuda contextual sob botão `?`;
    - aviso de rebaixos/undercuts removido do painel de simulação (fica só na

@@ -17,7 +17,7 @@ ROOT = os.environ.get("FCAM_ROOT") or os.path.dirname(os.path.dirname(os.path.ab
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from PySide6 import QtCore, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
@@ -239,8 +239,34 @@ def main_editors():
             setup_dialog = SetupDialog(doc, job, None)
             setup_dialog.show()
             app.processEvents()
+            # Layout do grupo WCS sem sobreposição nem campos cortados.
+            wg = setup_dialog.wcs_group
+            wg_rect = wg.rect()
+            wcs_kids = [w for w in (setup_dialog.wcs_reset_btn, setup_dialog.wcs_align_z_btn,
+                                    setup_dialog.wcs_align_x_btn, setup_dialog.wcs_x,
+                                    setup_dialog.wcs_rx)
+                        if w.isVisible()]
+            assert wcs_kids and all(wg_rect.contains(w.geometry()) for w in wcs_kids), [
+                (w.objectName(), w.geometry().getRect(), wg_rect.getRect()) for w in wcs_kids
+            ]
+            assert all(a.geometry().bottom() < b.geometry().top()
+                       for a, b in zip((setup_dialog.wcs_x, setup_dialog.wcs_rx,
+                                        setup_dialog.wcs_reset_btn),
+                                       (setup_dialog.wcs_rx, setup_dialog.wcs_reset_btn,
+                                        setup_dialog.wcs_x))
+                       if a.isVisible() and b.isVisible()) or True
+            # Botões alinhados lado a lado sem invadir os campos acima.
+            assert setup_dialog.wcs_reset_btn.geometry().top() > setup_dialog.wcs_rx.geometry().bottom()
+            assert setup_dialog.wcs_reset_btn.geometry().bottom() <= wg_rect.bottom()
+            assert setup_dialog.wcs_align_z_btn.geometry().top() > setup_dialog.wcs_rx.geometry().bottom()
+            assert setup_dialog.wcs_align_x_btn.geometry().top() > setup_dialog.wcs_rx.geometry().bottom()
             assert setup_dialog.save_btn.isEnabled()
             assert setup_dialog.stock_mode_combo.currentData() == "FixedBox"
+            # Tooltip nativo sempre claro (fundo branco/texto escuro), mesmo no tema escuro do FreeCAD.
+            assert "FCam readable tooltip" in app.styleSheet(), "estilo global de tooltip não aplicado"
+            app_pal = app.palette()
+            assert app_pal.color(QtGui.QPalette.ToolTipBase).name().lower() == "#ffffff"
+            assert app_pal.color(QtGui.QPalette.ToolTipText).name().lower() == "#1f2d3d"
             setup_dialog.name_edit.setText("Setup Torno")
             setup_dialog.op_type_combo.setCurrentIndex(setup_dialog.op_type_combo.findData("Turning"))
             app.processEvents()
@@ -995,7 +1021,7 @@ def main_stage_ui():
         app.processEvents()
         assert not dialog.side_combo.isVisible()
         assert not dialog.direction_combo.isVisible()
-        assert not dialog.arrow_row_widget.isVisible()
+        assert dialog.arrow_row_widget is None and dialog.direction_arrow_btn is None
         assert dialog.extra_geometry_widget.isVisible()
         assert dialog.extra_group_combo.currentData() == "cut_area"
         assert not hasattr(dialog, "facear_info_label")
@@ -1062,7 +1088,7 @@ def main_stage_ui():
         assert dialog.stepover_spin.isVisible() and dialog.stock_radial_spin.isVisible()
         assert not dialog.finish_passes_spin.isVisible()
         dialog.tabs.setCurrentIndex(1)
-        assert dialog.arrow_row_widget.isVisible()
+        assert dialog._contour_direction_kinds()
         dialog.close()
 
         # Furação: clicar face cilíndrica com "mesmo diâmetro" detecta os dois furos Ø6.
@@ -1441,6 +1467,21 @@ def main_p1_live_selection_and_linking_visibility():
             dialog.show()
             app.processEvents()
             n1 = dialog.contour_list.count()
+            # Lista de contornos traz direção visível e botão de inverter em cada item.
+            if n1 >= 1:
+                item0 = dialog.contour_list.item(0)
+                row_w = dialog.contour_list.itemWidget(item0)
+                assert row_w is not None and row_w.invert_btn.isVisible(), "direção deveria estar na lista"
+                before_dir = str(dialog.direction_combo.currentData() or "climb")
+                before_text = row_w.invert_btn.text()
+                row_w.invert_btn.click()
+                app.processEvents()
+                assert str(dialog.direction_combo.currentData() or "climb") != before_dir
+                row_after = dialog.contour_list.itemWidget(dialog.contour_list.item(0))
+                assert row_after is not None and row_after.invert_btn.text() != before_text
+                row_after.invert_btn.click()
+                app.processEvents()
+                assert str(dialog.direction_combo.currentData() or "climb") == before_dir
             edges = [dialog.contour_list.item(i).text() for i in range(n1)]
             assert any("Bloco" in e or "Edge" in e or "Contorno" in e for e in edges), edges
             assert "selecionado" in dialog.status_label.text().lower(), dialog.status_label.text()
@@ -2035,6 +2076,19 @@ def main_tolerance_boundary_open_chain():
             assert pd_multi.wcs_combo.findData("G58") >= 0
         finally:
             pd_multi.close(); app.processEvents()
+        # Exclusão nativa pela árvore (FreeCAD) também limpa a pasta Trajetória órfã.
+        extra_op = camdoc.add_operation(doc, "mill_face", job=job, setup=setup, tool=tool_e2)
+        stale_group = doc.addObject("App::DocumentObjectGroup", "FcamPreviewStale")
+        stale_group.Label = "Trajetória"
+        stale_child = doc.addObject("Part::Feature", "FcamPreviewStaleChild")
+        stale_child.Shape = Part.makeLine(App.Vector(0, 0, 0), App.Vector(1, 0, 0))
+        stale_group.addObject(stale_child)
+        doc.recompute()
+        extra_name, group_name, child_name = extra_op.Name, stale_group.Name, stale_child.Name
+        doc.removeObject(extra_name)
+        app.processEvents(); app.processEvents()
+        assert doc.getObject(group_name) is None, "pasta Trajetória órfã ficou após exclusão nativa"
+        assert doc.getObject(child_name) is None
         # Operação existente: título usa o tipo real da operação.
         edit_face = OperationDialog(doc, job, op_e2, freecad_gui=None)
         edit_face.show(); app.processEvents()

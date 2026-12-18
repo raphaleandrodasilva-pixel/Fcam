@@ -330,13 +330,37 @@ class _FcamTooltipFilter(QtCore.QObject):
         return False
 
 
+_TOOLTIP_MARKER = "/* FCam readable tooltip */"
+_TOOLTIP_QSS = (
+    "\n" + _TOOLTIP_MARKER + "\n"
+    "QToolTip { background-color: #FFFFFF; color: #1F2D3D; border: 1px solid #B8C6D6;"
+    " padding: 5px 7px; opacity: 1; }\n"
+)
+
+
 def install_readable_tooltips() -> None:
-    """Instala uma vez o filtro global de tooltips legíveis da Fcam."""
+    """Garante tooltips claros em toda a aplicação, mesmo com o tema escuro do FreeCAD."""
     global _TOOLTIP_FILTER
-    if _TOOLTIP_FILTER is not None:
-        return
     app = QtWidgets.QApplication.instance()
     if app is None:
+        return
+    # O QToolTip nativo é uma janela top-level própria: a paleta/folha de estilo
+    # do diálogo não chega nele. Aplicamos no QApplication (inclusive reaplicando
+    # se o FreeCAD trocar o estilo global depois).
+    try:
+        pal = app.palette()
+        pal.setColor(QtGui.QPalette.ToolTipBase, QtGui.QColor("#FFFFFF"))
+        pal.setColor(QtGui.QPalette.ToolTipText, QtGui.QColor("#1F2D3D"))
+        app.setPalette(pal)
+    except Exception:
+        pass
+    try:
+        sheet = str(app.styleSheet() or "")
+        if _TOOLTIP_MARKER not in sheet:
+            app.setStyleSheet(sheet + _TOOLTIP_QSS)
+    except Exception:
+        pass
+    if _TOOLTIP_FILTER is not None:
         return
     _TOOLTIP_FILTER = _FcamTooltipFilter(app)
     app.installEventFilter(_TOOLTIP_FILTER)
