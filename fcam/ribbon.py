@@ -378,6 +378,75 @@ def _tasks_dock() -> Any | None:
     return None
 
 
+class _OverlayTasksGuard(QtCore.QObject):
+    """Mantém escondido o painel overlay do Tasks enquanto a bancada FCam está
+    ativa (o gerenciador de overlay do FreeCAD tenta reexibi-lo)."""
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802
+        try:
+            if event.type() == QtCore.QEvent.Show and _RIBBON.get("active"):
+                QtCore.QTimer.singleShot(0, obj.hide)
+        except Exception:
+            pass
+        return False
+
+
+_OVERLAY_GUARD: Any = None
+
+
+def _tasks_overlay_panels(dock: Any) -> list[Any]:
+    """Painéis do modo overlay (Gui::OverlayTabWidget) que só contêm o Tasks."""
+    try:
+        import FreeCADGui as Gui
+
+        win = Gui.getMainWindow()
+    except Exception:
+        return []
+    panels: list[Any] = []
+    for tw in win.findChildren(QtWidgets.QTabWidget):
+        try:
+            if "Overlay" not in str(tw.metaObject().className()):
+                continue
+            texts = [str(tw.tabText(i)) for i in range(tw.count())]
+            widgets = [tw.widget(i) for i in range(tw.count())]
+            if not texts:
+                continue
+            only_tasks = all(t == "Tasks" or w is dock for t, w in zip(texts, widgets))
+            if only_tasks:
+                panels.append(tw)
+        except Exception:
+            continue
+    return panels
+
+
+def _hide_tasks_overlay(dock: Any) -> None:
+    global _OVERLAY_GUARD
+    panels = _tasks_overlay_panels(dock)
+    if not panels:
+        return
+    if _OVERLAY_GUARD is None:
+        _OVERLAY_GUARD = _OverlayTasksGuard()
+    hidden = _RIBBON.setdefault("tasks_overlay_hidden", [])
+    for tw in panels:
+        try:
+            if tw.isVisible() and tw not in hidden:
+                hidden.append(tw)
+            tw.installEventFilter(_OVERLAY_GUARD)
+            tw.hide()
+        except Exception:
+            pass
+
+
+def _restore_tasks_overlay() -> None:
+    for tw in _RIBBON.pop("tasks_overlay_hidden", []) or []:
+        try:
+            if _OVERLAY_GUARD is not None:
+                tw.removeEventFilter(_OVERLAY_GUARD)
+            tw.show()
+        except Exception:
+            pass
+
+
 def _guard_tasks_dock(*_args: Any) -> None:
     """Se algum comando nativo tentar reabrir o dock Tasks na bancada FCam, esconde."""
     if not _RIBBON.get("active"):
@@ -399,6 +468,7 @@ def _hide_tasks_force() -> None:
             dock.hide()
     except Exception:
         pass
+    _hide_tasks_overlay(dock)
 
 
 def _hide_tasks_dock() -> None:
@@ -421,9 +491,11 @@ def _hide_tasks_dock() -> None:
         dock.hide()
     except Exception:
         pass
+    _hide_tasks_overlay(dock)
 
 
 def _restore_tasks_dock() -> None:
+    _restore_tasks_overlay()
     dock = _tasks_dock()
     was_visible = bool(_RIBBON.pop("tasks_was_visible", False))
     if dock is not None and was_visible:

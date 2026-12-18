@@ -96,6 +96,10 @@ class FcamJob:
                             "Última ferramenta usada (preset da próxima operação)")
             obj.LastTool = ""
 
+    def onChanged(self, obj: Any, prop: str) -> None:
+        if prop == "ActiveSetup":
+            refresh_setup_icons(obj)
+
     def execute(self, obj: Any) -> None:
         return None
 
@@ -792,6 +796,60 @@ def _set_children_visibility(vobj: Any, visible: bool) -> None:
             pass
 
 
+def _fcam_workbench_active() -> bool:
+    try:
+        import FreeCADGui as Gui  # type: ignore
+        wb = Gui.activeWorkbench()
+        return type(wb).__name__ == "FcamWorkbench" or str(getattr(wb, "MenuText", "")) == "FCam"
+    except Exception:
+        return False
+
+
+def _keep_only_fcam_actions(menu: Any) -> None:
+    """Na bancada Fcam, deixa no menu de contexto só as ações do Fcam.
+
+    O FreeCAD monta nossos itens num menu temporário, copia para o menu real e
+    acrescenta os itens padrão (Toggle Visibility, Appearance, Cut, Rename…).
+    Por isso a limpeza roda logo depois que o menu real abre (singleShot(0)
+    dentro do exec do menu), sobre o popup ativo. Nas outras bancadas o menu
+    fica como o FreeCAD monta."""
+    if not _fcam_workbench_active():
+        return
+    try:
+        from PySide6 import QtCore, QtWidgets
+    except ImportError:  # pragma: no cover
+        from PySide2 import QtCore, QtWidgets  # type: ignore
+    ours = list(menu.actions())
+    if not ours:
+        return
+
+    def prune(attempt: int = 0) -> None:
+        popup = QtWidgets.QApplication.activePopupWidget()
+        if not isinstance(popup, QtWidgets.QMenu) or not any(a in popup.actions() for a in ours):
+            if attempt < 5:
+                QtCore.QTimer.singleShot(10, lambda: prune(attempt + 1))
+            return
+        try:
+            for action in list(popup.actions()):
+                if action not in ours:
+                    popup.removeAction(action)
+            popup.adjustSize()
+            # O Qt posicionou o menu com o tamanho cheio (empurrado para cima
+            # para caber na tela); depois de encolher, volta para junto do clique.
+            from PySide6 import QtGui
+            pos = QtGui.QCursor.pos()
+            screen = QtGui.QGuiApplication.screenAt(pos) or popup.screen()
+            area = screen.availableGeometry()
+            size = popup.sizeHint()
+            x = min(max(pos.x(), area.left()), area.right() - size.width())
+            y = pos.y() if pos.y() + size.height() <= area.bottom() else pos.y() - size.height()
+            popup.move(x, max(area.top(), y))
+        except Exception:
+            pass
+
+    QtCore.QTimer.singleShot(0, prune)
+
+
 class _BaseViewProvider:
     _default_icon = "fcam_operation"
 
@@ -921,7 +979,7 @@ class FcamJobViewProvider(_BaseViewProvider):
         sheet_action.triggered.connect(lambda _checked=False: self._generate_setup_sheet())
         folder_action = menu.addAction("Nova pasta de operações…")
         folder_action.triggered.connect(lambda _checked=False: self._create_folder_ui())
-        # True impede que o menu padrão do FreeCAD seja acrescentado por cima.
+        _keep_only_fcam_actions(menu)
         return True
 
     def _create_folder_ui(self) -> Any | None:
@@ -1247,6 +1305,11 @@ class FcamSetupViewProvider(_BaseViewProvider):
             return ""
         text = f"{getattr(obj, 'Label', 'Setup')} — Setup {getattr(obj, 'OperationType', '')}"
         try:
+            if is_active_setup(obj):
+                text += " · ATIVO"
+        except Exception:
+            pass
+        try:
             from .times import estimate_setup_time, format_duration
             est = estimate_setup_time(obj)
             text += f" · tempo est. {format_duration(est['seconds'])}"
@@ -1274,6 +1337,47 @@ class FcamSetupViewProvider(_BaseViewProvider):
         # FreeCAD 26.x chama doubleClicked() no duplo clique da árvore;
         # versões anteriores chamam setEdit(vobj, 0). Ambos abrem o painel.
         return self._open_editor()
+
+    def getIcon(self) -> str:
+        obj = getattr(self, "Object", None)
+        try:
+            if obj is not None and is_active_setup(obj):
+                return icon_path("fcam_setup_active")
+        except Exception:
+            pass
+        return icon_path("fcam_setup")
+
+    def setupContextMenu(self, vobj: Any, menu: Any) -> bool:  # noqa: N802
+        try:
+            from PySide6 import QtGui
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtGui  # type: ignore
+        setup = self.Object
+        active = setup is not None and is_active_setup(setup)
+        act = menu.addAction(QtGui.QIcon(icon_path("fcam_setup_active")),
+                             "Setup ativo" if active else "Ativar setup")
+        act.setCheckable(True)
+        act.setChecked(active)
+        act.setEnabled(not active)
+        act.triggered.connect(lambda _checked=False: set_active_setup(self.Object))
+        edit = menu.addAction(QtGui.QIcon(icon_path("fcam_setup")), "Editar setup")
+        edit.triggered.connect(lambda _checked=False: self._open_editor())
+        menu.addSeparator()
+        delete = menu.addAction(QtGui.QIcon(icon_path("status_error")), "Excluir setup")
+        delete.setShortcut(QtGui.QKeySequence("Delete"))
+        delete.triggered.connect(lambda _checked=False: self._delete_native())
+        _keep_only_fcam_actions(menu)
+        return True
+
+    def _delete_native(self) -> None:
+        """Exclusão padrão do FreeCAD (mesmo comportamento da tecla Del)."""
+        try:
+            import FreeCADGui as Gui  # type: ignore
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(self.Object)
+            Gui.runCommand("Std_Delete", 0)
+        except Exception:
+            pass
 
 
 class FcamOperationViewProvider(_BaseViewProvider):
@@ -1380,7 +1484,8 @@ class FcamOperationViewProvider(_BaseViewProvider):
         except Exception:
             pass
 
-    def onDelete(self, vobj: Any) -> None:  # FreeCAD chama ao remover o objeto
+    def onDelete(self, vobj: Any, *_subelements: Any) -> bool:  # FreeCAD: (vobj, subelements)
+        # Precisa devolver True: None/False faz o FreeCAD recusar a exclusão.
         try:
             obj = self.Object
             if obj is not None:
@@ -1389,8 +1494,10 @@ class FcamOperationViewProvider(_BaseViewProvider):
                 doc = getattr(obj, "Document", None)
                 if doc is not None:
                     _vp.schedule_orphan_preview_cleanup(doc)
+                refresh_setup_tree(getattr(obj, "Setup", None))
         except Exception:
             pass
+        return True
 
     def onChanged(self, vobj: Any, prop: str) -> None:
         # O olho da operação na árvore mostra/oculta diretamente a Trajetória.
@@ -1511,6 +1618,7 @@ class FcamOperationViewProvider(_BaseViewProvider):
         delete_action = menu.addAction(_icon("status_error"), "Excluir operação")
         delete_action.setShortcut(QtGui.QKeySequence("Delete"))
         delete_action.triggered.connect(lambda _checked=False: self._delete_operation())
+        _keep_only_fcam_actions(menu)
         return True
 
     def _derive_operation(self, kind: str) -> bool:
@@ -1909,6 +2017,41 @@ def add_operation(
     return obj
 
 
+def setup_job(setup: Any) -> Any | None:
+    for parent in getattr(setup, "InList", []) or []:
+        if hasattr(parent, "ActiveSetup") and hasattr(parent, "Group"):
+            return parent
+    return None
+
+
+def is_active_setup(setup: Any) -> bool:
+    job = setup_job(setup)
+    return job is not None and getattr(job, "ActiveSetup", None) is setup
+
+
+def refresh_setup_icons(job: Any) -> None:
+    """Atualiza o ícone dos setups na árvore (o ativo leva o selo verde)."""
+    for o in getattr(job, "Group", []) or []:
+        if hasattr(o, "StockLength") and hasattr(o, "StockType"):
+            try:
+                vo = getattr(o, "ViewObject", None)
+                if vo is not None:
+                    vo.signalChangeIcon()
+            except Exception:
+                pass
+
+
+def set_active_setup(setup: Any) -> bool:
+    """Torna o setup ativo no trabalho CAM (como o "Active body" do PartDesign)."""
+    job = setup_job(setup)
+    if job is None:
+        return False
+    if getattr(job, "ActiveSetup", None) is not setup:
+        job.ActiveSetup = setup
+    refresh_setup_icons(job)
+    return True
+
+
 def refresh_setup_tree(*setups: Any) -> None:
     """Faz a árvore reler os filhos dos setups (operações/pastas).
 
@@ -2299,9 +2442,11 @@ def delete_operation(operation: Any) -> bool:
         viewport_preview.clear_toolpath(operation)
     except Exception:
         pass
+    setup = getattr(operation, "Setup", None)
     try:
         if doc.getObject(operation.Name) is not None:
             doc.removeObject(operation.Name)
+            refresh_setup_tree(setup)
             # Depois que a operação saiu do documento, nenhuma pasta Trajetória
             # pode continuar sendo considerada "referenciada" por ela.
             try:
