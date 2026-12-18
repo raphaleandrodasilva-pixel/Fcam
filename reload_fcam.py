@@ -31,14 +31,28 @@ except Exception as exc:
     print("FCam reload: não foi possível importar fcam:", exc)
     raise SystemExit
 
+# Remove a ribbon atual antes de recarregar (o reload zera a referência a ela).
+_ribbon_was_active = False
+try:
+    _old_ribbon = sys.modules.get("fcam.ribbon")
+    if _old_ribbon is not None and _old_ribbon._RIBBON.get("active"):
+        _ribbon_was_active = True
+        _old_ribbon.hide_ribbon(restore_tasks=False)
+except Exception:
+    pass
+
 names = {m.name for m in pkgutil.walk_packages(fcam.__path__, "fcam.")}
 names.update(n for n in list(sys.modules) if n.startswith("fcam."))
 errors = []
-for name in sorted(names, key=lambda s: (s.count("."), s)):
-    try:
-        importlib.reload(importlib.import_module(name))
-    except Exception as exc:
-        errors.append((name, str(exc)))
+# Duas passadas: na 1ª, um módulo pode importar nomes (`from .x import f`) de
+# outro que ainda não foi recarregado e ficar com a versão antiga; a 2ª corrige.
+for _pass in range(2):
+    errors = []
+    for name in sorted(names, key=lambda s: (s.count("."), s)):
+        try:
+            importlib.reload(importlib.import_module(name))
+        except Exception as exc:
+            errors.append((name, str(exc)))
 
 try:
     from fcam import document as camdoc
@@ -92,6 +106,14 @@ try:
         pass
 except Exception as exc:
     errors.append(("refresh", str(exc)))
+
+# Remonta a ribbon com o código novo.
+if _ribbon_was_active:
+    try:
+        from fcam import ribbon as _ribbon
+        _ribbon.show_ribbon()
+    except Exception as exc:
+        errors.append(("ribbon", str(exc)))
 
 if errors:
     print("FCam recarregado com avisos:", errors)

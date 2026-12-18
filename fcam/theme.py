@@ -179,7 +179,15 @@ def apply_app_palette(widget: QtWidgets.QWidget) -> None:
         palette.setColor(role, QtGui.QColor(color))
     widget.setPalette(palette)
     try:
+        widget.setProperty(_FCAM_WIDGET_PROP, True)
+    except Exception:
+        pass
+    try:
         install_readable_tooltips()
+    except Exception:
+        pass
+    try:
+        install_double_click_select()
     except Exception:
         pass
 
@@ -272,6 +280,74 @@ def style_all_combos(widget: QtWidgets.QWidget) -> None:
 
 
 _TOOLTIP_FILTER = None
+
+_FCAM_WIDGET_PROP = "fcamThemed"
+_DBLCLICK_FILTER_NAME = "fcamDoubleClickSelect"
+
+
+def _inside_fcam_widget(widget) -> bool:
+    w = widget
+    while w is not None:
+        try:
+            if w.property(_FCAM_WIDGET_PROP):
+                return True
+            w = w.parentWidget()
+        except Exception:
+            return False
+    return False
+
+
+class _FcamDoubleClickSelectFilter(QtCore.QObject):
+    """Duplo clique numa caixa de valor seleciona o número inteiro.
+
+    O comportamento padrão do Qt seleciona só a "palavra" sob o cursor, então em
+    "100,0 mm" o duplo clique pegava apenas o "0" depois da vírgula.
+    """
+
+    def eventFilter(self, obj, event):
+        try:
+            if event.type() != QtCore.QEvent.MouseButtonDblClick:
+                return False
+            if not isinstance(obj, QtWidgets.QLineEdit):
+                return False
+            parent = obj.parentWidget()
+            if isinstance(parent, QtWidgets.QAbstractSpinBox):
+                target = parent
+            elif obj.validator() is not None:
+                target = obj
+            else:
+                return False
+            if not obj.isEnabled() or obj.isReadOnly() or not _inside_fcam_widget(obj):
+                return False
+            obj.setFocus(QtCore.Qt.MouseFocusReason)
+            # QAbstractSpinBox.selectAll() ignora prefixo/sufixo (" mm", "°").
+            target.selectAll()
+            return True
+        except Exception:
+            return False
+
+
+def install_double_click_select() -> None:
+    """Instala (ou reinstala, após reload) o filtro de duplo clique nas caixas de valor."""
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        return
+    try:
+        old = app.findChild(QtCore.QObject, _DBLCLICK_FILTER_NAME)
+    except Exception:
+        old = None
+    if old is not None:
+        if type(old) is _FcamDoubleClickSelectFilter:
+            return
+        try:
+            app.removeEventFilter(old)
+            old.setObjectName("")
+            old.deleteLater()
+        except Exception:
+            pass
+    flt = _FcamDoubleClickSelectFilter(app)
+    flt.setObjectName(_DBLCLICK_FILTER_NAME)
+    app.installEventFilter(flt)
 
 
 class _FcamTooltipFilter(QtCore.QObject):

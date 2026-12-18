@@ -58,7 +58,6 @@ TABS: list[dict[str, Any]] = [
         "title": "Fresamento",
         "groups": [
             _group("Configurar", [
-                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job", "Novo\ntrabalho"),
                 _cmd_item("Fcam_NewSetup", "Novo setup", "fcam_setup", "Novo\nsetup"),
                 _cmd_item("Fcam_ToolManager", "Ferramentas", "fcam_tool_manager", "Ferramentas"),
             ]),
@@ -84,7 +83,6 @@ TABS: list[dict[str, Any]] = [
         "title": "Torneamento",
         "groups": [
             _group("Configurar", [
-                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job", "Novo\ntrabalho"),
                 _cmd_item("Fcam_NewSetupTurning", "Novo setup de torno", "fcam_setup", "Setup\ntorno"),
                 _cmd_item("Fcam_ToolManagerTurning", "Ferramentas de torno", "fcam_tool_manager", "Ferramentas"),
             ]),
@@ -105,7 +103,6 @@ TABS: list[dict[str, Any]] = [
         "title": "Fio (erosão)",
         "groups": [
             _group("Configurar", [
-                _cmd_item("Fcam_NewJob", "Novo trabalho", "fcam_job", "Novo\ntrabalho"),
                 _cmd_item("Fcam_NewSetupWire", "Novo setup de fio", "fcam_setup", "Setup\nfio"),
                 _cmd_item("Fcam_WireTech", "Fio e tecnologia", "fcam_tool_manager", "Ferramentas"),
             ]),

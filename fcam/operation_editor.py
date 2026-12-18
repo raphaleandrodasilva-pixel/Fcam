@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover
 from . import document as camdoc
 from . import operation_params as op
 from . import operations
+from . import user_defaults
 from . import viewport as viewport_preview
 from .face_picker import pick_face_nonmodal, pick_point_nonmodal
 from .icons import icon_path
@@ -1026,7 +1027,11 @@ class OperationDialog(QtWidgets.QDialog):
         self._build_ui()
         self._ensure_tooltips()
         style_all_combos(self)
+        self._attach_user_defaults()
         self._load_initial()
+        if self._op is None:
+            # Operação nova: aplica os padrões do usuário (botão ⋮) do tipo atual.
+            self._apply_user_defaults()
         self._refresh_header_title()
         self._loading = False
         self._on_changed()
@@ -3670,9 +3675,36 @@ class OperationDialog(QtWidgets.QDialog):
                 w.setVisible(visible)
             w.setEnabled(visible)
 
+    # Campos sem botão ⋮: identidade da operação, seleção de geometria e dados
+    # que vêm da ferramenta (rotação/avanços seguem a ferramenta escolhida).
+    _NO_USER_DEFAULT = (
+        "kind_combo", "setup_combo", "tool_combo", "material_combo", "name_edit",
+        "preset_edit", "tab_positions_edit", "drill_template_combo", "speed_mode_combo",
+    )
+    _NO_USER_DEFAULT_PARTS = ("feed", "rpm", "surface_speed", "fz_")
+
+    def _user_defaults_scope(self) -> str:
+        return "op/" + (self._kind() or "generic")
+
+    def _attach_user_defaults(self) -> None:
+        names = user_defaults.input_attribute_names(
+            self, exclude=self._NO_USER_DEFAULT, exclude_parts=self._NO_USER_DEFAULT_PARTS,
+        )
+        user_defaults.attach_attributes(self, names, self._user_defaults_scope)
+
+    def _apply_user_defaults(self) -> None:
+        try:
+            user_defaults.apply_all(self)
+            # Tolerância salva pelo usuário não deve ser trocada pela sugestão automática.
+            if user_defaults.get_default(self._user_defaults_scope(), "tolerance_spin") is not None:
+                self._auto_tolerance = None
+        except Exception:
+            pass
+
     def _on_kind_changed(self, *_args: Any) -> None:
         if self._loading or self._op is not None:
             return
+        self._apply_user_defaults()
         kind = str(self.kind_combo.currentData())
         if self._auto_tolerance is not None:
             try:

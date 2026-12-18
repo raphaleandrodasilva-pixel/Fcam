@@ -79,8 +79,19 @@ class WcsDialog(QtWidgets.QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
+        hint = QtWidgets.QLabel(
+            "Arraste no 3D: setas movem a origem (1 mm), esferas entre os eixos giram (15°), "
+            "esfera laranja move a origem no plano da tela."
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        root.insertWidget(root.count() - 1, hint)
+
         for w in (self.ox, self.oy, self.oz, self.rx, self.ry, self.rz):
             w.valueChanged.connect(self._preview)
+        self._manipulator = None
+        self._start_manipulator()
+        self.finished.connect(self._stop_manipulator)
         self._loading = False
         self._preview()
 
@@ -103,6 +114,58 @@ class WcsDialog(QtWidgets.QDialog):
             row.addWidget(spin, 1)
         return w
 
+    # ------------------------------------------------------------ manipulador 3D
+    def _base_origin(self) -> Any:
+        """Ponto de referência do WCS no mundo (origem no mundo = base + offset)."""
+        try:
+            from . import coords as coord
+            ctx = coord.context_for_setup(self._setup)
+            saved = getattr(self._setup, "WCSOrigin", None) or App.Vector(0, 0, 0)
+            return App.Vector(float(ctx["origin_x"]), float(ctx["origin_y"]), float(ctx["origin_z"])) - saved
+        except Exception:
+            return App.Vector(0, 0, 0)
+
+    def _manipulator_state(self) -> dict[str, Any]:
+        setup = self._setup
+        dims = [
+            float(getattr(setup, "StockLength", 100.0) or 100.0),
+            float(getattr(setup, "StockWidth", 100.0) or 100.0),
+            float(getattr(setup, "StockHeight", 20.0) or 20.0),
+        ]
+        return {
+            "base": self._base_cache,
+            "offset": self._origin(),
+            "rotation": self._rotation(),
+            "length": max(8.0, min(30.0, max(dims) * 0.22)),  # mesmo tamanho da tríade
+        }
+
+    def _on_manipulated(self, offset: Any, rotation: Any) -> None:
+        yaw, pitch, roll = rotation.toEuler()
+        self._loading = True
+        for spin, val in ((self.ox, offset.x), (self.oy, offset.y), (self.oz, offset.z),
+                          (self.rx, roll), (self.ry, pitch), (self.rz, yaw)):
+            spin.setValue(float(val))
+        self._loading = False
+        self._preview()
+
+    def _start_manipulator(self) -> None:
+        self._base_cache = self._base_origin()
+        try:
+            from .wcs_manipulator import WcsManipulator
+            manip = WcsManipulator(self._manipulator_state, self._on_manipulated)
+            if manip.start():
+                self._manipulator = manip
+        except Exception:
+            self._manipulator = None
+
+    def _stop_manipulator(self, *_args: Any) -> None:
+        manip, self._manipulator = self._manipulator, None
+        if manip is not None:
+            try:
+                manip.stop()
+            except Exception:
+                pass
+
     def _rotation(self) -> Any:
         return App.Rotation(float(self.rz.value()), float(self.ry.value()), float(self.rx.value()))
 
@@ -124,6 +187,11 @@ class WcsDialog(QtWidgets.QDialog):
             wcs_overlay.show_wcs(_Preview())
         except Exception:
             pass
+        if getattr(self, "_manipulator", None) is not None:
+            try:
+                self._manipulator.refresh()
+            except Exception:
+                pass
 
     def _set_axes(self, x_dir: Any, z_dir: Any) -> None:
         rot = App.Rotation(x_dir, App.Vector(0, 0, 0), z_dir, "ZXY")

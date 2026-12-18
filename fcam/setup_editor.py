@@ -16,6 +16,7 @@ from . import document as camdoc
 from . import operation_params as op
 from . import post_profiles as postprof
 from . import coords as coord
+from . import user_defaults
 from .program_settings import WCS_CHOICES, apply_program_options, program_options_from_setup
 from .face_picker import pick_face_nonmodal
 from .icons import icon_path
@@ -592,12 +593,17 @@ class SetupDialog(QtWidgets.QDialog):
         self.setWindowIcon(QtGui.QIcon(icon_path("fcam_setup")))
         self.setStyleSheet(app_style())
         apply_dark_palette(self)
-        self.resize(960, 650)
-        self.setMinimumSize(880, 600)
+        self.resize(1040, 720)
+        self.setMinimumSize(960, 620)
 
         self._build_ui()
         style_all_combos(self)
+        self._attach_user_defaults()
         self._load_initial(default_model=default_model, default_stock=default_stock)
+        if self._setup is None:
+            # Setup novo: aplica os padrões que o usuário salvou pelo botão ⋮.
+            user_defaults.apply_all(self)
+            self._on_stock_mode_changed()
         self._loading = False
         self._on_changed()
         if self._focus == "wcs":
@@ -609,6 +615,57 @@ class SetupDialog(QtWidgets.QDialog):
                 pass
 
     # ================================================================== UI
+    # Campos sem botão ⋮: identificam este setup/peça, não são preferência.
+    _NO_USER_DEFAULT = (
+        "name_edit", "model_combo", "op_type_combo", "program_comment_edit",
+        "wcs_x", "wcs_y", "wcs_z", "wcs_rx", "wcs_ry", "wcs_rz",
+        "length_spin", "width_spin", "height_spin",
+        "cylinder_diameter_spin", "cylinder_length_spin",
+    )
+
+    def showEvent(self, event: Any) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not getattr(self, "_fitted_to_content", False):
+            self._fitted_to_content = True
+            QtCore.QTimer.singleShot(0, self._fit_height_to_content)
+
+    def _fit_height_to_content(self) -> None:
+        """Aumenta a altura da janela para a aba Setup caber sem rolagem (limitado à tela)."""
+        try:
+            scroll = self._setup_scroll
+            page = scroll.widget()
+            extra = page.sizeHint().height() - scroll.viewport().height()
+            if extra <= 0:
+                return
+            screen = self.screen() if hasattr(self, "screen") else None
+            avail = screen.availableGeometry() if screen is not None else None
+            target = self.height() + extra + 2
+            if avail is not None:
+                frame_extra = self.frameGeometry().height() - self.height()
+                target = min(target, avail.height() - frame_extra)
+            if target <= self.height():
+                return
+            self.resize(self.width(), target)
+            if avail is not None:
+                geo = self.frameGeometry()
+                if geo.bottom() > avail.bottom() or geo.top() < avail.top():
+                    self.move(geo.left(), max(avail.top(), avail.top() + (avail.height() - geo.height()) // 2))
+        except Exception:
+            pass
+
+    def _attach_user_defaults(self) -> None:
+        scope = "setup"
+        names = user_defaults.input_attribute_names(self, exclude=self._NO_USER_DEFAULT)
+        user_defaults.attach_attributes(self, names, scope)
+        for key, widgets in self._setup_height_widgets.items():
+            try:
+                user_defaults.attach(
+                    [(f"height_{key}_from", widgets["from"]), (f"height_{key}_offset", widgets["offset"])],
+                    scope, anchor=widgets["offset"], owner=self,
+                )
+            except Exception:
+                pass
+
     def _new_form(self) -> QtWidgets.QFormLayout:
         form = QtWidgets.QFormLayout()
         form.setContentsMargins(12, 12, 12, 12)
@@ -727,6 +784,10 @@ class SetupDialog(QtWidgets.QDialog):
             "O valor pode ser ajustado em cada operação."
         )
         self.tolerance_rough_spin = self._spin(0.001, 10.0, 3, 0.005, " mm")
+        # Largura mínima menor: a linha tem dois campos + botões ⋮ e não pode
+        # forçar a aba a ficar mais larga que a área visível.
+        self.tolerance_finish_spin.setMinimumWidth(92)
+        self.tolerance_rough_spin.setMinimumWidth(92)
         self.tolerance_rough_spin.setToolTip(
             "Tolerância cordal padrão para operações de desbaste (ex.: 0,03 mm). "
             "Tolerâncias maiores deixam o cálculo mais rápido."
@@ -872,6 +933,7 @@ class SetupDialog(QtWidgets.QDialog):
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         scroll.setWidget(page)
+        self._setup_scroll = scroll
         self.tabs.addTab(scroll, "Setup")
 
     def _build_stock_tab(self) -> None:
