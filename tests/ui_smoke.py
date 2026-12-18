@@ -973,6 +973,24 @@ def main_stage_ui():
             "feed_per_tooth": 0.07, "stepdown": 1.5, "stepover": 3.0, "coolant": "mist",
         }]
         tool_b = camdoc.add_tool(doc, second, job, setup=setup)
+        # Editor próprio do WCS (duplo clique no nó WCS): edita só o WCS e cancela restaura.
+        from fcam.wcs_editor import WcsDialog
+        wd = WcsDialog(setup)
+        wd.ox.setValue(4.0); wd.oy.setValue(-2.0); wd.oz.setValue(1.5)
+        wd.rz.setValue(30.0)
+        app.processEvents()
+        wd._on_ok(); app.processEvents()
+        assert abs(setup.WCSOrigin.x - 4.0) < 1e-6 and abs(setup.WCSOrigin.y + 2.0) < 1e-6
+        assert abs(setup.WCSRotation.toEuler()[0] - 30.0) < 1e-3
+        wd2 = WcsDialog(setup)
+        wd2.ox.setValue(99.0)
+        app.processEvents()
+        wd2.reject(); app.processEvents()
+        assert abs(setup.WCSOrigin.x - 4.0) < 1e-6
+        # Restaura WCS padrão antes dos demais testes.
+        setup.WCSOrigin = App.Vector(0.0, 0.0, 0.0)
+        setup.WCSRotation = App.Rotation()
+        doc.recompute()
         # MillTurn permite escolher RPM (G97) ou velocidade de corte (G96) na operação.
         setup.OperationType = "MillTurn"
         doc.recompute()

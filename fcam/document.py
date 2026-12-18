@@ -1161,8 +1161,9 @@ class FcamWCSViewProvider(_BaseViewProvider):
                     setup = doc.getObject(name)
             if setup is None:
                 return False
-            from .setup_editor import edit_setup
-            return bool(edit_setup(setup, focus="wcs"))
+            # Duplo clique no WCS abre o editor do próprio WCS (estilo Fusion), não o Setup.
+            from .wcs_editor import edit_wcs
+            return bool(edit_wcs(setup))
         except Exception:
             import traceback
             traceback.print_exc()

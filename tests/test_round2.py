@@ -80,6 +80,20 @@ class WcsNodeTest(Round2Base):
         self.assertAlmostEqual(self.setup.WCSRotation.Angle, math.radians(45.0), places=6)
         self.assertEqual(wcs.Label, "WCS — G56")
         self.assertTrue(wcs.ViewObject is None or wcs.ViewObject.Proxy is not None)
+        # Duplo clique no nó WCS abre o editor do WCS (não o editor do Setup).
+        from fcam import wcs_editor
+        called = []
+        orig_edit = wcs_editor.edit_wcs
+        try:
+            wcs_editor.edit_wcs = lambda st, *a, **k: called.append(st) or True
+            vp = camdoc.FcamWCSViewProvider()
+            vp.Object = wcs
+            self.assertTrue(vp._open_editor())
+            self.assertEqual(called, [self.setup])
+            self.assertTrue(vp.doubleClicked(wcs))
+            self.assertEqual(called, [self.setup, self.setup])
+        finally:
+            wcs_editor.edit_wcs = orig_edit
 
     def test_rotated_wcs_transforms_post_coordinates_and_blocks_arcs(self):
         self.setup.WCSRotation = App.Rotation(App.Vector(0, 1, 0), 90.0)
