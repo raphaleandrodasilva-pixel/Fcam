@@ -1836,13 +1836,34 @@ class SetupDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "Não foi possível salvar o setup", str(exc))
             return
         self.accept()
+        # OK no Setup: esconde a tríade do WCS no viewport (também após eventos pendentes
+        # do recompute, que podem redesenhá-la).
+        saved_setup = self.created_setup or self._setup
+
+        def _hide() -> None:
+            try:
+                wcs = getattr(saved_setup, "WCSObject", None) if saved_setup is not None else None
+                vobj = getattr(wcs, "ViewObject", None) if wcs is not None else None
+                if vobj is not None:
+                    vobj.Visibility = False  # olho fechado na árvore; clique no olho para mostrar
+            except Exception:
+                pass
+            try:
+                from . import wcs_overlay
+                wcs_overlay.hide_wcs()
+            except Exception:
+                pass
+        _hide()
+        QtCore.QTimer.singleShot(0, _hide)
 
     def reject(self) -> None:
         super().reject()
         # Cancelou: volta a tríade para o WCS salvo no Setup.
         try:
             from . import wcs_overlay
-            if self._setup is not None:
+            wcs = getattr(self._setup, "WCSObject", None) if self._setup is not None else None
+            vobj = getattr(wcs, "ViewObject", None) if wcs is not None else None
+            if vobj is not None and bool(getattr(vobj, "Visibility", False)):
                 wcs_overlay.show_wcs(self._setup)
             else:
                 wcs_overlay.hide_wcs()
