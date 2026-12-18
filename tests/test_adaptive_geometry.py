@@ -133,6 +133,31 @@ class AdaptiveGeometryTest(unittest.TestCase):
             x, y = abs(float(m["x"])), abs(float(m["y"]))
             self.assertTrue(x >= 22.0 or y >= 17.0, m)
 
+    def test_adaptive_contour_groups_can_use_mixed_sides(self):
+        model_shape = Part.makeBox(40.0, 30.0, 10.0)
+        top_ref = None
+        for i, face in enumerate(model_shape.Faces):
+            c = face.CenterOfMass
+            if abs(c.z - 10.0) < 1e-5 and face.normalAt(0, 0).z > 0.99:
+                top_ref = ["Peca", f"Face{i + 1}"]
+                break
+        self.assertIsNotNone(top_ref)
+        job, setup, tool = self._make_setup(model_shape, stock=(56.0, 46.0, 12.0), side=8.0)
+        op = self._adaptive(job, setup, tool, {
+            "contour": {"refs": [top_ref]},
+            "adaptive_contours": [
+                {"refs": [top_ref], "side": "inside"},
+                {"refs": [top_ref], "side": "outside"},
+            ],
+        })
+        params = op.Proxy.get_parameters(op)
+        ctx = tpv.stock_context_for_setup(setup)
+        heights = opp.resolved_heights(params, ctx, setup)
+        regions, _warnings = tpv._pocket_geometry(op, self.doc, params, ctx, heights)
+        self.assertEqual(len(regions), 2)
+        self.assertFalse(regions[0]["islands"])
+        self.assertEqual(len(regions[1]["islands"]), 1)
+
     def test_adaptive_direction_forced_to_climb(self):
         base = Part.makeBox(80.0, 50.0, 10.0)
         pocket = Part.makeBox(30.0, 20.0, 5.0, App.Vector(25.0, 15.0, 5.0))

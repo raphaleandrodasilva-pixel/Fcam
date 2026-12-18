@@ -1105,7 +1105,7 @@ def main_stage_ui():
         assert dialog.stepover_spin.isVisible() and dialog.stock_radial_spin.isVisible()
         assert not dialog.finish_passes_spin.isVisible()
         dialog.tabs.setCurrentIndex(1)
-        assert dialog._contour_direction_kinds()
+        assert not dialog._contour_direction_kinds()
         dialog.close()
 
         # Furação: clicar face cilíndrica com "mesmo diâmetro" detecta os dois furos Ø6.
@@ -1481,6 +1481,7 @@ def main_p1_live_selection_and_linking_visibility():
             app.processEvents()
             assert dialog._live_selecting is True
             assert dialog._selection_mini is not None
+            assert not hasattr(dialog._selection_mini, "invert_btn")
             assert dialog.isVisible() and dialog.result() != 2
             # Simula o clique no modelo no viewport.
             sel.refs = ["Edge1"]
@@ -1488,13 +1489,6 @@ def main_p1_live_selection_and_linking_visibility():
             app.processEvents()
             assert dialog._live_refs == [["Bloco", "Edge1"]], dialog._live_refs
             assert "1 selecionado" in dialog._selection_mini.count_label.text()
-            if dialog._selection_mini.invert_btn.isEnabled():
-                dir_before = str(dialog.direction_combo.currentData() or "climb")
-                dialog._selection_mini.invert_btn.click()
-                app.processEvents()
-                assert str(dialog.direction_combo.currentData() or "climb") != dir_before
-                dialog._selection_mini.invert_btn.click()
-                app.processEvents()
             dialog._selection_mini.accept_btn.click()
             app.processEvents()
             assert dialog._live_selecting is False
@@ -1564,18 +1558,27 @@ def main_p1_live_selection_and_linking_visibility():
                 assert not adaptive_dialog.isVisible()
                 mini = adaptive_dialog._selection_mini
                 assert mini is not None and mini.add_contour_btn.isVisible()
-                assert mini.contours_list.isVisible()
+                assert not mini.contours_list.isVisible()
+                assert not hasattr(mini, "boundary_side_combo")
+                assert not hasattr(mini, "invert_btn")
+                assert adaptive_dialog.boundary_side_combo.currentData() == "inside"
 
                 adaptive_sel.refs = ["Face1"]
                 adaptive_dialog._poll_live_selection()
                 app.processEvents()
                 assert mini.add_contour_btn.isEnabled()
+                assert mini.contours_list.isVisible()
                 assert "Seleção atual" in mini.contours_list.item(0).text()
                 mini.add_contour_btn.click()
                 app.processEvents()
                 assert adaptive_sel.refs == []
                 assert mini.contours_list.count() == 1
-                assert "Contorno 1" in mini.contours_list.item(0).text()
+                side_row = mini.contours_list.itemWidget(mini.contours_list.item(0))
+                assert "Contorno 1" in side_row.label.text()
+                side_combo = side_row.findChild(QtWidgets.QComboBox)
+                assert side_combo.currentData() == "inside"
+                side_combo.setCurrentIndex(side_combo.findData("outside"))
+                assert adaptive_dialog._live_contour_groups[0]["side"] == "outside"
 
                 adaptive_sel.refs = ["Face2"]
                 adaptive_dialog._poll_live_selection()
@@ -1583,9 +1586,13 @@ def main_p1_live_selection_and_linking_visibility():
                 mini.add_contour_btn.click()
                 app.processEvents()
                 assert mini.contours_list.count() == 2
+                second_row = mini.contours_list.itemWidget(mini.contours_list.item(1))
+                second_side = second_row.findChild(QtWidgets.QComboBox)
+                assert second_side.currentData() == "inside"
                 assert mini.remove_contour_btn.isVisible()
                 mini.contours_list.setCurrentRow(0)
                 assert mini.remove_contour_btn.isEnabled()
+                assert adaptive_sel.refs == ["Face1"], adaptive_sel.refs
                 mini.remove_contour_btn.click()
                 app.processEvents()
                 assert mini.contours_list.count() == 1
@@ -1596,6 +1603,9 @@ def main_p1_live_selection_and_linking_visibility():
                 assert adaptive_dialog._contour_refs() == [
                     ["Bloco", "Face2"],
                 ], adaptive_dialog._contour_refs()
+                assert adaptive_dialog._geometry["adaptive_contours"] == [
+                    {"refs": [["Bloco", "Face2"]], "side": "inside"},
+                ]
 
                 adaptive_dialog._on_avoid_select_clicked()
                 app.processEvents()
@@ -1609,8 +1619,11 @@ def main_p1_live_selection_and_linking_visibility():
                 avoid_mini.add_contour_btn.click()
                 app.processEvents()
                 assert avoid_mini.contours_list.count() == 1
+                assert "Lado de usinagem" not in avoid_mini.contours_list.item(0).text()
+                assert avoid_mini.contours_list.itemWidget(avoid_mini.contours_list.item(0)) is None
                 avoid_mini.contours_list.setCurrentRow(0)
                 assert avoid_mini.remove_contour_btn.isEnabled()
+                assert adaptive_sel.refs == ["Face3"], adaptive_sel.refs
                 avoid_mini.remove_contour_btn.click()
                 app.processEvents()
                 assert avoid_mini.contours_list.count() == 0
@@ -1628,6 +1641,44 @@ def main_p1_live_selection_and_linking_visibility():
             finally:
                 adaptive_dialog.close()
                 app.processEvents()
+            for kind, multi_selection in (
+                ("mill_pocket_2d", True),
+                ("mill_contour_2d", False),
+                ("mill_drill", False),
+            ):
+                adaptive_sel.refs = []
+                selection_dialog = OperationDialog(
+                    doc, job, None, initial_kind=kind, family="milling",
+                    freecad_gui=adaptive_gui,
+                )
+                selection_dialog.show()
+                selection_dialog.tabs.setCurrentIndex(1)
+                app.processEvents()
+                selection_dialog._on_machining_select_clicked()
+                app.processEvents()
+                try:
+                    assert selection_dialog._live_multi_contour is multi_selection, kind
+                    selection_mini = selection_dialog._selection_mini
+                    assert selection_mini is not None
+                    assert selection_mini.add_contour_btn.isVisible() == multi_selection, kind
+                    if multi_selection:
+                        adaptive_sel.refs = ["Face5"]
+                        selection_dialog._poll_live_selection()
+                        app.processEvents()
+                        selection_mini.add_contour_btn.click()
+                        app.processEvents()
+                        assert selection_mini.contours_list.count() == 1
+                        assert selection_mini.contours_list.itemWidget(
+                            selection_mini.contours_list.item(0)
+                        ) is None
+                        selection_mini.accept_btn.click()
+                        app.processEvents()
+                        assert selection_dialog._contour_refs() == [["Bloco", "Face5"]]
+                    else:
+                        selection_dialog._finish_live_selection(apply=False)
+                finally:
+                    selection_dialog.close()
+                    app.processEvents()
             # Janela de seleção estilo Fusion/NX: lista contornos/cadeias/faces e
             # devolve lado do corte/limite escolhido.
             from fcam.operation_editor import ContourSelectionBar
@@ -1881,7 +1932,7 @@ def main_tolerance_boundary_open_chain():
         app.processEvents()
 
         for kind, expected, boundary_visible in (
-            ("mill_adaptive", 0.035, True),
+            ("mill_adaptive", 0.035, False),
             ("mill_contour_2d", 0.015, False),
             ("mill_pocket_2d", 0.035, True),
         ):
@@ -2107,7 +2158,7 @@ def main_tolerance_boundary_open_chain():
             assert not ad.extra_group_combo.isVisible()
             assert ad._current_machining_group() == "primary"
             assert ad.avoid_geometry_widget.isVisible()
-            assert "protegidas" in ad.avoid_title_label.text().lower()
+            assert ad.avoid_title_label.text() == "GEOMETRIAS A EVITAR"
             assert "Optimal Load" in ad.adaptive_load_spin.toolTip()
             assert not ad.direction_combo.isVisible()
             ad.direction_combo.blockSignals(True)
@@ -2124,16 +2175,8 @@ def main_tolerance_boundary_open_chain():
                                    for i in range(ad.avoid_geometry_list.count()))
             assert "Pocket / Contour" in mach_txt and "Check" not in mach_txt, mach_txt
             assert "Check" in avoid_txt and "Placa" in avoid_txt, avoid_txt
-            # Instruções específicas do Adaptive conforme o lado da boundary.
-            ad._select_target = "contour"
-            ad.boundary_side_combo.setCurrentIndex(ad.boundary_side_combo.findData("inside"))
-            app.processEvents()
-            _t, hint_in = ad._selection_bar_texts()
-            assert "bolsão" in hint_in.lower(), hint_in
-            ad.boundary_side_combo.setCurrentIndex(ad.boundary_side_combo.findData("outside"))
-            app.processEvents()
-            _t, hint_out = ad._selection_bar_texts()
-            assert "externo" in hint_out.lower() or "perfil" in hint_out.lower(), hint_out
+            _t, hint = ad._selection_bar_texts()
+            assert "individualmente" in hint.lower(), hint
             # Trocar o tipo atualiza o título do painel/janela.
             ad.kind_combo.setCurrentIndex(ad.kind_combo.findData("mill_pocket_2d"))
             app.processEvents()

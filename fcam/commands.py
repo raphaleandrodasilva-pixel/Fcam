@@ -236,11 +236,11 @@ class NewOperationCommand:
         return True
 
     def Activated(self) -> None:
-        from .operation_editor import OperationDialog
+        from .operation_editor import new_operation_dialog
 
         doc = _active_doc()
         job = camdoc.ensure_job(doc)
-        dialog = OperationDialog(doc, job, None, parent=None, freecad_gui=Gui)
+        dialog = new_operation_dialog(doc, job, parent=None, freecad_gui=Gui)
         if dialog.exec_() and dialog.created_operation is not None:
             op_obj = dialog.created_operation
             _status(f'Operação "{op_obj.Label}" criada.')
@@ -281,10 +281,10 @@ def open_operation_for_kind(kind: str, *, parent: Any | None = None, freecad_gui
             if not setup_dialog.exec_() or setup_dialog.created_setup is None:
                 return None
             job.ActiveSetup = setup_dialog.created_setup
-    from .operation_editor import OperationDialog
+    from .operation_editor import new_operation_dialog
 
-    dialog = OperationDialog(
-        doc, job, None, parent=parent, freecad_gui=freecad_gui,
+    dialog = new_operation_dialog(
+        doc, job, parent=parent, freecad_gui=freecad_gui,
         initial_kind=kind, family=family,
     )
     if dialog.exec_() and dialog.created_operation is not None:

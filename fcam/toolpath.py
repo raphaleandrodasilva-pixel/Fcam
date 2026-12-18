@@ -2771,8 +2771,50 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
 # ---------------------------------------------------------------------------
 
 def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict[str, float],
-                     heights: dict[str, float]) -> tuple[list[dict[str, Any]], list[str]]:
-    geometry = operation.Proxy.get_geometry(operation)
+                     heights: dict[str, float], *,
+                     geometry_override: dict[str, Any] | None = None
+                     ) -> tuple[list[dict[str, Any]], list[str]]:
+    geometry = (
+        geometry_override
+        if geometry_override is not None
+        else operation.Proxy.get_geometry(operation)
+    )
+    if geometry_override is None and getattr(operation, "Kind", "") == "mill_adaptive":
+        saved_groups = geometry.get("adaptive_contours") if isinstance(geometry, dict) else None
+        if isinstance(saved_groups, list):
+            grouped_refs: dict[str, list[Any]] = {"inside": [], "outside": []}
+            for item in saved_groups:
+                if not isinstance(item, dict):
+                    continue
+                side = str(item.get("side", ""))
+                refs = item.get("refs")
+                if side not in grouped_refs or not isinstance(refs, list):
+                    continue
+                for ref in refs:
+                    if (
+                        isinstance(ref, (list, tuple))
+                        and len(ref) == 2
+                        and list(ref) not in grouped_refs[side]
+                    ):
+                        grouped_refs[side].append(list(ref))
+            if any(grouped_refs.values()):
+                regions: list[dict[str, Any]] = []
+                warnings: list[str] = []
+                for side in ("inside", "outside"):
+                    refs = grouped_refs[side]
+                    if not refs:
+                        continue
+                    side_geometry = dict(geometry)
+                    side_geometry.pop("adaptive_contours", None)
+                    side_geometry["contour"] = {"refs": refs}
+                    side_geometry["boundary_side"] = side
+                    side_regions, side_warnings = _pocket_geometry(
+                        operation, doc, params, ctx, heights,
+                        geometry_override=side_geometry,
+                    )
+                    regions.extend(side_regions)
+                    warnings.extend(side_warnings)
+                return regions, warnings
     cut_area_refs = _extra_geometry_refs(geometry, "cut_area")
     contour = geometry.get("contour") if isinstance(geometry, dict) else None
     refs = cut_area_refs or ((contour or {}).get("refs") if isinstance(contour, dict) else None)
@@ -2790,7 +2832,17 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
     chains = resolve_chains(doc, refs, origin_z=origin_z, expand=not is_open_chain(contour))
     warnings: list[str] = []
     regions: list[dict[str, Any]] = []
-    boundary_side = str((geometry or {}).get("boundary_side", "inside") or "inside") if isinstance(geometry, dict) else "inside"
+    parameter_geometry = params.get("geometry", {}) if isinstance(params.get("geometry"), dict) else {}
+    boundary_side = (
+        str(geometry.get("boundary_side") or "inside")
+        if isinstance(geometry, dict)
+        else "inside"
+    )
+    if (
+        getattr(operation, "Kind", "") == "mill_adaptive"
+        and not (isinstance(geometry, dict) and geometry.get("boundary_side"))
+    ):
+        boundary_side = str(parameter_geometry.get("boundary_side") or boundary_side)
 
     if boundary_side == "outside":
         # Bolsão/Adaptive "Fora da área": a seleção vira ilha protegida e a
