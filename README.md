@@ -6,10 +6,11 @@ modernos: setup, operação, ferramenta, geometria, alturas, passes e ligações
 Cobre **fresamento 2D/3D, torneamento, fio (erosão), simulação com remoção de
 material, verificação de colisão e pós-processador Fanuc**.
 
-Estado atual: as etapas **E0 a E9** de `docs/PENDENCIAS_V2.md` estão
-implementadas, com testes de núcleo, interface e integração GUI. Onde algo
-ficou simplificado ou sem validação em ambiente real, isso está declarado
-abaixo e também na tela (avisos no painel de operação/simulação e na árvore).
+Estado atual: fresamento 2D/3D, furação, torno, fio, simulação e pós estão
+implementados, com testes de núcleo, interface e um cenário 2D de ponta a
+ponta. Onde algo ficou simplificado ou sem validação em ambiente real, isso
+está declarado abaixo e também na tela (avisos no painel de operação/simulação
+e na árvore).
 
 ## Capturas reais
 
@@ -37,15 +38,7 @@ OK/FALHOU depois de atualizar o FreeCAD.
 
 ![Página de preferências do FCam](docs/capturas/preferencias_fcam.png)
 
-### Interface
-
-Capturas reais da janela do FreeCAD (offscreen, com a workbench FCam ativa):
-
-![Aba Fresamento — faixa e grupos 2D, 3D, Furação e Ações](docs/capturas/1_aba_fresamento.png)
-
-![Aba Torneamento — seis estratégias de torno visíveis](docs/capturas/2_aba_torneamento.png)
-
-![Aba Fio (erosão) — 2 eixos, cônico e 4 eixos](docs/capturas/3_aba_fio.png)
+### Simulação
 
 Painel de simulação 3D (mostrar, bruto, trajetória, alcance e avisos de
 limitação):
@@ -155,9 +148,49 @@ limitação):
   indicador visual de lado/sentido (setas, offset e início/fim) em contornos;
   cada item da lista de contornos exibe ↻ horário / ↺ anti-horário e permite
   inverter o sentido com um clique.
-- **Verificar posição e simulação:** clique nas linhas do percurso funciona
-  com o viewport focado ou não, setas ←/→ e Esc funcionam, e a varredura de
-  colisão usa amostragem adaptativa com cache de poses para percursos longos.
+- **Verificar posição:** clique no percurso leva a ferramenta ao ponto (o
+  clique reconhece o caminho, não a peça), setas ←/→, Esc e o mesmo **player**
+  da simulação (início, passo, play/pausa, fim, barra e velocidade). Mostra só
+  peça e percurso (o bruto não é desenhado) e a peça some quando o Body está
+  oculto. A ferramenta vira **sólidos temporários selecionáveis** (corte,
+  haste, suporte e eixo de centro) para medir com o **Measure** do FreeCAD,
+  com realce/ímã de arestas ao passar o mouse; tudo é removido ao sair.
+- **Setup ativo:** como o "Active body" do PartDesign — botão direito →
+  **Ativar setup**, ícone com marca verde; novas operações entram no setup
+  ativo e aparecem dentro dele na árvore.
+- **Menu de contexto do FCam:** dentro da bancada o botão direito mostra só os
+  comandos do FCam (Setup, Operação e Trabalho) e abre junto ao clique; nas
+  outras bancadas o menu do FreeCAD fica intacto.
+- **Painel Tasks:** oculto na bancada, mas aparece sozinho enquanto um comando
+  nativo precisa dele (Measure, Sketcher…), escondendo Relatório/console.
+- **Padrões do usuário (botão ⋮):** salvar os valores atuais como padrão em
+  Setup, Operações, Gerenciador e Editor de ferramentas (vale para itens
+  novos).
+- **WCS dinâmico no estilo NX:** manipulador para mover e girar o WCS no
+  viewport com incremento ajustável (passos de 15° na rotação).
+- **Fronteiras em etapas:** adicionar contorno (face, sketch ou linhas do
+  Draft), escolher **Dentro/Fora** e só então liberar o próximo; zonas de
+  evitar e janelas (manter dentro) na mesma lista.
+- **Avanço e rotação no estilo Fusion:** RPM ⇄ velocidade de corte ligados,
+  **avanço de corte (mm/min) em destaque** com o avanço por dente recalculado
+  e a fórmula Vf = fz × Z × n; avanços de entrada, saída, transição, rampa,
+  mergulho e retração na mesma aba.
+- **Refrigeração com código M:** Inundação (M08) e Ar comprimido (M07); os
+  demais ficam sem código fixo (variam por fabricante).
+- **Chanfro 2D** pela largura do chanfro e afastamento da ponta (geometria
+  da ferramenta), com erro claro se o chanfro não cabe na ferramenta.
+- **Colisão com a ferramenta modelada (opcional):** nas Ligações, usar haste,
+  pescoço e suporte modelados ou só o diâmetro; colisão em corte vira UNSAFE e
+  bloqueia o pós.
+- **Adaptive sem travar:** prévia ao vivo com progresso e cancelamento, motor
+  `area.Adaptive2d` com tolerância mínima configurável e pré-filtro rápido da
+  verificação de ligações.
+- **Preferências (Editar → Preferências → FCam):** liga/desliga dos recursos
+  que dependem da interface do FreeCAD e padrões (Adaptive rápido, colisão com
+  ferramenta modelada, velocidade do player).
+- **Diagnóstico de compatibilidade** (menu FCam ou Preferências): depois de
+  atualizar o FreeCAD, testa motor do Adaptive, OpenCASCADE, painéis, menu,
+  seleção, vista 3D e Measure e grava `fcam_diagnostico.txt` com OK/FALHOU.
 
 ## Limitações declaradas na tela
 
@@ -170,7 +203,7 @@ limitação):
   de status/resultado da operação; mesmo quando a OpenCamLib é detectada, o
   aviso orienta conferir o percurso e testar na máquina do autor.
 
-Outras simplificações conhecidas (detalhadas em `docs/RELATORIO.md`):
+Outras simplificações conhecidas:
 Rest 2D booleano cobre contorno fechado (Cavidade/Adaptive seguem com seus
 offsets); a pré-furação cria ferramenta própria de broca derivada do diâmetro
 (ou `pre_drill_tool_diameter`), sem escolher da biblioteca; Trace/Engrave usam
@@ -187,7 +220,7 @@ pasta `Mod` do usuário do FreeCAD. Para o FreeCAD snap:
 
 ```bash
 mkdir -p ~/snap/freecad/common/Mod
-ln -sfn /home/rafa/My_apps/Fcam2 ~/snap/freecad/common/Mod/Fcam2
+ln -sfn "<pasta onde você clonou>/Fcam2" ~/snap/freecad/common/Mod/Fcam2
 ```
 
 Para outras instalações, use a pasta `Mod` correspondente (por exemplo
@@ -197,28 +230,35 @@ Para outras instalações, use a pasta `Mod` correspondente (por exemplo
 ## Como usar
 
 1. Escolha a workbench **FCam**.
-2. **Novo trabalho CAM** cria o grupo `Trabalho CAM`.
-3. Selecione um corpo no modelo e clique em **Novo setup**: o painel abre com
-   o modelo já escolhido e um estoque inicial; ajuste estoque, WCS, tipo de
+2. Selecione um corpo no modelo e clique em **Novo setup**: o grupo
+   `Trabalho CAM` é criado sozinho na primeira vez e o painel abre com o
+   modelo já escolhido e um estoque inicial; ajuste estoque, WCS, tipo de
    operação e dados do programa e clique em **Salvar setup**. Duplo clique no
-   setup reabre o painel.
-4. **Gerenciador de ferramentas** abre a biblioteca. Ferramentas padrão são
+   setup reabre o painel; com vários setups, use **Ativar setup** no botão
+   direito para escolher onde as novas operações entram.
+3. **Gerenciador de ferramentas** abre a biblioteca. Ferramentas padrão são
    somente leitura: use **Duplicar** para editar em “Minha biblioteca”.
    **Inserir no documento** copia a ferramenta selecionada para o trabalho CAM
    ativo.
-5. **Nova operação** abre o painel. Escolha a estratégia (pela faixa, menu ou
+4. **Nova operação** abre o painel. Escolha a estratégia (pela faixa, menu ou
    botão), configure Ferramenta, Geometria, Alturas, Passes e Ligações e clique
    em **Criar operação**. A prévia atualiza ao vivo; a operação passa para
    **Gerada** com a trajetória no viewport. Duplo clique reabre; o botão direito
    oferece editar, duplicar, regenerar, excluir e mover para setup.
-6. Com a operação selecionada, use **Simular**, **Verificar posição** e
-   **G-code (Fanuc)** na faixa ou no painel.
+5. Com a operação selecionada, use **Simular**, **Verificar posição** e
+   **G-code** na faixa ou no painel (o pós vem do perfil escolhido no Setup).
+6. Depois de atualizar o FreeCAD, rode **FCam → Diagnóstico de
+   compatibilidade**; se algo da interface parar de funcionar, desligue o
+   recurso em **Editar → Preferências → FCam**.
 
 Arquivos do usuário:
 
 - Biblioteca: `UserAppData/Fcam/libraries/user.fctools`
   (no snap: `~/snap/freecad/common/Fcam/libraries/user.fctools`).
 - Modelos de furação: `UserAppData/Fcam/drill_templates.json`.
+- Padrões do usuário (botão ⋮) e preferências: parâmetros do FreeCAD
+  (`BaseApp/Preferences/Mod/Fcam`).
+- Log do diagnóstico: `UserAppData/fcam_diagnostico.txt`.
 - Arquivos corrompidos do usuário são copiados para `.corrompido-<data>.bak` e
   a workbench continua com a biblioteca padrão.
 
@@ -233,8 +273,10 @@ scripts/test_ui.sh    # painéis e diálogos em Qt offscreen
 scripts/test_gui.sh   # workbench carregada no FreeCAD com GUI offscreen
 ```
 
-Capturas reais da faixa podem ser regeneradas com
-`FCAM_RIBBON_SHOTS=docs/capturas scripts/test_gui.sh`.
+Para testar mudanças sem reiniciar o FreeCAD, rode no console Python:
+`exec(open("<pasta do Fcam2>/reload_fcam.py").read())` (fecha verificação/
+simulação abertas e recarrega os módulos; ViewProviders novos pedem reabrir o
+documento).
 
 ## Estrutura
 
@@ -243,29 +285,40 @@ InitGui.py                  registro da workbench no FreeCAD
 package.xml                 metadados do addon (Addon Manager)
 LICENSE                     GNU LGPL 2.1 (LGPL-2.1-or-later)
 fcam/
-  models.py, library.py     ferramentas, materiais, validação, bibliotecas
-  document.py               objetos CAM persistentes, ViewProviders, mover setup
+  models.py, library.py     ferramentas, materiais, refrigeração, bibliotecas
+  document.py               objetos CAM persistentes, ViewProviders, setup ativo,
+                            menus de contexto, mover setup
   operations.py             registro dos tipos de operação
   operation_params.py       parâmetros, alturas, validação e resumo
   operation_editor.py       painel de operação (abas, seleção, prévia ao vivo)
-  toolpath.py               2D, furação, adaptativo, pré-furação, extras, pós
+  toolpath.py               2D, furação, pré-furação, máscaras e ligações
   strategies_extra.py       Trace/Engrave por normal, adaptive, circular, rosca
+  area_adaptive.py          adaptador do motor area.Adaptive2d (progresso/cancelar)
+  links.py                  verificação de ligações e colisão (envelope + booleanos)
+  wcs_editor.py, wcs_manipulator.py, wcs_overlay.py   WCS e manipulador estilo NX
+  user_defaults.py          padrões do usuário (botão ⋮)
+  preferences.py            página Editar → Preferências → FCam
+  diagnostics.py            diagnóstico de compatibilidade com o FreeCAD
+  post.py, post_profiles.py, post_validation.py, post_freecad.py, post_dialog.py
+                            pós-processadores, perfis e validação
+  tool_preview.py           prévia 3D da ferramenta selecionada na árvore
   mill3d/                   3D (base/drop-cutter, toolpath, OCL opcional)
   lathe/                    torno (geo, toolpath, post)
   wire/                     fio/erosão (geo, toolpath, post, sync/cantos)
-  sim/                      simulação 3D, material, colisão, comparação
+  sim/                      simulação 3D, verificar posição, material, colisão
   drill_templates.py        persistência de modelos de furação
   drill_template_editor.py  editor de modelos com vários passos
-  ribbon.py                 faixa rolável, menus, ícones e guard do Tasks
+  ribbon.py                 faixa rolável, ícones e controle do painel Tasks
   tool_manager.py, tool_editor.py, setup_editor.py, preview.py
   commands.py, icons.py, paths.py, theme.py, version.py
 resources/
   icons/*.svg, tools/starter_library.json
 scripts/
   generate_icons.py, test.sh, test_ui.sh, test_gui.sh
+reload_fcam.py              recarregar o FCam sem reiniciar o FreeCAD
 tests/
 docs/
-  PENDENCIAS_V2.md, RELATORIO.md, capturas/, mockups/, referências
+  capturas/, mockups/
 ```
 
 ## Referências e licença
