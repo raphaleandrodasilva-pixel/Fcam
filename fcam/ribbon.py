@@ -378,13 +378,117 @@ def _tasks_dock() -> Any | None:
     return None
 
 
+def _native_task_active() -> bool:
+    """Há um diálogo de tarefa nativo aberto (Measure, Sketcher...)?"""
+    try:
+        import FreeCADGui as Gui
+
+        return bool(Gui.Control.activeDialog())
+    except Exception:
+        return False
+
+
+def _all_overlay_panels() -> list[Any]:
+    try:
+        import FreeCADGui as Gui
+
+        win = Gui.getMainWindow()
+        return [tw for tw in win.findChildren(QtWidgets.QTabWidget)
+                if "Overlay" in str(tw.metaObject().className())]
+    except Exception:
+        return []
+
+
+def _show_tasks_for_dialog() -> None:
+    """Mostra o Tasks enquanto um comando nativo usa o painel de tarefas.
+
+    No modo overlay o FreeCAD reexibe outros painéis junto (ex.: Report View
+    embaixo, modo "Task show"); esses voltam a ser escondidos."""
+    dock = _tasks_dock()
+    task_panels = _tasks_overlay_panels(dock) if dock is not None else []
+    def _only_output(tw: Any) -> bool:
+        try:
+            texts = [str(tw.tabText(i)).lower() for i in range(tw.count())]
+            return bool(texts) and all(("report" in t or "relat" in t or "python" in t) for t in texts)
+        except Exception:
+            return False
+
+    others_hidden = [tw for tw in _all_overlay_panels()
+                     if tw not in task_panels and (not tw.isVisible() or _only_output(tw))]
+    if not _pref("HideOutputDuringTasks"):
+        others_hidden = []
+    _RIBBON["tasks_rehide"] = others_hidden
+    for tw in task_panels:
+        try:
+            tw.show()
+        except Exception:
+            pass
+    if dock is not None:
+        try:
+            dock.show()
+            dock.raise_()
+        except Exception:
+            pass
+
+    def rehide() -> None:
+        for tw in others_hidden:
+            try:
+                if tw.isVisible():
+                    tw.hide()
+            except Exception:
+                pass
+
+    for delay in (0, 150, 400):
+        QtCore.QTimer.singleShot(delay, rehide)
+
+
+def _poll_task_dialog() -> None:
+    if not _RIBBON.get("active"):
+        timer = _RIBBON.pop("tasks_poll", None)
+        if timer is not None:
+            timer.stop()
+        _RIBBON["tasks_for_dialog"] = False
+        return
+    active = _native_task_active()
+    if active and not _RIBBON.get("tasks_for_dialog"):
+        _RIBBON["tasks_for_dialog"] = True
+        _show_tasks_for_dialog()
+    elif active:
+        # O FreeCAD reexibe painéis overlay (ex.: Report View embaixo) enquanto
+        # o diálogo nativo está aberto: mantém escondidos os que já estavam.
+        for tw in _RIBBON.get("tasks_rehide") or []:
+            try:
+                if tw.isVisible():
+                    tw.hide()
+            except Exception:
+                pass
+    elif not active and _RIBBON.get("tasks_for_dialog"):
+        _RIBBON["tasks_for_dialog"] = False
+        _RIBBON["tasks_rehide"] = []
+        _hide_tasks_force()
+
+
+def _start_task_poll() -> None:
+    if _RIBBON.get("tasks_poll") is not None:
+        return
+    try:
+        timer = QtCore.QTimer()
+        timer.setInterval(300)
+        timer.timeout.connect(_poll_task_dialog)
+        timer.start()
+        _RIBBON["tasks_poll"] = timer
+    except Exception:
+        pass
+
+
 class _OverlayTasksGuard(QtCore.QObject):
     """Mantém escondido o painel overlay do Tasks enquanto a bancada FCam está
     ativa (o gerenciador de overlay do FreeCAD tenta reexibi-lo)."""
 
     def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802
         try:
-            if event.type() == QtCore.QEvent.Show and _RIBBON.get("active"):
+            if (event.type() == QtCore.QEvent.Show and _RIBBON.get("active")
+                    and not _native_task_active()):
                 QtCore.QTimer.singleShot(0, obj.hide)
         except Exception:
             pass
@@ -457,8 +561,17 @@ def _guard_tasks_dock(*_args: Any) -> None:
         _hide_tasks_force()
 
 
+def _pref(key: str) -> bool:
+    try:
+        from . import preferences
+
+        return preferences.get_bool(key)
+    except Exception:
+        return True
+
+
 def _hide_tasks_force() -> None:
-    if not _RIBBON.get("active"):
+    if not _RIBBON.get("active") or _native_task_active() or not _pref("HideTasks"):
         return
     dock = _tasks_dock()
     if dock is None:
@@ -473,6 +586,8 @@ def _hide_tasks_force() -> None:
 
 def _hide_tasks_dock() -> None:
     """Esconde o painel Tasks nativo somente enquanto a bancada FCam está ativa."""
+    if not _pref("HideTasks"):
+        return
     dock = _tasks_dock()
     if dock is None:
         return
@@ -487,6 +602,9 @@ def _hide_tasks_dock() -> None:
             _RIBBON["tasks_guard_connected"] = True
     except Exception:
         pass
+    _start_task_poll()
+    if _native_task_active():
+        return
     try:
         dock.hide()
     except Exception:
@@ -495,6 +613,13 @@ def _hide_tasks_dock() -> None:
 
 
 def _restore_tasks_dock() -> None:
+    timer = _RIBBON.pop("tasks_poll", None)
+    if timer is not None:
+        try:
+            timer.stop()
+        except Exception:
+            pass
+    _RIBBON["tasks_for_dialog"] = False
     _restore_tasks_overlay()
     dock = _tasks_dock()
     was_visible = bool(_RIBBON.pop("tasks_was_visible", False))

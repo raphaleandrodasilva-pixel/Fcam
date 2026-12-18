@@ -220,7 +220,8 @@ class CoinScene:
         sw.whichChild.setValue(0 if visible else -1)
 
     def set_polyline(self, name: str, segments: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
-                     color: tuple[float, float, float], width: float = 2.0, visible: bool = True) -> None:
+                     color: tuple[float, float, float], width: float = 2.0, visible: bool = True,
+                     on_top: bool = False) -> None:
         sw = self._switch(name)
         if sw is None:
             return
@@ -229,6 +230,14 @@ class CoinScene:
         if not segments:
             sw.whichChild.setValue(-1)
             return
+        if on_top:
+            # Desenha por cima de tudo (sem teste de profundidade).
+            try:
+                depth = coin.SoDepthBuffer()
+                depth.test.setValue(False)
+                sep.addChild(depth)
+            except Exception:
+                pass
         sep.addChild(_rgba(color, 0.0))
         draw = coin.SoDrawStyle()
         draw.lineWidth.setValue(float(width))

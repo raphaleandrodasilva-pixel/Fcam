@@ -43,7 +43,7 @@ _PANEL_STYLE = (
 _BAR_STYLE = (
     "QWidget#FcamSimPlayback { background:#FFFFFF; border:1px solid #C7D2DF; border-radius:10px; }"
     "QPushButton { background:#FFFFFF; color:#26384B; border:1px solid #C7D2DF; border-radius:5px;"
-    " padding:3px 7px; font-weight:700; }"
+    " padding:3px 7px; font-weight:700; min-width:0px; }"
     "QPushButton#SimPlay { background:#0B6FD6; color:#FFFFFF; border-color:#0B6FD6; }"
     "QLabel { color:#26384B; font-size:12px; }"
     "QSlider::groove:horizontal { height:5px; background:#DCE6F2; border-radius:2px; }"
@@ -259,7 +259,7 @@ class SimPlaybackBar(QtWidgets.QWidget):
         self.speed_spin.setRange(0.25, 50.0)
         self.speed_spin.setDecimals(2)
         self.speed_spin.setSingleStep(0.5)
-        self.speed_spin.setValue(4.0)
+        self.speed_spin.setValue(float(getattr(session, "speed", 4.0) or 4.0))
         self.speed_spin.setSuffix("x")
         self.speed_spin.setFixedWidth(68)
         self.speed_spin.valueChanged.connect(self._on_speed)
@@ -282,7 +282,7 @@ class SimPlaybackBar(QtWidgets.QWidget):
         self.slider.blockSignals(False)
         self._syncing = False
         pct = 0 if total <= 1 else int(round(100.0 * index / (total - 1)))
-        self.progress_label.setText(f"{pct}% · velocidade {self.speed_spin.value():g}x")
+        self.progress_label.setText(f"{pct}%")
         icon_name = "sim_pause" if self.session.playing else "sim_play"
         if icon_name != self._play_icon_name:
             self.play_btn.setIcon(self._icons[icon_name])
@@ -310,7 +310,7 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                  ask_holder: bool = False, holder: dict[str, Any] | None = None,
                  install_ui: bool = True, install_events: bool = True, scope: str = "selected"):
         self.playing = False
-        self.speed = 4.0
+        self.speed = simverify._pref_speed()
         self.scope = str(scope or "selected")
         self.panel: Any | None = None
         self.playback_bar: Any | None = None

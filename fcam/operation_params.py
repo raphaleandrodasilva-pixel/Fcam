@@ -550,6 +550,12 @@ def default_parameters(tool: dict[str, Any] | None = None,
                        stock_context: dict[str, float] | None = None) -> dict[str, Any]:
     """Parâmetros iniciais; usa os dados de corte e a altura do estoque."""
     params = copy.deepcopy(DEFAULT_PARAMETERS)
+    try:  # preferência do usuário (Editar → Preferências → FCam)
+        from . import preferences
+
+        params["linking"]["collision_tool_model"] = preferences.get_bool("CollisionToolModel")
+    except Exception:
+        pass
     ctx = default_stock_context(stock_context.get("stock_top", 0.0) - stock_context.get("stock_bottom", -20.0)) if stock_context else default_stock_context()
     if stock_context:
         ctx.update({k: float(stock_context[k]) for k in ctx if k in stock_context})

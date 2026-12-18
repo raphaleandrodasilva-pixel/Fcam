@@ -162,10 +162,10 @@ class _ToolSelectionObserver:
         else:
             clear()
 
-    def addSelection(self, doc: str, obj: str, sub: str, pnt: Any) -> None:  # noqa: N802
+    def addSelection(self, doc: str, obj: str = "", sub: str = "", pnt: Any = None) -> None:  # noqa: N802
         self._update(doc)
 
-    def removeSelection(self, doc: str, obj: str, sub: str, pnt: Any) -> None:  # noqa: N802
+    def removeSelection(self, doc: str, obj: str = "", sub: str = "", pnt: Any = None) -> None:  # noqa: N802
         self._update(doc)
 
     def setSelection(self, doc: str) -> None:  # noqa: N802
@@ -182,8 +182,17 @@ def install() -> None:
         return
     try:
         import FreeCADGui as Gui
+        # O observador fica guardado no módulo FreeCAD (sobrevive ao recarrega):
+        # remove o da carga anterior para não acumular instâncias antigas.
+        stale = getattr(App, "_fcam_tool_observer", None)
+        if stale is not None:
+            try:
+                Gui.Selection.removeObserver(stale)
+            except Exception:
+                pass
         _OBSERVER = _ToolSelectionObserver()
         Gui.Selection.addObserver(_OBSERVER)
+        App._fcam_tool_observer = _OBSERVER
     except Exception:
         _OBSERVER = None
 
@@ -197,5 +206,7 @@ def remove_observer() -> None:
         Gui.Selection.removeObserver(_OBSERVER)
     except Exception:
         pass
+    if getattr(App, "_fcam_tool_observer", None) is _OBSERVER:
+        App._fcam_tool_observer = None
     _OBSERVER = None
     clear()

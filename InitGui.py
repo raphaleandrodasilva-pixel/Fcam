@@ -51,6 +51,14 @@ except Exception:
 
 import FreeCADGui as Gui  # noqa: E402
 
+# Página em Editar → Preferências → FCam (disponível mesmo sem ativar a bancada).
+try:
+    from fcam import preferences as _fcam_preferences
+
+    _fcam_preferences.register_page()
+except Exception:
+    pass
+
 
 class FcamWorkbench(Workbench):
     MenuText = "FCam"

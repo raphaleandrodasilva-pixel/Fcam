@@ -11,6 +11,16 @@ from . import toolpath as tpv
 from .toolpath import ToolpathError
 
 
+def _adaptive_tol_floor() -> float:
+    """Tolerância mínima do motor Adaptive (preferência "Adaptive rápido")."""
+    try:
+        from . import preferences
+
+        return 0.05 if preferences.get_bool("AdaptiveFast") else 0.001
+    except Exception:
+        return 0.05
+
+
 def _origin(ctx: dict[str, float]) -> list[float]:
     return tpv._origin(ctx)
 
@@ -1098,7 +1108,7 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
                 stepover_factor=max(0.01, min(0.95, load_pct / 100.0)),
                 # Precisão interna do Adaptive2d: abaixo de ~0,05 o C++ fica 10–15×
                 # mais lento sem mudar o percurso de desbaste de forma útil.
-                tolerance=max(0.05, tolerance),
+                tolerance=max(_adaptive_tol_floor(), tolerance),
                 progress=lambda: tpv.report_progress(40, "Executando area.Adaptive2d…"),
                 stock_to_leave=stock_radial,
                 helix_diameter=helix_d,

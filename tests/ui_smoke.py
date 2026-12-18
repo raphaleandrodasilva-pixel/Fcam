@@ -1844,7 +1844,7 @@ def main_sim_panel_layout():
         assert btn.width() >= 30 and btn.height() >= 28
     bar.sync(40, 81)
     assert "50%" in bar.progress_label.text(), bar.progress_label.text()
-    assert "velocidade" in bar.progress_label.text()
+    assert bar.speed_spin.value() > 0  # velocidade fica no campo ao lado (rótulo só com %)
     bar.close()
     app.processEvents()
     # Barra de informação: os rótulos precisam ter largura/texto visível.

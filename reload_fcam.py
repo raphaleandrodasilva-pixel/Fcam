@@ -41,6 +41,22 @@ try:
 except Exception:
     pass
 
+# Fecha Verificar posição / Simulação abertas: depois do reload ninguém mais
+# teria a referência e a peça/ferramenta antigas ficariam presas na vista 3D.
+for _mod_name, _attr in (("fcam.sim.verify", "_ACTIVE_SESSION"), ("fcam.sim.playback", "_ACTIVE_SIM")):
+    try:
+        _sess = getattr(sys.modules.get(_mod_name), _attr, None)
+        if _sess is not None and not getattr(_sess, "closed", True):
+            _sess.close()
+    except Exception:
+        pass
+try:
+    _sess = getattr(App, "_fcam_verify_session", None)
+    if _sess is not None and not getattr(_sess, "closed", True):
+        _sess.close()
+except Exception:
+    pass
+
 names = {m.name for m in pkgutil.walk_packages(fcam.__path__, "fcam.")}
 names.update(n for n in list(sys.modules) if n.startswith("fcam."))
 errors = []

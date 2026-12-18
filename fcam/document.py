@@ -816,6 +816,13 @@ def _keep_only_fcam_actions(menu: Any) -> None:
     if not _fcam_workbench_active():
         return
     try:
+        from . import preferences
+
+        if not preferences.get_bool("FilterContextMenu"):
+            return
+    except Exception:
+        pass
+    try:
         from PySide6 import QtCore, QtWidgets
     except ImportError:  # pragma: no cover
         from PySide2 import QtCore, QtWidgets  # type: ignore

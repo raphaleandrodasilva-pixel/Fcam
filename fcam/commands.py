@@ -14,7 +14,8 @@ from .icons import icon_path
 # Mantidos para compatibilidade com consumidores antigos; a barra visível é a
 # faixa em abas de fcam/ribbon.py.
 TOOLBAR = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc"]
-MENU = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc"]
+MENU = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc",
+        "Separator", "Fcam_Diagnostics"]
 
 _COMMAND_CLASSES: dict[str, Any] = {}
 FAMILY_DEFAULT_SETUP_TYPE = {"milling": "Milling", "turning": "Turning", "wire": "Wire"}
@@ -327,6 +328,35 @@ def _selected_operation() -> Any | None:
     return ops[-1] if ops else None
 
 
+class DiagnosticsCommand:
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Diagnóstico de compatibilidade",
+            "Testa os pontos do FCam que dependem da versão do FreeCAD e grava um log (OK/FALHOU).",
+            "verify",
+        )
+
+    def IsActive(self) -> bool:
+        return True
+
+    def Activated(self) -> None:
+        try:
+            from . import diagnostics
+
+            results, path = diagnostics.run_diagnostics()
+            failed = [r for r in results if r[1] == "FALHOU"]
+            text = f"{len(results) - len(failed)} OK, {len(failed)} falharam.\nLog: {path}"
+            if failed:
+                text += "\n\n" + "\n".join(f"• {n}: {d}" for n, _s, d in failed[:10])
+            try:
+                from PySide6 import QtWidgets
+            except ImportError:  # pragma: no cover
+                from PySide2 import QtWidgets  # type: ignore
+            QtWidgets.QMessageBox.information(Gui.getMainWindow(), "Diagnóstico FCam", text)
+        except Exception as exc:
+            _status(f"Não foi possível rodar o diagnóstico: {exc}", 8000)
+
+
 class VerifyPositionCommand:
     def GetResources(self) -> dict[str, str]:
         return _command_resources(
@@ -454,6 +484,7 @@ def register_commands() -> None:
         "Fcam_VerifyPosition": VerifyPositionCommand,
         "Fcam_Simulate": SimulateCommand,
         "Fcam_PostFanuc": PostFanucCommand,
+        "Fcam_Diagnostics": DiagnosticsCommand,
     }
     for kind in operations.OP_TYPES:
         commands[f"Fcam_Op_{kind}"] = type(f"StrategyCommand_{kind}", (StrategyCommand,), {"kind": kind})

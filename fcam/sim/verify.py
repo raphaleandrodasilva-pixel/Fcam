@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from typing import Any
 
 try:
@@ -26,6 +27,24 @@ except Exception:  # pragma: no cover
 _ACTIVE_SESSION: Any = None
 
 
+def _pref_bool(key: str) -> bool:
+    try:
+        from .. import preferences
+
+        return preferences.get_bool(key)
+    except Exception:
+        return True
+
+
+def _pref_speed() -> float:
+    try:
+        from .. import preferences
+
+        return preferences.get_float("PlayerSpeed")
+    except Exception:
+        return 4.0
+
+
 def _tool_data(operation: Any) -> dict[str, Any]:
     tool_obj = getattr(operation, "Tool", None)
     if tool_obj is None:
@@ -46,6 +65,15 @@ class VerifyPositionSession(QtCore.QObject):
         self.operation = operation
         self.parent_widget = parent
         self.closed = False
+        # Player (mesmo da simulação): a subclasse já pode ter definido antes.
+        if not hasattr(self, "playing"):
+            self.playing = False
+        if not hasattr(self, "speed"):
+            self.speed = _pref_speed()
+        if not hasattr(self, "playback_bar"):
+            self.playback_bar = None
+        if not hasattr(self, "_timer"):
+            self._timer = None
         self.ask_holder = bool(ask_holder)
         self.path = simpath.build_path(operation)
         self.points = self.path.get("points", [])
@@ -67,6 +95,10 @@ class VerifyPositionSession(QtCore.QObject):
         self._event_installed = False
         self._tool_mesh_cache: dict[str, Any] = {}
         self._tool_cache_key: Any = None
+        self._doc_tool: dict[str, Any] = {}
+        self._doc_tool_group: Any = None
+        self._doc_tool_key: Any = None
+        self._doc_tool_failed = False
         self._check_cut_collision = True
         self.info_bar: Any | None = None
         self.info_bubble: Any | None = None
@@ -96,6 +128,27 @@ class VerifyPositionSession(QtCore.QObject):
                     self._app_filter = True
             except Exception:
                 pass
+        # Clique no percurso pelo próprio evento Coin da vista 3D: a posição vem
+        # no mesmo sistema de getPointOnViewport (origem embaixo, pixels do
+        # dispositivo), então clique e projeção do percurso batem sempre.
+        self._coin_cb = None
+        self._coin_move_cb = None
+        self._hover_edge: Any = None
+        self._hover_t = 0.0
+        self._edge_cache_key: Any = None
+        self._edge_cache: list[Any] = []
+        self._coin_press: tuple[float, float] | None = None
+        if install_events and self.view is not None and coin is not None:
+            try:
+                self._coin_cb = self.view.addEventCallbackPivy(
+                    coin.SoMouseButtonEvent.getClassTypeId(), self._on_coin_mouse)
+            except Exception:
+                self._coin_cb = None
+            try:
+                self._coin_move_cb = self.view.addEventCallbackPivy(
+                    coin.SoLocation2Event.getClassTypeId(), self._on_coin_move)
+            except Exception:
+                self._coin_move_cb = None
         if self.points:
             self.set_point(0)
 
@@ -186,10 +239,12 @@ class VerifyPositionSession(QtCore.QObject):
     def _build_scene(self) -> None:
         if self.scene is None or not self.scene.available():
             return
-        if self.part_shape is not None:
-            self.scene.set_shape("part", self.part_shape, (0.62, 0.69, 0.77), transparency=0.0, tolerance=0.6)
-        if self.stock_shape is not None:
-            self.scene.set_shape("stock", self.stock_shape, (0.92, 0.86, 0.66), transparency=0.72, tolerance=0.8)
+        # A peça só é desenhada se o modelo estiver visível na árvore: com o Body
+        # escondido o usuário quer ver só o percurso (a colisão continua usando a peça).
+        self._part_drawn = None
+        self._sync_part_visibility()
+        # O bruto não é desenhado: a verificação é para ler as coordenadas da
+        # ferramenta no percurso (ele continua sendo usado na checagem de colisão).
         cut_segs, rapid_segs, other_segs = [], [], []
         for seg in self.segments:
             a, b = seg["a"], seg["b"]
@@ -204,6 +259,37 @@ class VerifyPositionSession(QtCore.QObject):
         self.scene.set_polyline("path_rapid", rapid_segs, (0.95, 0.62, 0.10), width=1.2)
         self.scene.set_polyline("path_other", other_segs, (0.95, 0.45, 0.10), width=2.2)
 
+    def _model_visible(self) -> bool:
+        """Body visível na árvore? Apagado/inválido conta como escondido."""
+        model = self.model
+        if model is None:
+            return False
+        try:
+            doc = model.Document
+            if doc is None or doc.getObject(model.Name) is None:
+                return False
+            vo = model.ViewObject
+            return bool(vo.Visibility) if vo is not None else False
+        except Exception:
+            return False
+
+    def _sync_part_visibility(self) -> None:
+        """Peça segue o olho do Body na árvore, também durante o play."""
+        if self.scene is None or not self.scene.available():
+            return
+        want = self.part_shape is not None and self._model_visible()
+        if want == getattr(self, "_part_drawn", None):
+            return
+        try:
+            if want:
+                self.scene.set_shape("part", self.part_shape, (0.62, 0.69, 0.77),
+                                     transparency=0.0, tolerance=0.6)
+            else:
+                self.scene.set_empty("part")
+            self._part_drawn = want
+        except Exception:
+            pass
+
     def _build_ui(self) -> None:
         parent = self.parent_widget
         if parent is None:
@@ -217,9 +303,20 @@ class VerifyPositionSession(QtCore.QObject):
         self.info_bar.show()
         self.info_bubble = siminfo.make_hint_label(
             parent,
-            "Clique no percurso: a ferramenta vai para o ponto (sem animação). ← → andam ponto a ponto. Esc sai.",
+            "Clique no percurso: a ferramenta vai para o ponto. Use o player para animar; ← → andam ponto a ponto. Esc sai.",
         )
         self.hint_label = siminfo.make_hint_label(parent, "Sem colisão")
+        try:
+            from .playback import SimPlaybackBar
+
+            self.playback_bar = SimPlaybackBar(self, parent)
+            self.playback_bar.show()
+            self._timer = QtCore.QTimer(self)
+            self._timer.setInterval(60)
+            self._timer.timeout.connect(self._on_tick)
+        except Exception:
+            self.playback_bar = None
+            self._timer = None
         self._layout_overlays()
         try:
             parent.installEventFilter(self)
@@ -268,6 +365,15 @@ class VerifyPositionSession(QtCore.QObject):
         if self.info_bar is not None:
             self.info_bar.setGeometry(vx, vy + max(0, vh - 30), vw, 30)
             self.info_bar.raise_()
+        bar_top = vy + vh - 30
+        if self.playback_bar is not None:
+            bar_h = max(38, int(self.playback_bar.height()))
+            w = min(760, max(360, vw - 40))
+            if vw < 400:
+                w = max(240, vw - 12)
+            bar_top = vy + vh - 30 - bar_h - 8
+            self.playback_bar.setGeometry(vx + max(4, (vw - w) // 2), bar_top, w, bar_h)
+            self.playback_bar.raise_()
         if self.info_bubble is not None:
             w = min(340, max(180, vw - 20))
             self.info_bubble.setFixedWidth(w)
@@ -280,7 +386,7 @@ class VerifyPositionSession(QtCore.QObject):
             self.hint_label.setFixedWidth(w)
             self.hint_label.adjustSize()
             h = max(30, self.hint_label.height())
-            self.hint_label.move(vx + max(6, vw - w - 10), vy + max(10, vh - 30 - h - 10))
+            self.hint_label.move(vx + max(6, vw - w - 10), max(vy + 10, bar_top - h - 10))
             self.hint_label.show()
             self.hint_label.raise_()
 
@@ -317,6 +423,12 @@ class VerifyPositionSession(QtCore.QObject):
         }
         trans = {"cut": 0.35, "shank": 0.55, "holder": 0.30}
         wx, wy, wz = [float(v) for v in self.current_world]
+        # Ferramenta como sólido temporário do documento (estilo NX): dá para
+        # selecionar as faces e medir até a parede com o Measure do FreeCAD.
+        if self._update_doc_tool(colors, trans, (wx, wy, wz)):
+            for name in ("cut", "shank", "holder"):
+                self.scene.set_empty(f"tool_{name}")
+            return
         for name in ("cut", "shank", "holder"):
             mesh = self._tool_mesh_cache.get(name)
             if mesh:
@@ -326,6 +438,113 @@ class VerifyPositionSession(QtCore.QObject):
             else:
                 self.scene.set_empty(f"tool_{name}")
 
+    _DOC_TOOL_LABELS = {"cut": "Ferramenta — corte", "shank": "Ferramenta — haste",
+                        "holder": "Ferramenta — suporte"}
+
+    def _add_doc_tool_axis(self, doc: Any, group: Any, local: dict[str, Any]) -> None:
+        """Linha de centro + ponto no centro da ponta: medir a partir do eixo."""
+        if self.family != "milling":
+            return
+        try:
+            import Part
+
+            zmax = 0.0
+            for shape in local.values():
+                if shape is not None and not shape.isNull():
+                    zmax = max(zmax, float(shape.BoundBox.ZMax))
+            if zmax <= 1e-6:
+                return
+            axis = Part.Compound([
+                Part.LineSegment(App.Vector(0, 0, 0), App.Vector(0, 0, zmax)).toShape(),
+                Part.Vertex(App.Vector(0, 0, 0)),
+            ])
+            obj = doc.addObject("Part::Feature", "FcamVerify_axis")
+            obj.Label = "Ferramenta — eixo (centro)"
+            obj.Shape = axis
+            group.addObject(obj)
+            vo = getattr(obj, "ViewObject", None)
+            if vo is not None:
+                for prop, value in (("LineColor", (0.10, 0.30, 0.85)), ("LineWidth", 1.5),
+                                    ("DrawStyle", "Dashdot"), ("PointColor", (0.10, 0.30, 0.85)),
+                                    ("PointSize", 7.0)):
+                    try:
+                        setattr(vo, prop, value)
+                    except Exception:
+                        pass
+            self._doc_tool["axis"] = obj
+        except Exception:
+            pass
+
+    def _update_doc_tool(self, colors: dict[str, Any], trans: dict[str, float],
+                         pos: tuple[float, float, float]) -> bool:
+        """Cria/move os sólidos temporários da ferramenta. False = usar o desenho Coin."""
+        if getattr(self, "_doc_tool_failed", False) or not _pref_bool("VerifySelectableTool"):
+            return False
+        doc = getattr(self.operation, "Document", None)
+        if doc is None:
+            return False
+        try:
+            if self._doc_tool_key != self._tool_cache_key:
+                self._remove_doc_tool()
+                local = simcol.group_solids(simcol.tool_solids_for_pose(
+                    self.tool, (0.0, 0.0, 0.0), family=self.family,
+                    holder=self.holder, tool_type=str(self.tool.get("type", "") or "")))
+                group = doc.addObject("App::DocumentObjectGroup", "FcamVerifyTool")
+                group.Label = "Verificação (temporário)"
+                for name in ("cut", "shank", "holder"):
+                    shape = local.get(name)
+                    if shape is None:
+                        continue
+                    obj = doc.addObject("Part::Feature", f"FcamVerify_{name}")
+                    obj.Label = self._DOC_TOOL_LABELS[name]
+                    obj.Shape = shape
+                    group.addObject(obj)
+                    self._doc_tool[name] = obj
+                self._add_doc_tool_axis(doc, group, local)
+                self._doc_tool_group = group
+                self._doc_tool_key = self._tool_cache_key
+            placement = App.Placement(App.Vector(*pos), App.Rotation())
+            for name, obj in self._doc_tool.items():
+                obj.Placement = placement
+                vo = getattr(obj, "ViewObject", None)
+                if vo is not None and name in colors:
+                    vo.ShapeColor = tuple(colors[name])
+                    vo.Transparency = int(round(trans[name] * 100))
+            return bool(self._doc_tool)
+        except Exception:
+            self._doc_tool_failed = True
+            self._remove_doc_tool()
+            return False
+
+    def _remove_doc_tool(self) -> None:
+        doc = getattr(self.operation, "Document", None)
+        objs = list(getattr(self, "_doc_tool", {}).values())
+        group = getattr(self, "_doc_tool_group", None)
+        if group is not None:
+            objs.append(group)
+        for obj in objs:
+            try:
+                if doc is not None and doc.getObject(obj.Name) is not None:
+                    doc.removeObject(obj.Name)
+            except Exception:
+                pass
+        self._doc_tool = {}
+        self._doc_tool_group = None
+        self._doc_tool_key = None
+
+    def _is_doc_tool_hit(self, pos: tuple[float, float]) -> bool:
+        """O clique caiu na ferramenta temporária? (aí o FreeCAD seleciona/mede)."""
+        if not getattr(self, "_doc_tool", None):
+            return False
+        try:
+            info = self.view.getObjectInfo((int(round(pos[0])), int(round(pos[1]))))
+        except Exception:
+            info = None
+        if not info:
+            return False
+        name = str(info.get("Object", "") or "")
+        return any(name == o.Name for o in self._doc_tool.values())
+
     # ------------------------------------------------------------ posição
     def _update_position(self, world: tuple[float, float, float], wcs: tuple[float, float, float],
                          point_index: int, move_index: int) -> None:
@@ -333,9 +552,15 @@ class VerifyPositionSession(QtCore.QObject):
         self.current_wcs = wcs
         self.current_index = int(point_index)
         self.current_move_index = int(move_index)
+        if getattr(self, "_hover_edge", None) is not None:
+            self._hover_edge = None
+            self._show_edge_hover(None)
+        if type(self) is VerifyPositionSession:
+            self._sync_part_visibility()
         self.last_collision = simcol.check_tool_collision(
             self.part_shape, self.tool, world, family=self.family, holder=self.holder,
-            measure_distances=bool(getattr(self, "_measure_distances", True)),
+            # Durante o play só checa colisão; a distância é medida ao pausar.
+            measure_distances=bool(getattr(self, "_measure_distances", True)) and not self.playing,
             check_cut=bool(getattr(self, "_check_cut_collision", True)),
         )
         self._update_tool_scene(self.last_collision)
@@ -378,9 +603,322 @@ class VerifyPositionSession(QtCore.QObject):
         p = self.points[index]
         self._update_position(tuple(p["global"]), (float(p["x"]), float(p["y"]), float(p["z"])),
                               index, int(p.get("move", 0)))
+        self._update_playback()
 
     def step(self, delta: int) -> None:
         self.set_point(self.current_index + int(delta))
+
+    # ------------------------------------------------------------- player
+    def _update_playback(self) -> None:
+        if self.playback_bar is not None:
+            self.playback_bar.sync(self.current_index, max(1, len(self.points)))
+
+    def set_speed(self, value: float) -> None:
+        self.speed = max(0.25, min(50.0, float(value)))
+        bar = self.playback_bar
+        if bar is not None and abs(bar.speed_spin.value() - self.speed) > 1e-9:
+            bar.speed_spin.blockSignals(True)
+            bar.speed_spin.setValue(self.speed)
+            bar.speed_spin.blockSignals(False)
+        self._update_playback()
+
+    def goto_start(self) -> None:
+        self.pause()
+        self.set_point(0)
+
+    def goto_end(self) -> None:
+        self.pause()
+        self.set_point(max(0, len(self.points) - 1))
+
+    def toggle_play(self) -> None:
+        if self.playing:
+            self.pause()
+        else:
+            self.play()
+
+    def play(self) -> None:
+        if not self.points:
+            return
+        if self.current_index >= len(self.points) - 1:
+            self.set_point(0)
+        self.playing = True
+        if self._timer is not None:
+            self._timer.start()
+        self._update_playback()
+
+    def pause(self) -> None:
+        was_playing = self.playing
+        self.playing = False
+        if self._timer is not None:
+            self._timer.stop()
+        if was_playing and self.points and not self.closed:
+            self.set_point(self.current_index)  # mede as distâncias no ponto parado
+        else:
+            self._update_playback()
+
+    def _on_tick(self) -> None:
+        if not self.playing or self.closed:
+            return
+        advance = max(1, int(round(self.speed)))
+        nxt = self.current_index + advance
+        if nxt >= len(self.points) - 1:
+            self.set_point(len(self.points) - 1)
+            self.pause()
+        else:
+            self.set_point(nxt)
+
+    def _viewport_projector(self) -> Any:
+        """Projeção de pontos do mundo para o viewport (convenção Coin), com cache."""
+        view = self.view
+        fn = getattr(view, "getPointOnViewport", None) or getattr(view, "getPointOnScreen", None)
+        if fn is None:
+            return None
+        cache: dict[tuple[float, float, float], tuple[float, float] | None] = {}
+
+        def proj(p: Any) -> tuple[float, float] | None:
+            key = (float(p[0]), float(p[1]), float(p[2]))
+            if key not in cache:
+                try:
+                    v = fn(App.Vector(*key))
+                    cache[key] = (float(v[0]), float(v[1]))
+                except Exception:
+                    cache[key] = None
+            return cache[key]
+        return proj
+
+    def _on_coin_mouse(self, event_cb: Any) -> None:
+        """Botão esquerdo na vista 3D: se caiu sobre o percurso, leva a ferramenta
+        ao ponto e consome o evento (o FreeCAD não seleciona a peça)."""
+        try:
+            ev = event_cb.getEvent()
+            if ev.getButton() != coin.SoMouseButtonEvent.BUTTON1:
+                return
+            if ev.getState() != coin.SoButtonEvent.DOWN:
+                if getattr(self, "_consumed_press", False):
+                    self._consumed_press = False
+                    event_cb.setHandled()
+                pending = getattr(self, "_pending_edge", None)
+                if pending is not None:
+                    self._pending_edge = None
+                    # Depois do FreeCAD tratar o clique: a aresta fica selecionada
+                    # (e a medição rápida da barra de status mostra centro/raio).
+                    QtCore.QTimer.singleShot(0, lambda e=pending[0], a=pending[1]: self._select_tool_edge(e, a))
+                return
+            x, y = ev.getPosition().getValue()
+            edge = self._tool_edge_near((float(x), float(y)))
+            if edge is not None:
+                self._pending_edge = (edge, bool(ev.wasCtrlDown()))
+                self._consumed_press = True
+                event_cb.setHandled()
+                return
+            if self._is_doc_tool_hit((float(x), float(y))):
+                return  # clique na ferramenta: seleção normal (medir, informações)
+            if self.pick_at_viewport((float(x), float(y))):
+                self._consumed_press = True
+                event_cb.setHandled()
+        except Exception:
+            pass
+
+    # ------------------------------------------- arestas da ferramenta (ímã)
+    def _tool_edges_world(self) -> list[Any]:
+        """(obj, "EdgeN", pontos no mundo, ponto médio) das arestas da ferramenta."""
+        key = (tuple(self.current_world), self._doc_tool_key, tuple(o.Name for o in self._doc_tool.values()))
+        if key == self._edge_cache_key:
+            return self._edge_cache
+        edges: list[Any] = []
+        for obj in self._doc_tool.values():
+            try:
+                shape = obj.Shape
+                for i, edge in enumerate(shape.Edges, start=1):
+                    # Costura do cilindro (aresta reta vertical na superfície):
+                    # na tela cai em cima do eixo e roubaria o clique.
+                    if obj is not self._doc_tool.get("axis") and self._is_seam(shape, edge):
+                        continue
+                    try:
+                        pts = [(p.x, p.y, p.z) for p in edge.discretize(Number=32)]
+                    except Exception:
+                        continue
+                    if len(pts) >= 2:
+                        edges.append((obj, f"Edge{i}", pts))
+            except Exception:
+                continue
+        self._edge_cache_key = key
+        self._edge_cache = edges
+        return edges
+
+    @staticmethod
+    def _is_seam(shape: Any, edge: Any) -> bool:
+        """Aresta que é costura de uma face (a mesma face dos dois lados)."""
+        try:
+            faces = [f for f in shape.ancestorsOfType(edge, __import__("Part").Face)]
+            if len(faces) >= 2 and all(f.isSame(faces[0]) for f in faces):
+                return True
+            if len(faces) == 1:
+                return any(e.isSame(edge) for e in faces[0].Edges) and edge.isSeam(faces[0])
+        except Exception:
+            pass
+        return False
+
+    def _tool_edge_near(self, pos: tuple[float, float]) -> Any:
+        """Aresta da ferramenta mais próxima do cursor (tolerância em pixels)."""
+        if not getattr(self, "_doc_tool", None) or self.playing:
+            return None
+        proj = self._viewport_projector()
+        if proj is None:
+            return None
+        try:
+            dpr = float(self._widget.devicePixelRatioF()) if self._widget is not None else 1.0
+        except Exception:
+            dpr = 1.0
+        tol = 12.0 * max(1.0, dpr)
+        px, py = pos
+        axis_obj = self._doc_tool.get("axis")
+        best = None
+        best_d = tol
+        for obj, sub, pts in self._tool_edges_world():
+            prev = None
+            prev_w = None
+            for w in pts:
+                cur = proj(w)
+                if cur is None:
+                    prev = None
+                    continue
+                if prev is not None:
+                    ax, ay = prev
+                    bx, by = cur
+                    dx, dy = bx - ax, by - ay
+                    ll = dx * dx + dy * dy
+                    t = 0.0 if ll < 1e-12 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / ll))
+                    d = math.hypot(ax + t * dx - px, ay + t * dy - py)
+                    if obj is axis_obj:
+                        d -= 0.6 * tol  # eixo/centro tem prioridade
+                    if d < best_d:
+                        best_d = d
+                        wp = tuple(prev_w[k] + t * (w[k] - prev_w[k]) for k in range(3))
+                        best = (obj, sub, pts, wp)
+                prev = cur
+                prev_w = w
+        return best
+
+    def _show_edge_hover(self, edge: Any) -> None:
+        if self.scene is None or not self.scene.available():
+            return
+        if edge is None:
+            self.scene.set_empty("tool_edge_hover")
+            return
+        pts = edge[2]
+        segs = [(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+        self.scene.set_polyline("tool_edge_hover", segs, (1.0, 0.85, 0.0), width=5.0, on_top=True)
+
+    def _on_coin_move(self, event_cb: Any) -> None:
+        """Passar o mouse perto de uma aresta da ferramenta a realça (amarelo)."""
+        try:
+            now = time.monotonic()
+            if now - self._hover_t < 0.03:
+                if self._hover_edge is not None:
+                    event_cb.setHandled()
+                return
+            self._hover_t = now
+            x, y = event_cb.getEvent().getPosition().getValue()
+            edge = self._tool_edge_near((float(x), float(y)))
+            if edge is not None:
+                # Perto da aresta: o FreeCAD não pré-seleciona a face por baixo.
+                event_cb.setHandled()
+            old = self._hover_edge
+            same = (edge is not None and old is not None and edge[0] is old[0] and edge[1] == old[1])
+            if same or (edge is None and old is None):
+                self._hover_edge = edge
+                return
+            self._hover_edge = edge
+            self._show_edge_hover(edge)
+            try:
+                Gui.Selection.clearPreselection()
+                if edge is not None:
+                    obj, sub, _pts, wp = edge
+                    Gui.Selection.setPreselection(obj, sub, float(wp[0]), float(wp[1]), float(wp[2]))
+            except Exception:
+                pass
+            try:
+                if edge is not None:
+                    self._widget.setCursor(QtCore.Qt.CrossCursor)
+                else:
+                    self._widget.unsetCursor()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _select_tool_edge(self, edge: Any, add: bool) -> None:
+        """Seleciona a aresta (Ctrl soma à seleção, como no FreeCAD) para medir."""
+        if self.closed:
+            return
+        obj, sub, _pts, wp = edge
+        try:
+            if not add:
+                Gui.Selection.clearSelection()
+            elif Gui.Selection.isSelected(obj, sub):
+                Gui.Selection.removeSelection(obj, sub)  # Ctrl na já selecionada: tira
+                return
+            Gui.Selection.addSelection(obj.Document.Name, obj.Name, sub,
+                                       float(wp[0]), float(wp[1]), float(wp[2]))
+        except Exception:
+            try:
+                Gui.Selection.addSelection(obj, sub)
+            except Exception:
+                pass
+
+    def pick_at_viewport(self, pos: tuple[float, float]) -> bool:
+        """Clique em coordenadas Coin do viewport: leva a ferramenta ao ponto do percurso.
+
+        Vários níveis Z se sobrepõem na tela; entre os trechos dentro da
+        tolerância vence o mais próximo do olho (o que o usuário está vendo)."""
+        proj = self._viewport_projector()
+        if proj is None:
+            return False
+        try:
+            dpr = float(self._widget.devicePixelRatioF()) if self._widget is not None else 1.0
+        except Exception:
+            dpr = 1.0
+        tol = 10.0 * max(1.0, dpr)
+        try:
+            d = self.view.getViewDirection()
+            vdir = (float(d.x), float(d.y), float(d.z))
+        except Exception:
+            vdir = (0.0, 0.0, -1.0)
+        best = None
+        for seg in self.path.get("segments", []):
+            s0, s1 = proj(seg["a"]), proj(seg["b"])
+            if s0 is None or s1 is None:
+                continue
+            dx, dy = s1[0] - s0[0], s1[1] - s0[1]
+            L2 = dx * dx + dy * dy
+            t = 0.0 if L2 <= 1e-12 else max(0.0, min(1.0, ((pos[0] - s0[0]) * dx + (pos[1] - s0[1]) * dy) / L2))
+            dist = math.hypot(pos[0] - (s0[0] + dx * t), pos[1] - (s0[1] + dy * t))
+            if dist > tol:
+                continue
+            a, b = seg["a"], seg["b"]
+            world = tuple(a[k] + (b[k] - a[k]) * t for k in range(3))
+            depth = sum(world[k] * vdir[k] for k in range(3))
+            key = (round(depth, 3), dist)
+            if best is None or key < best[0]:
+                wa, wb = seg["wcs_a"], seg["wcs_b"]
+                best = (key, {"distance": dist, "t": t, "segment": seg, "point": world,
+                              "wcs": tuple(wa[k] + (wb[k] - wa[k]) * t for k in range(3))})
+        if best is None:
+            return False
+        self._apply_hit(best[1])
+        return True
+
+    def _apply_hit(self, hit: dict[str, Any]) -> None:
+        seg = hit["segment"]
+        world = tuple(float(v) for v in hit["point"])
+        wcs = tuple(float(v) for v in hit["wcs"])
+        t = float(hit["t"])
+        p0, p1 = seg.get("p0", {}), seg.get("p1", {})
+        pt_index = int(p0.get("index", 0))
+        if t >= 0.5:
+            pt_index = int(p1.get("index", pt_index))
+        self._update_position(world, wcs, pt_index, int(seg.get("move", 0)))
 
     def pick_at_screen(self, sx: float, sy: float) -> bool:
         target = (float(sx), float(sy))
@@ -472,6 +1010,9 @@ class VerifyPositionSession(QtCore.QObject):
                 if key in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right):
                     self.step(-1 if key == QtCore.Qt.Key_Left else 1)
                     return True
+            elif getattr(self, "_coin_cb", None) is not None and etype in (
+                    QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease):
+                pass  # clique tratado pelo evento Coin (_on_coin_mouse)
             elif etype == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
                 pos = self._event_viewport_pos(obj, event)
                 if pos is not None:
@@ -492,6 +1033,33 @@ class VerifyPositionSession(QtCore.QObject):
         if self.closed:
             return
         self.closed = True
+        self.playing = False
+        if self._timer is not None:
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+        if self.playback_bar is not None:
+            try:
+                self.playback_bar.hide()
+                self.playback_bar.setParent(None)
+                self.playback_bar.deleteLater()
+            except Exception:
+                pass
+            self.playback_bar = None
+        if getattr(self, "_coin_cb", None) is not None and self.view is not None:
+            try:
+                self.view.removeEventCallbackPivy(coin.SoMouseButtonEvent.getClassTypeId(), self._coin_cb)
+            except Exception:
+                pass
+            self._coin_cb = None
+        if getattr(self, "_coin_move_cb", None) is not None and self.view is not None:
+            try:
+                self.view.removeEventCallbackPivy(coin.SoLocation2Event.getClassTypeId(), self._coin_move_cb)
+            except Exception:
+                pass
+            self._coin_move_cb = None
+        self._hover_edge = None
         if self._event_installed and self._widget is not None:
             try:
                 self._widget.removeEventFilter(self)
@@ -528,6 +1096,7 @@ class VerifyPositionSession(QtCore.QObject):
         self.info_bar = None
         self.info_bubble = None
         self.hint_label = None
+        self._remove_doc_tool()
         if self.scene is not None:
             try:
                 self.scene.cleanup()
@@ -541,14 +1110,25 @@ class VerifyPositionSession(QtCore.QObject):
 
 def verify_position(operation: Any, parent: Any | None = None, **kwargs: Any) -> VerifyPositionSession:
     global _ACTIVE_SESSION
-    if _ACTIVE_SESSION is not None and not _ACTIVE_SESSION.closed:
-        try:
-            _ACTIVE_SESSION.close()
-        except Exception:
-            pass
+    close_stale_sessions()
     session = VerifyPositionSession(operation, parent=parent, **kwargs)
     _ACTIVE_SESSION = session
+    App._fcam_verify_session = session
     return session
+
+
+def close_stale_sessions() -> None:
+    """Fecha a verificação/simulação aberta, inclusive a de antes do recarrega
+    (o reload zera a variável do módulo, mas a sessão antiga continua na vista)."""
+    global _ACTIVE_SESSION
+    for sess in (_ACTIVE_SESSION, getattr(App, "_fcam_verify_session", None)):
+        if sess is not None and not getattr(sess, "closed", True):
+            try:
+                sess.close()
+            except Exception:
+                pass
+    _ACTIVE_SESSION = None
+    App._fcam_verify_session = None
 
 
 def active_session() -> Any:
