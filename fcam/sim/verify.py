@@ -81,11 +81,19 @@ class VerifyPositionSession(QtCore.QObject):
         self._build_scene()
         if install_ui:
             self._build_ui()
-        if install_events and self._widget is not None:
+        self._app_filter = False
+        if install_events:
             try:
-                self._widget.installEventFilter(self)
-                self._widget.setFocusPolicy(QtCore.Qt.StrongFocus)
-                self._event_installed = True
+                if self._widget is not None:
+                    self._widget.installEventFilter(self)
+                    self._widget.setFocusPolicy(QtCore.Qt.StrongFocus)
+                    self._event_installed = True
+                # Filtro na aplicação: o viewport Coin às vezes consome os eventos
+                # antes do widget; assim clique/setas funcionam com qualquer foco.
+                app = QtWidgets.QApplication.instance()
+                if app is not None:
+                    app.installEventFilter(self)
+                    self._app_filter = True
             except Exception:
                 pass
         if self.points:
@@ -158,6 +166,8 @@ class VerifyPositionSession(QtCore.QObject):
                     world_h = 100.0
                 if world_h <= 1e-9:
                     world_h = 100.0
+                # Coin SoOrthographicCamera.height é a altura do volume em
+                # unidades de mundo usada pelo NDC (x em [-1,1], y em [-1,1]).
                 ndc_x = x / (world_h * aspect)
                 ndc_y = y / world_h
             else:
@@ -215,6 +225,17 @@ class VerifyPositionSession(QtCore.QObject):
             parent.installEventFilter(self)
         except Exception:
             pass
+        self._shortcuts = []
+        try:
+            for key, callback in ((QtCore.Qt.Key_Left, lambda: self.step(-1)),
+                                  (QtCore.Qt.Key_Right, lambda: self.step(1)),
+                                  (QtCore.Qt.Key_Escape, self.close)):
+                sc = QtGui.QShortcut(QtGui.QKeySequence(key), parent)
+                sc.setContext(QtCore.Qt.WindowShortcut)
+                sc.activated.connect(callback)
+                self._shortcuts.append(sc)
+        except Exception:
+            self._shortcuts = []
 
     def _viewport_rect(self) -> tuple[int, int, int, int] | None:
         """Retângulo do viewport 3D nas coordenadas do widget pai (janela)."""
@@ -363,7 +384,7 @@ class VerifyPositionSession(QtCore.QObject):
 
     def pick_at_screen(self, sx: float, sy: float) -> bool:
         target = (float(sx), float(sy))
-        hit = simpath.nearest_path_point(self.path, self.project, target, max_px=8.0)
+        hit = simpath.nearest_path_point(self.path, self.project, target, max_px=12.0)
         if hit is not None:
             seg = hit["segment"]
             world = tuple(float(v) for v in hit["point"])
@@ -420,6 +441,26 @@ class VerifyPositionSession(QtCore.QObject):
                 f"{coords} | F {info['feed']:g} | S {info['rpm']:g} | {status}")
 
     # ------------------------------------------------------------- eventos
+    def _event_viewport_pos(self, obj: Any, event: Any) -> tuple[float, float] | None:
+        """Converte a posição do mouse para coordenadas locais do viewport 3D."""
+        try:
+            if self._widget is None:
+                return None
+            local = event.position()
+            if obj is self._widget:
+                return (float(local.x()), float(local.y()))
+            if self._app_filter and hasattr(event, "globalPosition"):
+                gp = event.globalPosition()
+                wp = self._widget.mapFromGlobal(QtCore.QPoint(int(gp.x()), int(gp.y())))
+                if 0 <= wp.x() <= self._widget.width() and 0 <= wp.y() <= self._widget.height():
+                    return (float(wp.x()), float(wp.y()))
+                return None
+            if hasattr(event, "globalPos") and hasattr(event, "globalPosition"):
+                return None
+            return (float(local.x()), float(local.y()))
+        except Exception:
+            return None
+
     def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802
         try:
             etype = event.type()
@@ -432,12 +473,15 @@ class VerifyPositionSession(QtCore.QObject):
                     self.step(-1 if key == QtCore.Qt.Key_Left else 1)
                     return True
             elif etype == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
-                self._press_pos = (float(event.position().x()), float(event.position().y()))
+                pos = self._event_viewport_pos(obj, event)
+                if pos is not None:
+                    self._press_pos = pos
             elif etype == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
-                pos = (float(event.position().x()), float(event.position().y()))
-                if self._press_pos is not None and math.hypot(pos[0] - self._press_pos[0], pos[1] - self._press_pos[1]) <= 3.0:
-                    self.pick_at_screen(pos[0], pos[1])
-                self._press_pos = None
+                pos = self._event_viewport_pos(obj, event)
+                if pos is not None:
+                    if self._press_pos is not None and math.hypot(pos[0] - self._press_pos[0], pos[1] - self._press_pos[1]) <= 4.0:
+                        self.pick_at_screen(pos[0], pos[1])
+                    self._press_pos = None
             elif etype in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
                 self._layout_overlays()
         except Exception:
@@ -458,6 +502,21 @@ class VerifyPositionSession(QtCore.QObject):
                 self.parent_widget.removeEventFilter(self)
             except Exception:
                 pass
+        if getattr(self, "_app_filter", False):
+            try:
+                app = QtWidgets.QApplication.instance()
+                if app is not None:
+                    app.removeEventFilter(self)
+            except Exception:
+                pass
+            self._app_filter = False
+        for sc in getattr(self, "_shortcuts", []) or []:
+            try:
+                sc.setEnabled(False)
+                sc.deleteLater()
+            except Exception:
+                pass
+        self._shortcuts = []
         for w in (self.info_bar, self.info_bubble, self.hint_label):
             if w is not None:
                 try:

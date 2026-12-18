@@ -280,6 +280,8 @@ def main_editors():
             assert setup.StockDiameter == 60.0 and setup.StockLength == 120.0 and setup.StockWidth == 60.0
             assert setup.StockHeight == 120.0 and setup.ProgramNumber == 2002 and setup.ProgramComment == "Faceamento do tarugo"
             assert setup.SafeZ == 12.5 and setup.ChuckPlane == -3.0 and setup.WCSName == "G55"
+            assert setup.PostProcessor == "fanuc"
+            assert [setup_dialog.post_combo.itemData(i) for i in range(setup_dialog.post_combo.count())] == ["fanuc"]
             from fcam import operation_params as _opp
             _saved_heights = _opp.heights_from_setup(setup)
             assert _saved_heights["clearance"] == {"from": "clearance_plane", "offset": 12.0}, _saved_heights
@@ -317,6 +319,35 @@ def main_editors():
             assert setup.StockLength == 64.0 and setup.StockWidth == 44.0 and setup.StockHeight == 22.0
             assert setup.Model == box_obj
             assert setup.OperationType == "Milling"
+            # Perfis de pós funcionais no Setup (Fanuc nativo + FreeCAD CAM).
+            assert edit_setup.post_combo.isEnabled()
+            post_ids = [edit_setup.post_combo.itemData(i) for i in range(edit_setup.post_combo.count())]
+            for pid in ("fanuc", "grbl", "linuxcnc", "mach3_mach4", "heidenhain"):
+                assert pid in post_ids, post_ids
+            assert "Unidades" in edit_setup.post_info_label.text()
+            edit_setup.post_combo.setCurrentIndex(edit_setup.post_combo.findData("grbl"))
+            app.processEvents()
+            edit_setup._on_accept()
+            app.processEvents()
+            assert setup.PostProcessor == "grbl"
+            # Gira o WCS por campos e valida o nó WCS sincronizado (com Fanuc nativo).
+            edit_setup2 = SetupDialog(doc, job, setup)
+            edit_setup2.show(); app.processEvents()
+            edit_setup2.post_combo.setCurrentIndex(edit_setup2.post_combo.findData("fanuc"))
+            edit_setup2.wcs_rz.setValue(90.0)
+            edit_setup2.wcs_x.setValue(3.0)
+            app.processEvents()
+            edit_setup2._on_accept()
+            app.processEvents()
+            assert setup.PostProcessor == "fanuc"
+            assert setup.WCSObject is not None
+            assert abs(setup.WCSOrigin.x - 3.0) < 1e-6
+            assert abs(setup.WCSRotation.toEuler()[0] - 90.0) < 1e-4
+            assert "WCS" in setup.WCSObject.Label
+            # Zera a rotação/origem para os testes seguintes.
+            setup.WCSRotation = App.Rotation()
+            setup.WCSOrigin = App.Vector(0.0, 0.0, 0.0)
+            doc.recompute()
 
             # --- Operação nova: abas, defaults, interações e validação
             tool = camdoc.add_tool(doc, catalog.all_tools()[1], job)  # EM-1000-4F, T02
@@ -917,6 +948,9 @@ def main_stage_ui():
             "feed_per_tooth": 0.07, "stepdown": 1.5, "stepover": 3.0, "coolant": "mist",
         }]
         tool_b = camdoc.add_tool(doc, second, job, setup=setup)
+        # MillTurn permite escolher RPM (G97) ou velocidade de corte (G96) na operação.
+        setup.OperationType = "MillTurn"
+        doc.recompute()
 
         dialog = OperationDialog(doc, job, None)
         dialog.show()
@@ -964,15 +998,17 @@ def main_stage_ui():
         assert not dialog.arrow_row_widget.isVisible()
         assert dialog.extra_geometry_widget.isVisible()
         assert dialog.extra_group_combo.currentData() == "cut_area"
-        assert dialog.facear_info_label.isVisible()
-        assert dialog.facear_info_label.text().startswith("Facear usa a fronteira do bruto")
+        assert not hasattr(dialog, "facear_info_label")
+        assert dialog.geometry_info.text() == "" and not dialog.geometry_info.isVisible()
+        assert dialog.geometry_help_btn.isVisible()
+        assert "Facear" in dialog._geometry_help_text()
+        dialog._on_geometry_help()
         assert dialog.boundary_mode_combo.isVisible()
         assert dialog.tool_position_combo.isVisible()
         assert dialog.boundary_offset_spin.isVisible()
         # Fronteira = Seleção libera a escolha de faces/arestas/sketch.
         dialog.boundary_mode_combo.setCurrentIndex(dialog.boundary_mode_combo.findData("selection"))
         app.processEvents()
-        assert dialog._geometry_info_frame.isVisible()
         assert dialog.select_contour_btn.isEnabled()
         dialog.boundary_mode_combo.setCurrentIndex(dialog.boundary_mode_combo.findData("stock"))
         app.processEvents()
@@ -1901,7 +1937,7 @@ def main_tolerance_boundary_open_chain():
             ad.direction_combo.setCurrentIndex(ad.direction_combo.findData("conventional"))
             ad.direction_combo.blockSignals(False)
             assert ad._collect_params()["geometry"]["direction"] == "climb"
-            assert "concordante" in ad.geometry_info.text().lower()
+            assert "concordante" in ad._geometry_help_text().lower()
             ad._apply_selected_contour_refs([["Placa", "Face1"]], group="cut_area")
             ad._apply_selected_contour_refs([["Placa", "Face2"]], group="check")
             app.processEvents()
@@ -1961,7 +1997,8 @@ def main_tolerance_boundary_open_chain():
                 od_geo._select_target = "contour"
                 t_bar, h_bar = od_geo._selection_bar_texts()
                 assert needle.lower() in (t_bar + " " + h_bar).lower(), (kind, t_bar, h_bar)
-                assert needle.lower() in od_geo.geometry_info.text().lower(), (kind, od_geo.geometry_info.text())
+                assert od_geo.geometry_info.text() == ""
+                assert needle.lower() in od_geo._geometry_help_text().lower(), (kind, od_geo._geometry_help_text())
             finally:
                 od_geo.close(); app.processEvents()
         od_tips = OperationDialog(doc, job, None, initial_kind="mill_drill", family="milling", freecad_gui=None)
@@ -1988,6 +2025,16 @@ def main_tolerance_boundary_open_chain():
         assert setup.WCSName == "G58" and setup.ProgramUnit == "in"
         assert abs(setup.SafeZ - 27.5) < 1e-9
         pd.close(); app.processEvents()
+        # Diálogo de programa mostra o perfil e o WCS/zero de cada Setup.
+        pd_multi = PostDialog(None, operation=op_e2, job=job)
+        pd_multi.show(); app.processEvents()
+        try:
+            assert "Perfil do Setup" in pd_multi.profile_label.text()
+            assert "WCS por Setup" in pd_multi.setup_wcs_label.text()
+            assert pd_multi.wcs_combo.itemData(0) == ""
+            assert pd_multi.wcs_combo.findData("G58") >= 0
+        finally:
+            pd_multi.close(); app.processEvents()
         # Operação existente: título usa o tipo real da operação.
         edit_face = OperationDialog(doc, job, op_e2, freecad_gui=None)
         edit_face.show(); app.processEvents()

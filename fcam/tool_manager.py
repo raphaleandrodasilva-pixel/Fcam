@@ -131,7 +131,7 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
 QScrollBar::handle:horizontal { background: #334B66; border-radius: 4px; min-width: 24px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QToolTip { background-color: #0E1825; color: #E7EEF7; border: 1px solid #39536F; padding: 4px; }
+QToolTip { background-color: #FFFFFF; color: #1F2D3D; border: 1px solid #B8C6D6; padding: 4px; }
 """
 
 TABLE_COLUMNS = ["Nº", "Ferramenta", "Tipo", "Ø (mm)", "Corte (mm)", "Origem"]

@@ -60,18 +60,89 @@ def _rotation_is_identity(value: Any) -> bool:
     return False
 
 
+def rotation_matrix(value: Any) -> tuple[float, ...]:
+    """Matriz 3×3 (linha maior, tupla de 9) da rotação do WCS/modelo.
+
+    Aceita ``App.Rotation``, quaternion (x,y,z,w), ângulos de Euler em graus
+    (rx, ry, rz), ou None para identidade.
+    """
+    if value is None:
+        return (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    try:
+        if hasattr(value, "toMatrix"):
+            m = value.toMatrix()
+            return (float(m.A11), float(m.A12), float(m.A13),
+                    float(m.A21), float(m.A22), float(m.A23),
+                    float(m.A31), float(m.A32), float(m.A33))
+    except Exception as exc:
+        raise CoordinateError(f"Rotação do WCS inválida: {value!r}") from exc
+    if isinstance(value, (tuple, list)):
+        if len(value) == 4:
+            try:
+                x, y, z, w = (float(v) for v in value)
+            except (TypeError, ValueError) as exc:
+                raise CoordinateError(f"Quaternion do WCS inválido: {value!r}") from exc
+            n = math.sqrt(x * x + y * y + z * z + w * w)
+            if n <= 1e-12 or not math.isfinite(n):
+                raise CoordinateError("Quaternion do WCS inválido (norma zero).")
+            x, y, z, w = x / n, y / n, z / n, w / n
+            return (
+                1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w),
+                2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w),
+                2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y),
+            )
+        if len(value) == 3:
+            try:
+                rx, ry, rz = (math.radians(float(v)) for v in value)
+            except (TypeError, ValueError) as exc:
+                raise CoordinateError(f"Ângulos do WCS inválidos: {value!r}") from exc
+            cx, sx = math.cos(rx), math.sin(rx)
+            cy, sy = math.cos(ry), math.sin(ry)
+            cz, sz = math.cos(rz), math.sin(rz)
+            # R = Rz * Ry * Rx (mesma convenção do App.Rotation(rz, ry, rx))
+            return (
+                cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx,
+                sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx,
+                -sy, cy * sx, cy * cx,
+            )
+    raise CoordinateError(f"Rotação do WCS com formato não suportado: {value!r}")
+
+
+def is_identity_matrix(m: tuple[float, ...]) -> bool:
+    ident = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    return all(abs(float(a) - b) <= 1e-9 for a, b in zip(m, ident))
+
+
+def setup_rotation_matrix(setup: Any) -> tuple[float, ...]:
+    if setup is None:
+        return rotation_matrix(None)
+    for attr in ("WCSRotation", "SetupRotation"):
+        value = getattr(setup, attr, None)
+        if value is not None:
+            return rotation_matrix(value)
+    return rotation_matrix(None)
+
+
 def validate_setup_frame(setup: Any) -> None:
-    """Bloqueia rotação de WCS/setup inexistente no Fcam v1 com erro claro."""
+    """Valida a rotação do WCS/setup; torneamento e fio exigem frame alinhado."""
     if setup is None:
         return
+    value = None
     for attr in ("WCSRotation", "SetupRotation"):
         if hasattr(setup, attr):
             value = getattr(setup, attr, None)
-            if value is not None and not _rotation_is_identity(value):
-                raise CoordinateError(
-                    "Setup/WCS rotacionado não é suportado nesta versão; "
-                    "aligne o WCS com os eixos X/Y/Z ou remova a rotação do setup."
-                )
+            if value is not None:
+                break
+    if value is None or _rotation_is_identity(value):
+        return
+    # Garante que a rotação é representável (mesmo que não seja identidade).
+    rotation_matrix(value)
+    op_type = str(getattr(setup, "OperationType", "") or "")
+    if op_type in ("Turning", "Wire"):
+        raise CoordinateError(
+            "Setup de torneamento/fio não suporta WCS rotacionado; "
+            "zere a rotação do WCS no Setup."
+        )
 
 
 def context_for_setup(setup: Any) -> dict[str, float]:
@@ -113,6 +184,7 @@ def context_for_setup(setup: Any) -> dict[str, float]:
     origin_x = cx + wcs_x
     origin_y = cy + wcs_y
     origin_z = stock_top_model + wcs_z
+    rot = setup_rotation_matrix(setup)
     return {
         "stock_top": -wcs_z,
         "stock_bottom": -height - wcs_z,
@@ -123,6 +195,8 @@ def context_for_setup(setup: Any) -> dict[str, float]:
         "origin_x": origin_x,
         "origin_y": origin_y,
         "origin_z": origin_z,
+        "rotation": rot,
+        "rotation_identity": is_identity_matrix(rot),
     }
 
 
@@ -167,3 +241,59 @@ def roundtrip_error(x: float, y: float, z: float, ctx: dict[str, float]) -> floa
 
 def z_wcs(z: float, origin_z: float) -> float:
     return float(z) - float(origin_z)
+
+
+def rotate_vector_to_wcs(vx: float, vy: float, vz: float, matrix: tuple[float, ...]) -> tuple[float, float, float]:
+    """Leva um vetor do referencial do modelo para o referencial do WCS (Rᵀ·v)."""
+    m = matrix
+    x, y, z = float(vx), float(vy), float(vz)
+    return (
+        m[0] * x + m[3] * y + m[6] * z,
+        m[1] * x + m[4] * y + m[7] * z,
+        m[2] * x + m[5] * y + m[8] * z,
+    )
+
+
+def transform_moves_for_post(setup: Any, moves: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compensa a rotação do WCS nos movimentos neutros antes de emitir G-code.
+
+    Os geradores trabalham alinhados ao modelo; quando o WCS está inclinado/rotacionado
+    em relação à máquina, cada coordenada/vetor é levado para o referencial do WCS.
+    Arcos com rotação não identidade são bloqueados (viram curva 3D fora dos planos G17/18/19).
+    """
+    if setup is None:
+        return moves
+    validate_setup_frame(setup)
+    rot = setup_rotation_matrix(setup)
+    if is_identity_matrix(rot):
+        return moves
+    out: list[dict[str, Any]] = []
+    for idx, mv in enumerate(moves or []):
+        if not isinstance(mv, dict):
+            out.append(mv)
+            continue
+        mtype = str(mv.get("type", "cut") or "cut")
+        if mtype in ("arc_cw", "arc_ccw") or str(mv.get("arc", "") or ""):
+            raise CoordinateError(
+                f"Movimento {idx} é um arco e o WCS está rotacionado/inclinado; "
+                "arcos não são suportados com WCS rotacionado. Use um perfil dedicado "
+                "ou alinhe o WCS aos eixos da máquina."
+            )
+        nm = dict(mv)
+        if all(k in nm for k in ("x", "y", "z")):
+            vx, vy, vz = rotate_vector_to_wcs(nm.get("x", 0.0), nm.get("y", 0.0), nm.get("z", 0.0), rot)
+            nm["x"] = round(vx, 6)
+            nm["y"] = round(vy, 6)
+            nm["z"] = round(vz, 6)
+        for key in ("i", "j", "k"):
+            if key in nm and nm.get(key) is not None:
+                # offsets já são vetores no referencial do modelo
+                dx, dy, dz = (float(nm.get("i", 0.0) or 0.0), float(nm.get("j", 0.0) or 0.0),
+                              float(nm.get("k", 0.0) or 0.0)) if key == "i" else (
+                              (float(nm.get("i", 0.0) or 0.0), float(nm.get("j", 0.0) or 0.0),
+                               float(nm.get("k", 0.0) or 0.0)))
+                rx, ry, rz = rotate_vector_to_wcs(dx, dy, dz, rot)
+                nm["i"], nm["j"], nm["k"] = round(rx, 6), round(ry, 6), round(rz, 6)
+                break
+        out.append(nm)
+    return out

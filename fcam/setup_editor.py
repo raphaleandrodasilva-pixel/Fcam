@@ -14,6 +14,8 @@ import FreeCAD as App
 
 from . import document as camdoc
 from . import operation_params as op
+from . import post_profiles as postprof
+from . import coords as coord
 from .face_picker import pick_face_nonmodal
 from .icons import icon_path
 from .tool_manager import app_style, apply_dark_palette, style_all_combos
@@ -561,11 +563,14 @@ class SetupDialog(QtWidgets.QDialog):
                  default_model: Any | None = None,
                  default_stock: tuple[float, float, float] | None = None,
                  default_operation_type: str | None = None,
-                 parent: QtWidgets.QWidget | None = None, freecad_gui: Any | None = None):
+                 parent: QtWidgets.QWidget | None = None, freecad_gui: Any | None = None,
+                 focus: str | None = None):
         super().__init__(parent)
         self._doc = doc
         self._job = job
         self._setup = setup
+        self._focus = str(focus or "")
+        self._post_value = "fanuc"
         self._default_operation_type = default_operation_type
         self._gui = freecad_gui
         self.created_setup: Any | None = None
@@ -593,6 +598,13 @@ class SetupDialog(QtWidgets.QDialog):
         self._load_initial(default_model=default_model, default_stock=default_stock)
         self._loading = False
         self._on_changed()
+        if self._focus == "wcs":
+            try:
+                self.tabs.setCurrentIndex(0)
+                self.wcs_x.setFocus()
+                self.wcs_x.selectAll()
+            except Exception:
+                pass
 
     # ================================================================== UI
     def _new_form(self) -> QtWidgets.QFormLayout:
@@ -758,9 +770,37 @@ class SetupDialog(QtWidgets.QDialog):
             origin_row.addWidget(QtWidgets.QLabel(label))
             origin_row.addWidget(widget, 1)
         wcs_form.addRow("Origem (mm)", origin_row)
+        rot_row = QtWidgets.QHBoxLayout()
+        rot_row.setSpacing(6)
+        self.wcs_rx = self._spin(-360.0, 360.0, 2, 1.0, "°")
+        self.wcs_ry = self._spin(-360.0, 360.0, 2, 1.0, "°")
+        self.wcs_rz = self._spin(-360.0, 360.0, 2, 1.0, "°")
+        for widget in (self.wcs_rx, self.wcs_ry, self.wcs_rz):
+            widget.setToolTip("Rotação do WCS em torno do eixo global do modelo (graus).")
+            widget.valueChanged.connect(self._on_changed)
+        for label, widget in (("X", self.wcs_rx), ("Y", self.wcs_ry), ("Z", self.wcs_rz)):
+            rot_row.addWidget(QtWidgets.QLabel(label))
+            rot_row.addWidget(widget, 1)
+        wcs_form.addRow("Rotação (graus)", rot_row)
+        align_row = QtWidgets.QHBoxLayout()
+        align_row.setSpacing(6)
+        self.wcs_reset_btn = QtWidgets.QPushButton("Zerar rotação")
+        self.wcs_reset_btn.setToolTip("Volta o WCS alinhado aos eixos X/Y/Z do modelo.")
+        self.wcs_reset_btn.clicked.connect(self._reset_wcs_rotation)
+        self.wcs_align_z_btn = QtWidgets.QPushButton("Z à face…")
+        self.wcs_align_z_btn.setToolTip("Alinha o eixo Z do WCS à normal da face selecionada no modelo.")
+        self.wcs_align_z_btn.clicked.connect(self._align_wcs_z_to_selected_face)
+        self.wcs_align_x_btn = QtWidgets.QPushButton("X à aresta…")
+        self.wcs_align_x_btn.setToolTip("Alinha o eixo X do WCS à direção da aresta selecionada (giro em Z).")
+        self.wcs_align_x_btn.clicked.connect(self._align_wcs_x_to_selected_edge)
+        align_row.addWidget(self.wcs_reset_btn)
+        align_row.addWidget(self.wcs_align_z_btn)
+        align_row.addWidget(self.wcs_align_x_btn)
+        wcs_form.addRow("Alinhar", align_row)
         hint = QtWidgets.QLabel(
             "Clique em um ponto branco do bloco ou escolha na lista. Topo do estoque em Z=0 e centro do topo em X=Y=0; "
-            "as setas mostram X (vermelho), Y (verde) e Z (azul)."
+            "as setas mostram X (vermelho), Y (verde) e Z (azul). A rotação inclina o WCS para peças/faces inclinadas "
+            "(compensada no pós Fanuc nativo; perfis sem suporte bloqueiam)."
         )
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
@@ -946,16 +986,56 @@ class SetupDialog(QtWidgets.QDialog):
         self.program_unit_combo.addItem("Polegadas (G20)", "in")
         form.addRow("Unidade do programa", self.program_unit_combo)
         self.post_combo = QtWidgets.QComboBox()
-        self.post_combo.addItem("Fanuc (fresa, torno e fio)", "fanuc")
-        self.post_combo.setEnabled(False)
+        self.post_combo.currentIndexChanged.connect(self._on_post_changed)
         form.addRow("Pós-processador", self.post_combo)
+        self.post_info_label = QtWidgets.QLabel("")
+        self.post_info_label.setObjectName("Muted")
+        self.post_info_label.setWordWrap(True)
+        form.addRow(self.post_info_label)
         hint = QtWidgets.QLabel("Os dados do programa ficam guardados no setup e são usados no diálogo de pós-processamento e no G-code.")
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
         form.addRow(hint)
+        self._refresh_post_choices()
         layout.addLayout(form)
         layout.addStretch(1)
         self.tabs.addTab(page, "Pós-processamento")
+
+    def _refresh_post_choices(self, selected: str | None = None) -> None:
+        if not hasattr(self, "post_combo"):
+            return
+        op_type = str(self.op_type_combo.currentData() or "Milling") if hasattr(self, "op_type_combo") else "Milling"
+        choices = postprof.choices_for_operation_type(op_type)
+        current = selected if selected not in (None, "") else getattr(self, "_post_value", "") or str(self.post_combo.currentData() or "fanuc")
+        self.post_combo.blockSignals(True)
+        self.post_combo.clear()
+        for pid, label in choices:
+            self.post_combo.addItem(label, pid)
+        idx = self.post_combo.findData(current)
+        if idx < 0:
+            idx = 0
+        self.post_combo.setCurrentIndex(idx)
+        self.post_combo.blockSignals(False)
+        self._update_post_info()
+
+    def _update_post_info(self) -> None:
+        if not hasattr(self, "post_info_label"):
+            return
+        pid = str(self.post_combo.currentData() or "fanuc")
+        try:
+            prof = postprof.get_profile(pid)
+            families = {"milling": "fresamento", "turning": "torneamento", "wire": "fio"}
+            fams = ", ".join(families.get(f, f) for f in (prof.get("families") or ()))
+            units = ", ".join(prof.get("units") or ())
+            self.post_info_label.setText(
+                f"{prof.get('description', '')} Famílias: {fams}. Unidades: {units}."
+            )
+        except Exception:
+            self.post_info_label.setText("")
+
+    def _on_post_changed(self, *_args: Any) -> None:
+        self._update_post_info()
+        self._on_changed()
 
     # ============================================================ carga
     def _load_initial(self, *, default_model: Any | None, default_stock: tuple[float, float, float] | None) -> None:
@@ -1009,6 +1089,7 @@ class SetupDialog(QtWidgets.QDialog):
                 "fixture": str(getattr(setup, "Fixture", "") or ""),
                 "wcs_name": str(getattr(setup, "WCSName", "G54") or "G54"),
                 "wcs": (float(setup.WCSOrigin.x), float(setup.WCSOrigin.y), float(setup.WCSOrigin.z)),
+                "post": str(getattr(setup, "PostProcessor", "fanuc") or "fanuc"),
                 "notes": str(getattr(setup, "Notes", "") or ""),
                 "stock_mode": stock_mode,
                 "length": float(setup.StockLength), "width": float(setup.StockWidth),
@@ -1031,18 +1112,29 @@ class SetupDialog(QtWidgets.QDialog):
                 "tolerance_finish": op.setup_tolerances(setup)[0],
                 "tolerance_rough": op.setup_tolerances(setup)[1],
             }
+            self._post_value = values.get("post", "fanuc")
             self.name_edit.setText(setup.Label)
         if model is not None:
             idx = self.model_combo.findData(model.Name)
             if idx >= 0:
                 self.model_combo.setCurrentIndex(idx)
         self.op_type_combo.setCurrentIndex(max(0, self.op_type_combo.findData(values["op_type"])))
+        self._post_value = str(values.get("post", "fanuc") or "fanuc")
+        self._refresh_post_choices(self._post_value)
         self.machine_edit.setText(values["machine"])
         self.fixture_edit.setText(values["fixture"])
         self.wcs_name_combo.setCurrentText(values["wcs_name"])
         self.wcs_x.setValue(values["wcs"][0])
         self.wcs_y.setValue(values["wcs"][1])
         self.wcs_z.setValue(values["wcs"][2])
+        try:
+            _rot = getattr(self._setup, "WCSRotation", None) if self._setup is not None else None
+            _eu = _rot.toEuler() if _rot is not None else (0.0, 0.0, 0.0)
+            self.wcs_rz.setValue(float(_eu[0]))
+            self.wcs_ry.setValue(float(_eu[1]))
+            self.wcs_rx.setValue(float(_eu[2]))
+        except Exception:
+            self.wcs_rx.setValue(0.0); self.wcs_ry.setValue(0.0); self.wcs_rz.setValue(0.0)
         self.notes_edit.setPlainText(values["notes"])
         self.safe_z_spin.setValue(values["safe_z"])
         self.safe_x_spin.setValue(values.get("safe_x", 0.0))
@@ -1088,6 +1180,12 @@ class SetupDialog(QtWidgets.QDialog):
 
     def _on_op_type_changed(self, *_args: Any) -> None:
         op_type = str(self.op_type_combo.currentData() or "Milling")
+        if hasattr(self, "post_combo") and not self._loading:
+            current_post = str(self.post_combo.currentData() or "fanuc")
+            if postprof.profile_supports_setup(postprof.PROFILES.get(current_post, postprof.PROFILES["fanuc"]), op_type):
+                self._refresh_post_choices(current_post)
+            else:
+                self._refresh_post_choices("fanuc")
         is_turning = op_type in ("Turning", "MillTurn")
         self.turning_group.setVisible(is_turning)
         self.wire_group.setVisible(op_type == "Wire")
@@ -1431,6 +1529,107 @@ class SetupDialog(QtWidgets.QDialog):
             else:
                 widgets["z"].setText("Z = — mm")
 
+    def _wcs_rotation(self) -> Any:
+        return App.Rotation(float(self.wcs_rz.value()), float(self.wcs_ry.value()), float(self.wcs_rx.value()))
+
+    def _reset_wcs_rotation(self) -> None:
+        self._loading = True
+        try:
+            self.wcs_rx.setValue(0.0); self.wcs_ry.setValue(0.0); self.wcs_rz.setValue(0.0)
+        finally:
+            self._loading = False
+        self._on_changed()
+
+    def _selected_face_normal_global(self) -> tuple[float, float, float] | None:
+        try:
+            import FreeCADGui as Gui  # type: ignore
+            sel = Gui.Selection.getSelectionEx()
+        except Exception:
+            sel = []
+        for item in sel or []:
+            obj = getattr(item, "Object", None)
+            names = list(getattr(item, "SubElementNames", []) or [])
+            shape = getattr(obj, "Shape", None)
+            if obj is None or shape is None or not names:
+                continue
+            for name in names:
+                if not str(name).startswith("Face"):
+                    continue
+                try:
+                    idx = int(str(name)[4:]) - 1
+                    face = shape.Faces[idx]
+                    u0, u1, v0, v1 = face.ParameterRange
+                    n = face.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
+                    n = obj.Placement.Rotation.multVec(n)
+                    L = n.Length
+                    if L > 1e-9:
+                        return (float(n.x / L), float(n.y / L), float(n.z / L))
+                except Exception:
+                    continue
+        return None
+
+    def _selected_edge_dir_global(self) -> tuple[float, float, float] | None:
+        try:
+            import FreeCADGui as Gui  # type: ignore
+            sel = Gui.Selection.getSelectionEx()
+        except Exception:
+            sel = []
+        for item in sel or []:
+            obj = getattr(item, "Object", None)
+            names = list(getattr(item, "SubElementNames", []) or [])
+            shape = getattr(obj, "Shape", None)
+            if obj is None or shape is None or not names:
+                continue
+            for name in names:
+                if not str(name).startswith("Edge"):
+                    continue
+                try:
+                    idx = int(str(name)[4:]) - 1
+                    edge = shape.Edges[idx]
+                    p0, p1 = edge.Vertexes[0].Point, edge.Vertexes[-1].Point
+                    d = p1 - p0
+                    d = obj.Placement.Rotation.multVec(d)
+                    L = d.Length
+                    if L > 1e-9:
+                        return (float(d.x / L), float(d.y / L), float(d.z / L))
+                except Exception:
+                    continue
+        return None
+
+    def _align_wcs_z_to_selected_face(self) -> None:
+        normal = self._selected_face_normal_global()
+        if normal is None:
+            QtWidgets.QMessageBox.information(
+                self, "Alinhar Z à face", "Selecione uma face no modelo (viewport) e tente novamente."
+            )
+            return
+        try:
+            rot = App.Rotation(App.Vector(0.0, 0.0, 1.0), App.Vector(*normal))
+            eu = rot.toEuler()
+            self._loading = True
+            try:
+                self.wcs_rz.setValue(float(eu[0])); self.wcs_ry.setValue(float(eu[1])); self.wcs_rx.setValue(float(eu[2]))
+            finally:
+                self._loading = False
+            self._on_changed()
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Alinhar Z à face", str(exc))
+
+    def _align_wcs_x_to_selected_edge(self) -> None:
+        direction = self._selected_edge_dir_global()
+        if direction is None:
+            QtWidgets.QMessageBox.information(
+                self, "Alinhar X à aresta", "Selecione uma aresta no modelo (viewport) e tente novamente."
+            )
+            return
+        ang = math.degrees(math.atan2(direction[1], direction[0]))
+        self._loading = True
+        try:
+            self.wcs_rx.setValue(0.0); self.wcs_ry.setValue(0.0); self.wcs_rz.setValue(ang)
+        finally:
+            self._loading = False
+        self._on_changed()
+
     def _on_changed(self, *_args: Any) -> None:
         if self._loading:
             return
@@ -1493,12 +1692,39 @@ class SetupDialog(QtWidgets.QDialog):
         wcs_name = self.wcs_name_combo.currentText().strip() or "G54"
         stock_type = "Cylinder" if mode == "Cylinder" else "Box"
         dims = (stock["length"], stock["width"], stock["height"])
+        op_type_value = str(self.op_type_combo.currentData() or "Milling")
+        unit_value = str(self.program_unit_combo.currentData() or "mm")
+        post_value = str(self.post_combo.currentData() or "fanuc")
+        try:
+            postprof.validate_profile_for_setup(post_value, op_type_value, unit_value)
+        except ValueError as exc:
+            QtWidgets.QMessageBox.warning(self, "Pós-processador incompatível", str(exc))
+            return
+        try:
+            _rot_vals = self._wcs_rotation()
+            if op_type_value in ("Turning", "Wire") and not coord._rotation_is_identity(_rot_vals):
+                raise ValueError(
+                    "Setup de torneamento/fio não suporta WCS rotacionado; "
+                    "zere a rotação do WCS antes de salvar."
+                )
+            if not coord._rotation_is_identity(_rot_vals) and not postprof.get_profile(post_value).get("wcs_rotation"):
+                raise ValueError(
+                    f"O pós-processador '{postprof.profile_label(post_value)}' não suporta WCS rotacionado/inclinado. "
+                    "Use o Fanuc nativo ou zere a rotação do WCS."
+                )
+        except coord.CoordinateError as exc:
+            QtWidgets.QMessageBox.warning(self, "WCS inválido", str(exc))
+            return
+        except ValueError as exc:
+            QtWidgets.QMessageBox.warning(self, "WCS incompatível", str(exc))
+            return
         try:
             if self._setup is None:
                 setup = camdoc.add_setup(
                     self._doc, self._job, label=name, stock=dims, stock_type=stock_type,
                     wcs_origin=wcs_origin, wcs_name=wcs_name, model=model,
                     machine=self.machine_edit.text().strip(), fixture=self.fixture_edit.text().strip(),
+                    operation_type=op_type_value, post_processor=post_value,
                 )
                 self.created_setup = setup
             else:
@@ -1511,11 +1737,19 @@ class SetupDialog(QtWidgets.QDialog):
                 setup.StockHeight = float(dims[2])
                 setup.WCSOrigin = App.Vector(*wcs_origin)
                 setup.WCSName = wcs_name
+                try:
+                    setup.WCSRotation = self._wcs_rotation()
+                except Exception:
+                    pass
                 setup.Machine = self.machine_edit.text().strip()
                 setup.Fixture = self.fixture_edit.text().strip()
                 setup.Model = model
             setup.StockMode = mode
             setup.OperationType = str(self.op_type_combo.currentData() or "Milling")
+            try:
+                setup.WCSRotation = self._wcs_rotation()
+            except Exception:
+                pass
             setup.StockDiameter = float(stock.get("diameter", 0.0) or 0.0)
             setup.StockSideOffset = float(self.side_offset_spin.value())
             setup.StockTopOffset = float(self.top_offset_spin.value())
@@ -1535,6 +1769,8 @@ class SetupDialog(QtWidgets.QDialog):
                 setup.ProgramUnit = str(self.program_unit_combo.currentData() or "mm")
             setup.DefaultTolerance = float(self.tolerance_finish_spin.value())
             setup.RoughingTolerance = float(self.tolerance_rough_spin.value())
+            if hasattr(setup, "PostProcessor"):
+                setup.PostProcessor = post_value
             setup.Notes = self.notes_edit.toPlainText().strip()
             setup.DefaultHeightsJson = heights_json
             if old_heights_json is not None and old_heights_json != heights_json and self._job is not None:
@@ -1556,17 +1792,18 @@ class SetupDialog(QtWidgets.QDialog):
 
 def new_setup_dialog(doc: Any, job: Any, *, default_model: Any | None = None,
                      default_stock: tuple[float, float, float] | None = None,
-                     parent: Any | None = None, freecad_gui: Any | None = None) -> SetupDialog:
+                     parent: Any | None = None, freecad_gui: Any | None = None,
+                     focus: str | None = None) -> SetupDialog:
     return SetupDialog(doc, job, None, default_model=default_model, default_stock=default_stock,
-                       parent=parent, freecad_gui=freecad_gui)
+                       parent=parent, freecad_gui=freecad_gui, focus=focus)
 
 
-def edit_setup(setup: Any) -> bool:
+def edit_setup(setup: Any, focus: str | None = None) -> bool:
     """Abre o editor para um setup existente (usado no duplo clique)."""
     import FreeCADGui as Gui  # type: ignore
 
     doc = setup.Document
     job = next((o for o in getattr(setup, "InList", []) if hasattr(o, "ActiveSetup")), None) or camdoc.ensure_job(doc)
-    dialog = SetupDialog(doc, job, setup, parent=None, freecad_gui=Gui)
+    dialog = SetupDialog(doc, job, setup, parent=None, freecad_gui=Gui, focus=focus)
     dialog.exec_()
     return True

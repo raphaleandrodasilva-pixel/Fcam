@@ -107,6 +107,33 @@ def _resolve_post_fields(setup: Any, operation: Any, *, program_number: int | No
     }
 
 
+def _check_native_profile(profile: dict[str, Any], setup: Any, unit: str | None) -> None:
+    if unit is not None and str(unit) not in tuple(profile.get("units") or ()):
+        raise PostError(
+            f"O pós-processador '{profile.get('label', profile.get('id'))}' não suporta a unidade "
+            f"{unit!r}. Unidades suportadas: {', '.join(profile.get('units') or ())}."
+        )
+
+
+def _prepare_native_moves(profile: dict[str, Any], setup: Any,
+                          moves: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    try:
+        rot = coord.setup_rotation_matrix(setup)
+    except coord.CoordinateError as exc:
+        raise PostError(str(exc)) from exc
+    if coord.is_identity_matrix(rot):
+        return moves
+    if not profile.get("wcs_rotation"):
+        raise PostError(
+            f"O pós-processador '{profile.get('label', profile.get('id'))}' não suporta "
+            "WCS rotacionado/inclinado. Zere a rotação do WCS no Setup ou use um perfil compatível."
+        )
+    try:
+        return coord.transform_moves_for_post(setup, moves)
+    except coord.CoordinateError as exc:
+        raise PostError(str(exc)) from exc
+
+
 def fanuc_gcode(operation: Any, *, program_number: int | None = None,
                 comment: str | None = None, wcs: str | None = None,
                 unit: str | None = None, safe_z: float | None = None,
@@ -115,6 +142,17 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     if getattr(operation, "Suppressed", False):
         raise PostError("A operação está suprimida; reative-a antes de gerar G-code.")
     kind = str(getattr(operation, "Kind", ""))
+    try:
+        from . import post_profiles as _profiles
+        _profile = _profiles.profile_for_setup(getattr(operation, "Setup", None))
+    except KeyError as exc:
+        raise PostError(str(exc)) from exc
+    if _profile.get("engine") == "freecad":
+        from . import post_freecad
+        return post_freecad.freecad_gcode(
+            operation, program_number=program_number, comment=comment, wcs=wcs,
+            unit=unit, safe_z=safe_z, strict_links=strict_links,
+        )
     if kind.startswith("lathe_"):
         from .lathe.post import LathePostError, fanuc_lathe_gcode
         try:
@@ -158,6 +196,11 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     except Exception as exc:
         raise PostError(f"Não foi possível ler a ferramenta: {exc}") from exc
     params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    pf = _resolve_post_fields(setup, operation, program_number=program_number, comment=comment,
+                              wcs=wcs, unit=unit, safe_z=safe_z,
+                              default_label=str(getattr(operation, "Label", "Fcam")))
+    _check_native_profile(_profile, setup, pf["unit"])
+    moves = _prepare_native_moves(_profile, setup, moves)
     _validate_emission(operation, data, moves, setup, tool, params)
     ctx = stock_context_for_setup(setup)
     heights = op.resolved_heights(params, ctx, setup)
@@ -169,9 +212,6 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     lead_out_feed = max(1.0, float(cutting.get("lead_out_feed", 0.0) or 0.0) or feed_rate)
     retract_feed = max(0.0, float(cutting.get("retract_feed", 0.0) or 0.0))
     transition_feed = max(1.0, float(cutting.get("transition_feed", 0.0) or 0.0) or feed_rate)
-    pf = _resolve_post_fields(setup, operation, program_number=program_number, comment=comment,
-                              wcs=wcs, unit=unit, safe_z=safe_z,
-                              default_label=str(getattr(operation, "Label", "Fcam")))
     program_number = pf["program_number"]
     wcs_name = pf["wcs"]
     factor = pf["factor"]
@@ -342,6 +382,17 @@ def write_gcode(operation: Any, path: str, *, program_number: int | None = None,
                 unit: str | None = None, safe_z: float | None = None,
                 strict_links: bool = False) -> str:
     kind = str(getattr(operation, "Kind", "") or "")
+    try:
+        from . import post_profiles as _profiles
+        _profile = _profiles.profile_for_setup(getattr(operation, "Setup", None))
+    except KeyError as exc:
+        raise PostError(str(exc)) from exc
+    if _profile.get("engine") == "freecad":
+        from . import post_freecad
+        return post_freecad.write_freecad_gcode(
+            operation, path, program_number=program_number, comment=comment, wcs=wcs,
+            unit=unit, safe_z=safe_z, strict_links=strict_links,
+        )
     if kind.startswith("lathe_"):
         from .lathe.post import write_lathe_gcode
         return write_lathe_gcode(operation, path, program_number=program_number, comment=comment,
@@ -402,6 +453,15 @@ def _operation_section(operation: Any, index: int | None = None, *,
     except Exception as exc:
         raise PostError(f'Não foi possível ler a ferramenta da operação "{label}": {exc}') from exc
     params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    pf = _resolve_post_fields(setup, operation, program_number=program_number, comment=comment,
+                              wcs=wcs, unit=unit, safe_z=safe_z, default_label=label)
+    try:
+        from . import post_profiles as _profiles
+        _profile = _profiles.profile_for_setup(setup)
+    except KeyError as exc:
+        raise PostError(str(exc)) from exc
+    _check_native_profile(_profile, setup, pf["unit"])
+    moves = _prepare_native_moves(_profile, setup, moves)
     _validate_emission(operation, data, moves, setup, tool, params)
     ctx = stock_context_for_setup(setup)
     heights = op.resolved_heights(params, ctx, setup)
@@ -413,8 +473,6 @@ def _operation_section(operation: Any, index: int | None = None, *,
     lead_out_feed = max(1.0, float(cutting.get("lead_out_feed", 0.0) or 0.0) or feed_rate)
     retract_feed = max(0.0, float(cutting.get("retract_feed", 0.0) or 0.0))
     transition_feed = max(1.0, float(cutting.get("transition_feed", 0.0) or 0.0) or feed_rate)
-    pf = _resolve_post_fields(setup, operation, program_number=program_number, comment=comment,
-                              wcs=wcs, unit=unit, safe_z=safe_z, default_label=label)
     wcs_name = pf["wcs"]
     factor = pf["factor"]
     clearance = float(pf["safe_z"]) if pf["safe_z"] is not None else float(heights.get("clearance", 10.0))
@@ -577,6 +635,22 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if not ops:
         raise PostError("Nenhuma operação ativa selecionada para pós-processar (suprimidas são ignoradas).")
+    try:
+        from . import post_profiles as _profiles
+        _profs = [_profiles.profile_for_setup(getattr(o, "Setup", None)) for o in ops]
+    except KeyError as exc:
+        raise PostError(str(exc)) from exc
+    if any(p.get("engine") == "freecad" for p in _profs):
+        if any(p.get("engine") != "freecad" for p in _profs):
+            raise PostError(
+                "Não é possível misturar operações com pós-processadores diferentes no mesmo programa; "
+                "gere programas separados."
+            )
+        from . import post_freecad
+        return post_freecad.freecad_program(
+            ops, job=job, program_number=program_number, comment=comment, wcs=wcs,
+            unit=unit, safe_z=safe_z, strict_links=strict_links,
+        )
     kinds = [str(getattr(o, "Kind", "") or "") for o in ops]
     if all(k.startswith("wire_") for k in kinds):
         from .wire.post import WirePostError, fanuc_wire_program
@@ -677,6 +751,17 @@ def write_program(operations_list: Any, path: str, *, job: Any | None = None,
                   wcs: str | None = None, unit: str | None = None,
                   safe_z: float | None = None, strict_links: bool = False) -> str:
     ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
+    try:
+        from . import post_profiles as _profiles
+        _profs = [_profiles.profile_for_setup(getattr(o, "Setup", None)) for o in ops]
+    except KeyError as exc:
+        raise PostError(str(exc)) from exc
+    if any(p.get("engine") == "freecad" for p in _profs):
+        from . import post_freecad
+        return post_freecad.write_freecad_program(
+            ops, path, job=job, program_number=program_number, comment=comment, wcs=wcs,
+            unit=unit, safe_z=safe_z, strict_links=strict_links,
+        )
     if ops and all(str(getattr(o, "Kind", "") or "").startswith("lathe_") for o in ops):
         from .lathe.post import write_lathe_program
         return write_lathe_program(ops, path, job=job, program_number=program_number,

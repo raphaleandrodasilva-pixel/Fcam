@@ -103,14 +103,33 @@ limitação):
   diâmetro da ferramenta/espessura mínima (detecta aleta de 0,3 mm), rápido
   atravessando bruto restante, haste/suporte contra peça e bruto, lista de
   ocorrências clicável e cancelamento cooperativo.
-- **Pós-processadores Fanuc** de fresamento (2D/3D/furação), torno e fio;
-  G-code só para operação **Gerada** (recusa Rascunho, Desatualizada ou Erro;
-  no fio incompleto pede confirmação).
+- **Pós-processadores por perfil no Setup:** Fanuc nativo (fresamento, torno
+  e fio) e scripts do FreeCAD CAM (GRBL, LinuxCNC, Mach3/Mach4 e Heidenhain)
+  para fresamento; a incompatibilidade de família/unidade/rotação de WCS é
+  bloqueada com mensagem clara. G-code só para operação **Gerada** (recusa
+  Rascunho, Desatualizada ou Erro; no fio incompleto pede confirmação).
+- **WCS manipulável no Setup:** nó `WCS — G5x` na árvore com origem e rotação
+  (campos X/Y/Z e alinhar Z à face / X à aresta selecionada), tríade no
+  viewport e compensação de peça inclinada no pós Fanuc nativo (arcos são
+  bloqueados sob WCS rotacionado).
+- **Modo de rotação pelo Setup:** Fresamento usa RPM/G97, Torneamento usa
+  velocidade de corte/G96, Mill-turn escolhe na operação e Fio oculta os
+  campos de rotação.
+- **Árvore CAM:** operações, pastas e o nó WCS aparecem dentro do Setup; a
+  exclusão da operação também remove a pasta `Trajetória` órfã. O pós mostra
+  qual WCS pertence a cada Setup.
+- **Interface limpa:** tooltips claros de alto contraste independentes do tema,
+  ajuda contextual oculta (`?`) no lugar dos textos tutoriais fixos da aba
+  Geometria, prévia 3D temporária da ferramenta ao selecioná-la na árvore e
+  indicador visual de lado/sentido (setas, offset e início/fim) em contornos.
+- **Verificar posição e simulação:** clique nas linhas do percurso funciona
+  com o viewport focado ou não, setas ←/→ e Esc funcionam, e a varredura de
+  colisão usa amostragem adaptativa com cache de poses para percursos longos.
 
 ## Limitações declaradas na tela
 
-- **Mapa de alturas 3 eixos não representa rebaixos/undercuts** — aviso no
-  painel de simulação ao usar remoção de material de fresamento.
+- **Mapa de alturas 3 eixos não representa rebaixos/undercuts** — limitação
+  técnica documentada (não é mais exibida como aviso no painel de simulação).
 - **Rosca no torno usa perfil simplificado na simulação** — aviso no painel de
   simulação ao abrir uma operação de rosca do torno.
 - **OpenCamLib real não validada** — o cálculo próprio (drop-cutter/waterline

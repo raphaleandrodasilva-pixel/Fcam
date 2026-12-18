@@ -59,6 +59,46 @@ def extra_groups_for_kind(kind: str) -> list[str]:
 
 MACHINING_EXTRA_KEYS = ("cut_area", "wall_geometry", "trim_boundary")
 
+GEOMETRY_HELP_TEXTS = {
+    "mill_face": (
+        "Facear usa a fronteira do bruto (caixa ou cilindro): reconhece automaticamente o topo do bruto até o topo "
+        "do modelo. Para limitar a uma região, use os cartões de geometrias para usinar (Cut Area / Trim Boundary) "
+        "ou Fronteira = Seleção. Ajuste direção do passe, passo lateral, sobremetal axial e profundidades na aba Passes."
+    ),
+    "mill_pocket_2d": (
+        "Pocket 2D: selecione a face do fundo da cavidade (os furos internos e contornos fechados dentro dela viram "
+        "ilhas) ou um sketch/contorno fechado. Use Cut Area/Pocket Selection para limitar a área e Check/Avoid para "
+        "proteger regiões."
+    ),
+    "mill_adaptive": (
+        "Adaptive 2D: escolha o tipo em Geometrias para usinar e selecione face, arestas ou contorno. Dentro da área, "
+        "furos internos viram ilhas protegidas; fora da área, a face/contorno é a ilha protegida e o bruto ao redor é "
+        "desbastado. Sentido fixo concordante (climb) para manter a carga constante. Use Geometrias a evitar "
+        "(Check/Avoid) para regiões proibidas."
+    ),
+    "mill_contour_2d": (
+        "Contorno 2D: selecione uma face (usa o contorno externo), um sketch fechado ou arestas de um laço fechado. "
+        "O corte é feito no plano XY; topo e fundo vêm da aba Alturas."
+    ),
+    "mill_chamfer_2d": "Chamfer: selecione a face, o sketch fechado ou as arestas do contorno a chanfrar e defina o lado fora/dentro/sobre (mesma base do Contorno 2D).",
+    "mill_slot": "Slot: selecione as arestas do canal (abertas ou fechadas) ou um sketch do canal.",
+    "mill_bore": "Bore: selecione a face cilíndrica interna do furo; diâmetro e profundidades vêm da geometria. O passo helicoidal fica na aba Passes.",
+    "mill_circle": "Circular: selecione a face cilíndrica ou aresta circular do furo/pino; diâmetro, modo e offset radial ficam na aba Passes.",
+    "mill_thread": "Thread: selecione a face cilíndrica/aresta circular; modo, diâmetro, passo, entradas e profundidade ficam na aba Passes.",
+    "mill_trace": "Trace: selecione arestas, cadeias abertas ou sketch da curva a seguir; o offset fica na aba Passes.",
+    "mill_engrave": "Engrave: selecione arestas, cadeias ou sketch do desenho a gravar; profundidade, passes e largura ficam na aba Passes.",
+    "mill_drill": "Furação: selecione faces cilíndricas de furos, faces planas com furos internos ou arestas circulares. Ajuste o filtro de diâmetro se precisar.",
+}
+for _k in ("mill_3d_parallel", "mill_3d_waterline", "mill_3d_roughing", "mill_3d_horizontal",
+           "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest", "mill_3d_steep_shallow",
+           "mill_3d_spiral", "mill_3d_radial", "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket"):
+    GEOMETRY_HELP_TEXTS[_k] = (
+        "3D: selecione faces/arestas/sketch para a fronteira e use Geometrias para usinar e Geometrias a evitar "
+        "(Check/Avoid) para conter o percurso."
+    )
+for _k in ("wire_contour", "wire_nocore", "wire_taper", "wire_4axis"):
+    GEOMETRY_HELP_TEXTS[_k] = "Fio: selecione arestas/faces/sketch do contorno guia; o lado e o sentido definem o percurso do fio."
+
 
 def machining_groups_for_kind(kind: str) -> list[str]:
     groups = extra_groups_for_kind(kind)
@@ -1358,6 +1398,7 @@ class OperationDialog(QtWidgets.QDialog):
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
         form.addRow(hint)
+        self._tool_form = form
         layout.addLayout(form)
         layout.addStretch(1)
         self.tabs.addTab(page, "Ferramenta")
@@ -1475,9 +1516,23 @@ class OperationDialog(QtWidgets.QDialog):
         extra_layout = QtWidgets.QVBoxLayout(self.extra_geometry_widget)
         extra_layout.setContentsMargins(10, 8, 10, 8)
         extra_layout.setSpacing(5)
+        title_row = QtWidgets.QHBoxLayout()
+        title_row.setSpacing(6)
         extra_title = QtWidgets.QLabel("GEOMETRIAS PARA USINAR")
         extra_title.setObjectName("Section")
-        extra_layout.addWidget(extra_title)
+        title_row.addWidget(extra_title)
+        title_row.addStretch(1)
+        self.geometry_help_btn = QtWidgets.QToolButton()
+        self.geometry_help_btn.setText("?")
+        self.geometry_help_btn.setFixedSize(22, 22)
+        self.geometry_help_btn.setToolTip("Abrir ajuda desta operação")
+        self.geometry_help_btn.setStyleSheet(
+            "QToolButton { border:1px solid #C5D0DD; border-radius:11px; background:#FFFFFF; color:#0B6FD6;"
+            " font-weight:700; padding:0; } QToolButton:hover { background:#F2F7FD; }"
+        )
+        self.geometry_help_btn.clicked.connect(self._on_geometry_help)
+        title_row.addWidget(self.geometry_help_btn)
+        extra_layout.addLayout(title_row)
         extra_row = QtWidgets.QHBoxLayout()
         extra_row.setSpacing(6)
         self.extra_group_combo = QtWidgets.QComboBox()
@@ -1535,16 +1590,7 @@ class OperationDialog(QtWidgets.QDialog):
         self.select_contour_btn = self.extra_select_btn
         self.clear_contour_btn = self.extra_clear_btn
         self.contour_list = self.extra_geometry_list
-        self.facear_info_label = QtWidgets.QLabel(
-            "Facear usa geometria automática: o corte vai do topo do bruto até o topo do modelo, "
-            "sem seleção obrigatória de faces. Ajuste direção do passe, passo lateral, sobremetal "
-            "axial e profundidades múltiplas na aba Passes."
-        )
-        self.facear_info_label.setWordWrap(True)
-        self.facear_info_label.setStyleSheet(
-            "background-color:#FFFFFF; border:1px solid #D3DCE6; border-radius:8px; padding:12px; color:#33475E;"
-        )
-        layout.addWidget(self.facear_info_label)
+
         # Cartão 2 — Geometrias a evitar (Check / Avoid), separado da usinagem.
         self.avoid_geometry_widget = QtWidgets.QFrame()
         self.avoid_geometry_widget.setObjectName("AvoidGeometryCard")
@@ -3413,11 +3459,51 @@ class OperationDialog(QtWidgets.QDialog):
         if self._apply_tool_data_fields():
             self._on_changed()
 
+    def _speed_rule_for_setup(self) -> str:
+        setup = self._get_setup()
+        op_type = str(getattr(setup, "OperationType", "") or "") if setup is not None else ""
+        family = str(getattr(self, "_family", "milling") or "milling")
+        if op_type == "MillTurn":
+            return "choice"
+        if op_type == "Milling" or (not op_type and family == "milling"):
+            return "rpm"
+        if op_type == "Turning" or (not op_type and family == "turning"):
+            return "surface_speed"
+        if op_type == "Wire" or family == "wire":
+            return "none"
+        return "choice"
+
+    def _set_tool_row_visible(self, widget: Any, visible: bool) -> None:
+        try:
+            self._tool_form.setRowVisible(widget, bool(visible))
+        except Exception:
+            try:
+                widget.setVisible(bool(visible))
+            except Exception:
+                pass
+
     def _apply_speed_mode_state(self) -> None:
+        rule = self._speed_rule_for_setup()
+        if rule in ("rpm", "surface_speed"):
+            idx = self.speed_mode_combo.findData(rule)
+            if idx >= 0:
+                self.speed_mode_combo.blockSignals(True)
+                self.speed_mode_combo.setCurrentIndex(idx)
+                self.speed_mode_combo.blockSignals(False)
         mode = str(self.speed_mode_combo.currentData() or "rpm")
-        self.rpm_spin.setEnabled(mode == "rpm")
-        self.surface_speed_spin.setEnabled(mode == "surface_speed")
-        if mode == "surface_speed":
+        show_mode = rule == "choice"
+        show_rpm = rule in ("rpm", "choice") and (rule != "choice" or mode == "rpm")
+        show_surface = rule in ("surface_speed", "choice") and (rule != "choice" or mode == "surface_speed")
+        self._set_tool_row_visible(self.speed_mode_combo, show_mode)
+        self._set_tool_row_visible(self.rpm_spin, show_rpm)
+        self._set_tool_row_visible(self.surface_speed_spin, show_surface)
+        self.rpm_spin.setEnabled(show_rpm)
+        self.surface_speed_spin.setEnabled(show_surface)
+        if rule == "surface_speed":
+            if float(self.surface_speed_spin.value()) <= 1e-9 and float(self.rpm_spin.value()) > 0:
+                self._sync_surface_speed_from_rpm()
+            self._sync_rpm_from_surface_speed()
+        elif mode == "surface_speed":
             self._sync_rpm_from_surface_speed()
         else:
             self._sync_surface_speed_from_rpm()
@@ -3504,6 +3590,7 @@ class OperationDialog(QtWidgets.QDialog):
             return
         # Alturas herdadas passam a mostrar o padrão do novo setup; overrides ficam.
         self._apply_height_widgets(self._collect_params())
+        self._apply_speed_mode_state()
         self._on_changed()
 
     def _on_apply_tool_data(self) -> None:
@@ -4062,99 +4149,45 @@ class OperationDialog(QtWidgets.QDialog):
             self.avoid_clear_btn.setEnabled(bool(refs))
         self._on_avoid_item_selection_changed()
 
+    def _geometry_help_text(self) -> str:
+        kind = self._kind()
+        text = GEOMETRY_HELP_TEXTS.get(kind)
+        if text:
+            return text
+        if str(kind).startswith("mill_3d_"):
+            return GEOMETRY_HELP_TEXTS.get("mill_3d_parallel", "")
+        if str(kind).startswith("wire_"):
+            return GEOMETRY_HELP_TEXTS.get("wire_contour", "")
+        return "Selecione a geometria da operação no modelo."
+
+    def _on_geometry_help(self) -> None:
+        try:
+            QtWidgets.QMessageBox.information(
+                self, f"Ajuda — {operations.op_type_label(self._kind())}", self._geometry_help_text()
+            )
+        except Exception:
+            pass
+
     def _geometry_info_text(self) -> str:
+        """Só mensagens reais de validação/status; textos tutoriais ficam na ajuda oculta."""
         kind = self._kind()
         if kind == "mill_drill":
             refs = self._selection_refs()
             if not refs:
-                return (
-                    "Clique em “Selecionar no modelo” e escolha no viewport uma face (os furos internos circulares dela "
-                    "são detectados) ou arestas circulares (Edge) dos furos. Combine com o filtro de diâmetro acima para "
-                    "pegar todos os furos na faixa. Depois salve para gerar a furação."
-                )
+                return ""
             selected, d_min, d_max, all_holes = self._filtered_holes()
             if not all_holes:
-                return (
-                    "A seleção não tem furos circulares detectáveis. Selecione a face onde os furos abrem (os laços "
-                    "internos circulares viram furos) ou arestas circulares."
-                )
+                return "A seleção não tem furos circulares detectáveis."
             if not selected:
                 return (
                     f"{len(all_holes)} furo(s) detectado(s), mas nenhum na faixa Ø {d_min:.2f}–Ø {d_max:.2f} mm. "
                     "Ajuste o filtro de diâmetro."
                 )
-            ctx = self._stock_context()
-            ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
-            parts = []
-            for hole in selected[:6]:
-                parts.append(
-                    f"Ø {float(hole.get('diameter', 0.0)):.2f} @ ({float(hole.get('x', 0.0)) - ox:.2f}, {float(hole.get('y', 0.0)) - oy:.2f})"
-                )
-            more = "…" if len(selected) > 6 else ""
-            return (
-                f"{len(selected)} de {len(all_holes)} furo(s) na faixa Ø {d_min:.2f}–Ø {d_max:.2f} mm: "
-                + ", ".join(parts) + more + ". Ao salvar, a furação é gerada."
-            )
-        if kind == "mill_contour_2d":
-            refs = self._contour_refs()
-            if not refs:
-                return (
-                    "Clique em “Selecionar no modelo” e escolha no viewport: uma face (usa o contorno externo dela), "
-                    "um sketch fechado, ou arestas (Edge) de um laço fechado. Depois clique em “Concluir seleção”. "
-                    "O corte é feito no plano XY; topo e fundo vêm da aba Alturas."
-                )
-            names = ", ".join(f"{obj}:{sub}" for obj, sub in refs[:6])
-            more = "…" if len(refs) > 6 else ""
-            return (
-                f"{len(refs)} elemento(s) selecionado(s): {names}{more}. O contorno precisa estar fechado; "
-                "ao salvar, a trajetória é gerada e mostrada no viewport."
-            )
-        if kind == "mill_face":
-            return (
-                "Facear usa a geometria automática: topo do bruto até o topo do modelo, sem seleção obrigatória. "
-                "Ajuste direção do passe, passo lateral, sobremetal axial e profundidades na aba Passes."
-            )
-        hints = {
-            "mill_chamfer_2d": "Chamfer (Fusion): selecione a face, o sketch fechado ou as arestas do contorno a chanfrar "
-                               "(mesma base do Contorno 2D, com offset da ponta da ferramenta). A seta define o lado fora/dentro/sobre.",
-            "mill_pocket_2d": "Pocket 2D: selecione a face do fundo da cavidade (os furos internos e contornos fechados "
-                              "dentro dela viram ilhas) ou um sketch/contorno fechado. Use “Cut Area / Pocket Selection” "
-                              "para limitar a área e “Check / Avoid” para proteger regiões.",
-            "mill_adaptive": "Adaptive 2D (Fusion): escolha o tipo em “Geometrias para usinar” e selecione face, arestas "
-                             "ou contorno. Dentro da área, furos internos viram ilhas protegidas; fora da área, a "
-                             "face/contorno é a ilha protegida e o bruto ao redor é desbastado. Sentido fixo concordante "
-                             "(climb) para manter a carga constante. Use “Geometrias a evitar (Check/Avoid)” para regiões proibidas.",
-            "mill_slot": "Slot (Fusion): selecione as arestas do canal (abertas ou fechadas) ou um sketch do canal.",
-            "mill_bore": "Bore (Fusion): selecione a face cilíndrica interna do furo; o diâmetro e as profundidades "
-                         "são derivados da geometria. O passo helicoidal fica na aba Passes.",
-            "mill_circle": "Circular (Fusion): selecione a face cilíndrica ou aresta circular do furo/pino; "
-                           "diâmetro, modo (furo/pino) e offset radial ficam na aba Passes.",
-            "mill_thread": "Thread (Fusion): selecione a face cilíndrica/aresta circular; modo, diâmetro, passo, "
-                           "entradas e profundidade ficam na aba Passes.",
-            "mill_trace": "Trace (Fusion): selecione arestas, cadeias abertas ou sketch da curva a seguir; "
-                          "o offset fica na aba Passes.",
-            "mill_engrave": "Engrave (Fusion): selecione arestas, cadeias ou sketch do desenho a gravar; "
-                            "profundidade, passes e largura ficam na aba Passes.",
-        }
-        if str(kind).startswith("mill_3d_"):
-            hints[kind] = (
-                "3D (Fusion): selecione faces/arestas/sketch para a Machining Boundary / Stock Contour; "
-                "use os cartões “Geometrias para usinar” e “Geometrias a evitar (Check/Avoid)” para conter o percurso 3D."
-            )
-        if str(kind).startswith("wire_"):
-            hints[kind] = (
-                "Fio (Wire): selecione arestas/faces/sketch do contorno guia; o lado e o sentido definem o percurso do fio."
-            )
-        refs = self._contour_refs()
-        intro = hints.get(kind, "Selecione a geometria da operação no modelo.")
+            return f"{len(selected)} de {len(all_holes)} furo(s) na faixa Ø {d_min:.2f}–Ø {d_max:.2f} mm."
+        refs = self._selection_refs()
         if not refs:
-            return intro
-        names = ", ".join(f"{obj}:{sub}" for obj, sub in refs[:6])
-        more = "…" if len(refs) > 6 else ""
-        return (
-            f"{len(refs)} elemento(s) selecionado(s): {names}{more}. "
-            "Clique em Criar/Salvar para gerar a trajetória."
-        )
+            return ""
+        return f"{len(refs)} elemento(s) selecionado(s)."
 
     @staticmethod
     def _set_row_visible(form: Any, field: Any, visible: bool) -> None:
@@ -4378,22 +4411,10 @@ class OperationDialog(QtWidgets.QDialog):
         is_drill = kind == "mill_drill"
         has_geometry = bool(self._selection_refs()) or (is_drill and bool(self._geometry.get("holes")))
         if hasattr(self, "geometry_info"):
-            self.geometry_info.setText(self._geometry_info_text())
-        facear_selection = kind == "mill_face" and str(self.boundary_mode_combo.currentData()) == "selection"
-        if hasattr(self, "facear_info_label"):
-            self.facear_info_label.setVisible(kind == "mill_face" and not facear_selection)
-            if kind == "mill_face" and facear_selection:
-                self.facear_info_label.setVisible(True)
-                self.facear_info_label.setText(
-                    "Fronteira = Seleção: selecione faces, arestas fechadas ou sketch que limitam a área a facear. "
-                    "Os passes serão recortados por essa fronteira; posição da ferramenta e offset ajustam a contenção."
-                )
-            elif kind == "mill_face":
-                self.facear_info_label.setText(
-                    "Facear usa a fronteira do bruto (caixa ou cilindro): como no Fusion, reconhece automaticamente "
-                    "o topo do bruto até o topo do modelo. Para limitar a uma região, use os cartões de geometrias "
-                    "para usinar (Cut Area/Pocket Selection) ou Fronteira = Seleção."
-                )
+            info_text = self._geometry_info_text()
+            self.geometry_info.setText(info_text)
+            self.geometry_info.setVisible(bool(info_text))
+
         if hasattr(self, "select_contour_btn"):
             self.select_contour_btn.setEnabled(bool(kind in MILLING_KINDS or kind.startswith("wire_")))
             if is_drill:
@@ -4460,10 +4481,16 @@ class OperationDialog(QtWidgets.QDialog):
 
     def _contour_rotation_clockwise(self) -> bool:
         kind = self._kind()
-        side = str(self.side_combo.currentData() if kind != "mill_pocket_2d" else "inside")
-        direction = str(self.direction_combo.currentData())
-        climb = direction != "conventional"
-        if side == "outside":
+        if kind in ("mill_pocket_2d", "mill_adaptive"):
+            side = str(self.boundary_side_combo.currentData() or "inside")
+            climb = True if kind == "mill_adaptive" else str(self.direction_combo.currentData()) != "conventional"
+        else:
+            side = str(self.side_combo.currentData() or "outside")
+            climb = str(self.direction_combo.currentData()) != "conventional"
+        if kind == "mill_adaptive":
+            # Adaptive fixeda concordante; dentro = a cavidade gira anti-horária.
+            return side == "inside"
+        if side in ("outside", "center"):
             return climb
         if side == "inside":
             return not climb
@@ -4473,20 +4500,27 @@ class OperationDialog(QtWidgets.QDialog):
         if not hasattr(self, "direction_arrow_btn"):
             return
         kind = self._kind()
-        visible = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_pocket_2d")
+        visible = kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_pocket_2d",
+                           "mill_adaptive")
         if hasattr(self, "arrow_row_widget"):
             self.arrow_row_widget.setVisible(visible)
         if not visible:
             return
-        side_label = op.SIDES.get(str(self.side_combo.currentData()), "?")
-        direction_label = op.DIRECTIONS.get(str(self.direction_combo.currentData()), "?")
+        if kind in ("mill_pocket_2d", "mill_adaptive"):
+            side_label = op.BOUNDARY_SIDES.get(str(self.boundary_side_combo.currentData() or "inside"), "?")
+        else:
+            side_label = op.SIDES.get(str(self.side_combo.currentData() or "outside"), "?")
+        direction_label = (
+            "Concordante (fixo)" if kind == "mill_adaptive"
+            else op.DIRECTIONS.get(str(self.direction_combo.currentData() or "climb"), "?")
+        )
         cw = self._contour_rotation_clockwise()
         self.direction_arrow_btn.setText(
             f"{side_label} · {'↻ horário' if cw else '↺ anti-horário'}"
         )
         self.direction_arrow_btn.setToolTip(
             f"Lado: {side_label} · Sentido: {direction_label} → {'horário' if cw else 'anti-horário'}. "
-            "Clique para inverter o sentido de corte."
+            "Clique para inverter o sentido de corte (também mostrado no viewport)."
         )
 
     def _on_toggle_direction_arrow(self) -> None:

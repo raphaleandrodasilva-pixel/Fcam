@@ -9,6 +9,7 @@ try:
 except ImportError:  # pragma: no cover
     from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
 
+from . import post_profiles as postprof
 from .icons import icon_path
 from .tool_manager import app_style, apply_dark_palette, style_all_combos
 
@@ -55,7 +56,7 @@ def apply_post_options(setup: Any | None, options: dict[str, Any]) -> None:
         pass
     if hasattr(setup, "ProgramComment"):
         setup.ProgramComment = str(options.get("comment", "") or "").strip()
-    wcs = str(options.get("wcs", "G54") or "G54").upper()
+    wcs = str(options.get("wcs", "G54") or "").upper()
     if wcs in WCS_CHOICES and hasattr(setup, "WCSName"):
         setup.WCSName = wcs
     unit = str(options.get("unit", "mm") or "mm").lower()
@@ -85,11 +86,25 @@ class PostDialog(QtWidgets.QDialog):
             self._setup = getattr(job, "ActiveSetup", None)
         default_label = str(getattr(operation, "Label", "") or getattr(job, "Label", "") or "")
         options = post_options_from_setup(self._setup, label=default_label)
-        self.setWindowTitle(f"FCam — {title}")
+        self._job = job
+        try:
+            self._profile = postprof.profile_for_setup(self._setup)
+        except KeyError:
+            self._profile = dict(postprof.PROFILES["fanuc"])
+        try:
+            setups = []
+            if job is not None:
+                from . import document as camdoc
+                setups = list(camdoc.job_setups(job))
+            self._setups = setups
+        except Exception:
+            self._setups = []
+        title_text = f"Pós-processamento — {self._profile.get('label', self._profile.get('id', 'Fanuc'))}"
+        self.setWindowTitle(f"FCam — {title_text}")
         self.setWindowIcon(QtGui.QIcon(icon_path("tools_export")))
         self.setStyleSheet(app_style())
         apply_dark_palette(self)
-        self.setMinimumWidth(430)
+        self.setMinimumWidth(460)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
@@ -107,9 +122,11 @@ class PostDialog(QtWidgets.QDialog):
         self.comment_edit.setPlaceholderText("Ex.: Setup 1 — face superior")
         form.addRow("Comentário", self.comment_edit)
         self.wcs_combo = QtWidgets.QComboBox()
+        self.wcs_combo.addItem("Usar o WCS de cada Setup (automático)", "")
         for w in WCS_CHOICES:
             self.wcs_combo.addItem(w, w)
-        idx = self.wcs_combo.findData(options["wcs"])
+        auto_default = len(self._setups) > 1 and len({str(getattr(s, "WCSName", "G54") or "G54") for s in self._setups}) > 1
+        idx = self.wcs_combo.findData("" if auto_default else options["wcs"])
         if idx >= 0:
             self.wcs_combo.setCurrentIndex(idx)
         form.addRow("Deslocamento de trabalho", self.wcs_combo)
@@ -128,8 +145,34 @@ class PostDialog(QtWidgets.QDialog):
         self.safe_z_spin.setValue(float(options["safe_z"]))
         form.addRow("Posição segura (Z)", self.safe_z_spin)
         layout.addLayout(form)
+        self.profile_label = QtWidgets.QLabel(
+            f"Perfil do Setup: {self._profile.get('label', self._profile.get('id', 'Fanuc'))} · "
+            f"unidades: {', '.join(self._profile.get('units') or ())}"
+        )
+        self.profile_label.setObjectName("Muted")
+        self.profile_label.setWordWrap(True)
+        layout.addWidget(self.profile_label)
+        self.setup_wcs_label = QtWidgets.QLabel("")
+        self.setup_wcs_label.setWordWrap(True)
+        self.setup_wcs_label.setStyleSheet("color:#26384B; font-size:11px;")
+        if self._setups:
+            lines = []
+            for s in self._setups:
+                wcs = str(getattr(s, "WCSName", "G54") or "G54")
+                try:
+                    o = s.WCSOrigin
+                    zero = f"({float(o.x):.2f}, {float(o.y):.2f}, {float(o.z):.2f})"
+                except Exception:
+                    zero = "(0, 0, 0)"
+                lines.append(f"{getattr(s, 'Label', 'Setup')} → {wcs}, zero {zero}")
+            self.setup_wcs_label.setText("WCS por Setup:\n" + "\n".join(lines))
+        else:
+            wcs = str(options.get("wcs", "G54") or "G54")
+            self.setup_wcs_label.setText(f"WCS: {wcs} (pertence ao Setup desta operação)")
+        layout.addWidget(self.setup_wcs_label)
         hint = QtWidgets.QLabel(
-            "Os valores ficam salvos no Setup e são usados no cabeçalho e nos eixos do G-code Fanuc."
+            "Os valores ficam salvos no Setup e são usados no cabeçalho e no G-code do perfil escolhido. "
+            "Em programa com vários Setups, deixe o WCS automático para usar o zero de cada Setup."
         )
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
@@ -148,7 +191,7 @@ class PostDialog(QtWidgets.QDialog):
         return {
             "program_number": int(self.program_spin.value()),
             "comment": self.comment_edit.text().strip(),
-            "wcs": str(self.wcs_combo.currentData() or "G54"),
+            "wcs": str(self.wcs_combo.currentData() or ""),
             "unit": str(self.unit_combo.currentData() or "mm"),
             "safe_z": float(self.safe_z_spin.value()),
         }

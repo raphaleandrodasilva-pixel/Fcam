@@ -268,6 +268,13 @@ class FcamSetup:
         ensure("App::PropertyLength", "StockDiameter", "Diâmetro do estoque cilíndrico (mm)")
         ensure("App::PropertyVector", "WCSOrigin", "Origem do sistema de coordenadas da peça")
         ensure("App::PropertyString", "WCSName", "Nome do offset de trabalho")
+        if not hasattr(obj, "WCSRotation"):
+            obj.addProperty("App::PropertyRotation", "WCSRotation", "Fcam",
+                            "Rotação/orientação do WCS em relação ao modelo/máquina")
+            obj.WCSRotation = App.Rotation()
+        if not hasattr(obj, "WCSObject"):
+            obj.addProperty("App::PropertyLink", "WCSObject", "Fcam",
+                            "Nó WCS manipulável dentro do Setup")
         ensure("App::PropertyString", "Fixture", "Fixação")
         ensure("App::PropertyString", "Machine", "Máquina")
         ensure("App::PropertyString", "Notes", "Observações do setup")
@@ -322,6 +329,11 @@ class FcamSetup:
         if not str(getattr(obj, "ProgramUnit", "") or ""):
             obj.ProgramUnit = "mm"
         ensure("App::PropertyLink", "ToolsGroup", "Pasta de ferramentas do setup")
+        if not hasattr(obj, "PostProcessor"):
+            obj.addProperty("App::PropertyString", "PostProcessor", "Fcam",
+                            "Pós-processador/máquina do setup (fanuc, grbl, linuxcnc…)")
+        if not str(getattr(obj, "PostProcessor", "") or "").strip():
+            obj.PostProcessor = "fanuc"
         ensure("App::PropertyString", "DefaultHeightsJson", "Alturas padrão das operações (JSON)")
         if not getattr(obj, "DefaultHeightsJson", ""):
             obj.DefaultHeightsJson = operation_params.heights_to_setup_json(
@@ -344,6 +356,63 @@ class FcamSetup:
     def execute(self, obj: Any) -> None:
         return None
 
+    def onChanged(self, obj: Any, prop: str) -> None:
+        if prop in ("WCSOrigin", "WCSRotation", "WCSName", "WCSObject"):
+            try:
+                sync_wcs_from_setup(obj, invalidate=prop in ("WCSOrigin", "WCSRotation"))
+            except Exception:
+                pass
+
+    def onDocumentRestored(self, obj: Any) -> None:
+        obj.Proxy = self
+        self._ensure_props(obj)
+        try:
+            ensure_setup_wcs(getattr(obj, "Document", None), obj)
+        except Exception:
+            pass
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        return None
+
+
+class FcamWCS:
+    """Nó WCS manipulável do Setup (origem + rotação/orientação)."""
+
+    Type = "Fcam::WCS"
+
+    def __init__(self, obj: Any):
+        obj.Proxy = self
+        self._ensure_props(obj)
+
+    @classmethod
+    def _ensure_props(cls, obj: Any) -> None:
+        if not hasattr(obj, "Origin"):
+            obj.addProperty("App::PropertyVector", "Origin", "WCS", "Origem do WCS")
+            obj.Origin = App.Vector(0.0, 0.0, 0.0)
+        if not hasattr(obj, "Rotation"):
+            obj.addProperty("App::PropertyRotation", "Rotation", "WCS", "Rotação do WCS")
+            obj.Rotation = App.Rotation()
+        if not hasattr(obj, "WCSName"):
+            obj.addProperty("App::PropertyString", "WCSName", "WCS", "Offset de trabalho")
+            obj.WCSName = "G54"
+        if not hasattr(obj, "SetupName"):
+            obj.addProperty("App::PropertyString", "SetupName", "WCS",
+                            "Nome do Setup dono deste WCS (evita link circular)")
+            obj.SetupName = ""
+
+    def execute(self, obj: Any) -> None:
+        return None
+
+    def onChanged(self, obj: Any, prop: str) -> None:
+        if prop in ("Origin", "Rotation", "WCSName"):
+            try:
+                sync_setup_from_wcs(obj)
+            except Exception:
+                pass
+
     def onDocumentRestored(self, obj: Any) -> None:
         obj.Proxy = self
         self._ensure_props(obj)
@@ -353,6 +422,204 @@ class FcamSetup:
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         return None
+
+
+_WCS_SYNCING = False
+
+
+def _wcs_origin_tuple(vec: Any) -> tuple[float, float, float]:
+    try:
+        return (float(vec.x), float(vec.y), float(vec.z))
+    except Exception:
+        return (0.0, 0.0, 0.0)
+
+
+def _wcs_rotation_angle(rot: Any) -> float:
+    try:
+        return float(getattr(rot, "Angle", 0.0) or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _rotation_equal(a: Any, b: Any) -> bool:
+    try:
+        qa = getattr(a, "Q", None)
+        qb = getattr(b, "Q", None)
+        if qa is not None and qb is not None:
+            return all(abs(float(x) - float(y)) <= 1e-9 for x, y in zip(qa, qb))
+    except Exception:
+        pass
+    return False
+
+
+def _mark_setup_ops_stale(setup: Any, reason: str) -> None:
+    doc = getattr(setup, "Document", None)
+    if doc is None:
+        return
+    try:
+        for obj in doc.Objects:
+            if _is_operation(obj) and getattr(obj, "Setup", None) is setup:
+                if str(getattr(obj, "Status", "")) == "Gerada":
+                    obj.Status = "Desatualizada"
+                    obj.StatusMessage = reason
+    except Exception:
+        pass
+
+
+def _refresh_wcs_visual(setup: Any) -> None:
+    try:
+        from . import wcs_overlay
+        wcs_overlay.show_wcs(setup)
+    except Exception:
+        pass
+
+
+def _update_wcs_label(wcs: Any, name: str) -> None:
+    if wcs is None:
+        return
+    try:
+        doc = getattr(wcs, "Document", None)
+        base = f"WCS — {name}"
+        if doc is None:
+            wcs.Label = base
+            return
+        used = {o.Label for o in doc.Objects if o is not wcs}
+        label = base
+        if label in used:
+            idx = 2
+            while f"{base} ({idx})" in used:
+                idx += 1
+            label = f"{base} ({idx})"
+        wcs.Label = label
+    except Exception:
+        pass
+
+
+def sync_wcs_from_setup(setup: Any, *, invalidate: bool = False, restore: bool = False) -> Any:
+    """Copia WCSOrigin/WCSRotation/WCSName do Setup para o nó WCS (sem recursão)."""
+    global _WCS_SYNCING
+    if setup is None:
+        return None
+    wcs = getattr(setup, "WCSObject", None)
+    if wcs is None or _WCS_SYNCING:
+        return wcs
+    _WCS_SYNCING = True
+    changed_origin = False
+    changed_rot = False
+    try:
+        origin = getattr(setup, "WCSOrigin", App.Vector(0.0, 0.0, 0.0))
+        rot = getattr(setup, "WCSRotation", App.Rotation())
+        name = str(getattr(setup, "WCSName", "G54") or "G54")
+        old_origin = getattr(wcs, "Origin", App.Vector(0.0, 0.0, 0.0))
+        old_rot = getattr(wcs, "Rotation", App.Rotation())
+        changed_origin = any(abs(a - b) > 1e-9 for a, b in zip(_wcs_origin_tuple(origin), _wcs_origin_tuple(old_origin)))
+        changed_rot = not _rotation_equal(rot, old_rot)
+        wcs.Origin = App.Vector(*_wcs_origin_tuple(origin))
+        wcs.Rotation = rot if hasattr(rot, "Q") else App.Rotation()
+        wcs.WCSName = name
+        try:
+            wcs.SetupName = str(getattr(setup, "Name", "") or "")
+        except Exception:
+            pass
+        # Rótulo do nó na árvore acompanha o offset de trabalho.
+        _update_wcs_label(wcs, name)
+    finally:
+        _WCS_SYNCING = False
+    if invalidate and not restore and (changed_origin or changed_rot):
+        reason = "WCS do Setup alterado; gere novamente a trajetória."
+        _mark_setup_ops_stale(setup, reason)
+    if not restore:
+        _refresh_wcs_visual(setup)
+    return wcs
+
+
+def wcs_owner_setup(wcs: Any) -> Any:
+    """Devolve o Setup dono de um nó WCS (sem depender de link circular)."""
+    if wcs is None:
+        return None
+    doc = getattr(wcs, "Document", None)
+    if doc is not None:
+        for obj in doc.Objects:
+            if getattr(obj, "WCSObject", None) is wcs:
+                return obj
+    return None
+
+
+def sync_setup_from_wcs(wcs: Any) -> None:
+    """Copia mudanças feitas no nó WCS de volta para o Setup dono."""
+    global _WCS_SYNCING
+    if wcs is None or _WCS_SYNCING:
+        return
+    setup = wcs_owner_setup(wcs)
+    if setup is None:
+        return
+    _WCS_SYNCING = True
+    try:
+        try:
+            wcs.SetupName = str(getattr(setup, "Name", "") or "")
+        except Exception:
+            pass
+        origin = App.Vector(*_wcs_origin_tuple(getattr(wcs, "Origin", App.Vector(0.0, 0.0, 0.0))))
+        rot = getattr(wcs, "Rotation", App.Rotation())
+        name = str(getattr(wcs, "WCSName", "G54") or "G54")
+        changed = False
+        try:
+            if any(abs(a - b) > 1e-9 for a, b in zip(_wcs_origin_tuple(origin), _wcs_origin_tuple(setup.WCSOrigin))):
+                setup.WCSOrigin = origin
+                changed = True
+        except Exception:
+            pass
+        try:
+            if not _rotation_equal(rot, getattr(setup, "WCSRotation", App.Rotation())):
+                setup.WCSRotation = rot
+                changed = True
+        except Exception:
+            pass
+        try:
+            if str(getattr(setup, "WCSName", "")) != name:
+                setup.WCSName = name
+        except Exception:
+            pass
+    finally:
+        _WCS_SYNCING = False
+    if changed:
+        _mark_setup_ops_stale(setup, "WCS do Setup alterado; gere novamente a trajetória.")
+    try:
+        _update_wcs_label(wcs, name)
+    except Exception:
+        pass
+    try:
+        doc = getattr(setup, "Document", None)
+        if doc is not None:
+            doc.recompute()
+    except Exception:
+        pass
+    _refresh_wcs_visual(setup)
+
+
+def ensure_setup_wcs(doc: Any, setup: Any) -> Any:
+    """Garante o nó FcamWCS visível dentro do Setup e sincroniza origem/rotação."""
+    if doc is None or setup is None:
+        return None
+    wcs = getattr(setup, "WCSObject", None)
+    if wcs is None:
+        wcs = doc.addObject("App::FeaturePython", "FcamWCS")
+        FcamWCS(wcs)
+        try:
+            _update_wcs_label(wcs, str(getattr(setup, 'WCSName', 'G54') or 'G54'))
+        except Exception:
+            pass
+        _attach_view_provider(wcs, FcamWCSViewProvider())
+        try:
+            setup.WCSObject = wcs
+        except Exception:
+            pass
+    try:
+        wcs.SetupName = str(getattr(setup, "Name", "") or "")
+    except Exception:
+        pass
+    sync_wcs_from_setup(setup, restore=True)
+    return wcs
 
 
 class FcamOperation:
@@ -447,21 +714,25 @@ class FcamFolder:
 
     def __init__(self, obj: Any):
         obj.Proxy = self
+        self._ensure_props(obj)
+
+    @staticmethod
+    def _ensure_props(obj: Any) -> None:
         if not hasattr(obj, "IsOperationFolder"):
             obj.addProperty("App::PropertyBool", "IsOperationFolder", "Fcam", "Pasta de operações")
             obj.IsOperationFolder = True
         if not hasattr(obj, "Notes"):
             obj.addProperty("App::PropertyString", "Notes", "Fcam", "Observações da pasta")
             obj.Notes = ""
+        if not hasattr(obj, "Setup"):
+            obj.addProperty("App::PropertyLink", "Setup", "Fcam", "Setup dono da pasta")
 
     def execute(self, obj: Any) -> None:
         return None
 
     def onDocumentRestored(self, obj: Any) -> None:
         obj.Proxy = self
-        if not hasattr(obj, "IsOperationFolder"):
-            obj.addProperty("App::PropertyBool", "IsOperationFolder", "Fcam", "Pasta de operações")
-            obj.IsOperationFolder = True
+        self._ensure_props(obj)
 
     def __getstate__(self) -> dict[str, Any]:
         return {}
@@ -593,6 +864,7 @@ class FcamJobViewProvider(_BaseViewProvider):
         # prévias de trajetória às suas operações; não aparecem soltas na raiz
         # do trabalho CAM (são exibidas dentro de cada setup/operação).
         owned: set[str] = set()
+        setups: list[Any] = []
         for o in group:
             tools_group = getattr(o, "ToolsGroup", None)
             if tools_group is not None:
@@ -600,6 +872,20 @@ class FcamJobViewProvider(_BaseViewProvider):
             preview_group = getattr(o, "PreviewGroup", None)
             if preview_group is not None:
                 owned.add(preview_group.Name)
+            if hasattr(o, "StockLength") and hasattr(o, "StockType"):
+                setups.append(o)
+                wcs = getattr(o, "WCSObject", None)
+                if wcs is not None:
+                    owned.add(wcs.Name)
+        for o in group:
+            if hasattr(o, "Kind") and hasattr(o, "ParametersJson"):
+                setup_ref = getattr(o, "Setup", None)
+                if setup_ref is not None and setup_ref in setups:
+                    owned.add(o.Name)
+            elif _is_folder(o):
+                setup_ref = _folder_setup(o, group)
+                if setup_ref is not None and setup_ref in setups:
+                    owned.add(o.Name)
         return [o for o in group if o.Name not in owned]
 
     # Menu de contexto do trabalho: pós-processar programa inteiro ou operações selecionadas.
@@ -609,9 +895,9 @@ class FcamJobViewProvider(_BaseViewProvider):
                 menu.removeAction(action)
         except Exception:
             pass
-        post_all = menu.addAction("Pós-processar programa inteiro (Fanuc)…")
+        post_all = menu.addAction("Pós-processar programa inteiro…")
         post_all.triggered.connect(lambda _checked=False: self._post_operations(False))
-        post_sel = menu.addAction("Pós-processar operações selecionadas (Fanuc)…")
+        post_sel = menu.addAction("Pós-processar operações selecionadas…")
         post_sel.triggered.connect(lambda _checked=False: self._post_operations(True))
         sheet_action = menu.addAction("Gerar folha de setup (HTML)…")
         sheet_action.triggered.connect(lambda _checked=False: self._generate_setup_sheet())
@@ -685,7 +971,7 @@ class FcamJobViewProvider(_BaseViewProvider):
                     None,
                     "Pós-processar operações selecionadas",
                     "Selecione uma ou mais operações na árvore (Ctrl+clique) e use novamente "
-                    "Trabalho CAM → Pós-processar operações selecionadas (Fanuc)…",
+                    "Trabalho CAM → Pós-processar operações selecionadas…",
                 )
                 return False
             default_name = "operacoes_selecionadas.nc"
@@ -720,7 +1006,7 @@ class FcamJobViewProvider(_BaseViewProvider):
             QtWidgets.QMessageBox.warning(None, "Não foi possível pós-processar", str(exc))
             return False
         path, _filt = QtWidgets.QFileDialog.getSaveFileName(
-            None, "Salvar programa G-code Fanuc", default_name,
+            None, "Salvar programa G-code", default_name,
             "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)",
         )
         if not path:
@@ -794,6 +1080,19 @@ class FcamToolViewProvider(_BaseViewProvider):
     def attach(self, vobj: Any) -> None:
         super().attach(vobj)
         self._refresh_icon()
+        try:
+            from . import tool_preview
+            tool_preview.install()
+        except Exception:
+            pass
+
+    def onChanged(self, vobj: Any, prop: str) -> None:
+        if prop == "Visibility" and not bool(getattr(vobj, "Visibility", True)):
+            try:
+                from . import tool_preview
+                tool_preview.clear()
+            except Exception:
+                pass
 
     def updateData(self, fp: Any, prop: str) -> None:
         if prop in ("Definition", "ToolType"):
@@ -807,6 +1106,69 @@ class FcamToolViewProvider(_BaseViewProvider):
         return icon_path(str(getattr(self, "_icon", None) or self._default_icon))
 
 
+class FcamWCSViewProvider(_BaseViewProvider):
+    _default_icon = "fcam_wcs"
+
+    def __init__(self, vobj: Any | None = None):
+        super().__init__(vobj, icon="fcam_wcs")
+
+    def getToolTip(self) -> str:
+        obj = getattr(self, "Object", None)
+        if obj is None:
+            return ""
+        try:
+            o = obj.Origin
+            origin = f"({float(o.x):.2f}, {float(o.y):.2f}, {float(o.z):.2f})"
+        except Exception:
+            origin = "(0, 0, 0)"
+        rot = getattr(obj, "Rotation", None)
+        try:
+            e = rot.toEuler() if rot is not None else (0.0, 0.0, 0.0)
+            rot_txt = f"rot X {float(e[2]):.1f}° Y {float(e[1]):.1f}° Z {float(e[0]):.1f}°"
+        except Exception:
+            rot_txt = ""
+        name = str(getattr(obj, "WCSName", "G54") or "G54")
+        return f"{name} — origem {origin} · {rot_txt} (duplo clique para editar o WCS)"
+
+    def _open_editor(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            wcs = self.Object
+            setup = wcs_owner_setup(wcs)
+            if setup is None:
+                name = str(getattr(wcs, "SetupName", "") or "")
+                doc = getattr(wcs, "Document", None)
+                if name and doc is not None:
+                    setup = doc.getObject(name)
+            if setup is None:
+                return False
+            from .setup_editor import edit_setup
+            return bool(edit_setup(setup, focus="wcs"))
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return False
+
+    def setEdit(self, vobj: Any, mode: int) -> bool:  # noqa: N802
+        return self._open_editor()
+
+    def doubleClicked(self, vobj: Any) -> bool:
+        return self._open_editor()
+
+    def onChanged(self, vobj: Any, prop: str) -> None:
+        if prop in ("Visibility", "Origin", "Rotation", "WCSName"):
+            try:
+                from . import wcs_overlay
+                setup = wcs_owner_setup(self.Object)
+                if bool(getattr(vobj, "Visibility", True)):
+                    wcs_overlay.show_wcs(setup)
+                else:
+                    wcs_overlay.hide_wcs(setup)
+            except Exception:
+                pass
+
+
 class FcamSetupViewProvider(_BaseViewProvider):
     _default_icon = "fcam_setup"
 
@@ -815,10 +1177,50 @@ class FcamSetupViewProvider(_BaseViewProvider):
 
     def attach(self, vobj: Any) -> None:
         super().attach(vobj)
-        # Setup não é um grupo próprio; exibe apenas a pasta Ferramentas.
+        try:
+            ensure_setup_wcs(getattr(self.Object, "Document", None), self.Object)
+        except Exception:
+            pass
+        try:
+            from . import wcs_overlay
+            wcs_overlay.show_wcs(self.Object)
+        except Exception:
+            pass
+
+    def onChanged(self, vobj: Any, prop: str) -> None:
+        if prop == "Visibility" and self.Object is not None:
+            try:
+                from . import wcs_overlay
+                if bool(getattr(vobj, "Visibility", True)):
+                    wcs_overlay.show_wcs(self.Object)
+                else:
+                    wcs_overlay.hide_wcs(self.Object)
+            except Exception:
+                pass
+
     def claimChildren(self) -> list[Any]:
-        tools_group = getattr(self.Object, "ToolsGroup", None)
-        return [tools_group] if tools_group is not None else []
+        children: list[Any] = []
+        setup = self.Object
+        wcs = getattr(setup, "WCSObject", None)
+        if wcs is not None:
+            children.append(wcs)
+        tools_group = getattr(setup, "ToolsGroup", None)
+        if tools_group is not None:
+            children.append(tools_group)
+        job = None
+        for parent in getattr(setup, "InList", []) or []:
+            if hasattr(parent, "ActiveSetup") and hasattr(parent, "Group"):
+                job = parent
+                break
+        if job is not None:
+            for o in getattr(job, "Group", []) or []:
+                if _is_folder(o) and _folder_setup(o, job) is setup:
+                    children.append(o)
+            for o in getattr(job, "Group", []) or []:
+                if (hasattr(o, "Kind") and hasattr(o, "ParametersJson")
+                        and getattr(o, "Setup", None) is setup):
+                    children.append(o)
+        return children
 
     def getToolTip(self) -> str:
         obj = getattr(self, "Object", None)
@@ -1100,6 +1502,17 @@ def _is_folder(obj: Any) -> bool:
     return bool(getattr(obj, "IsOperationFolder", False)) and hasattr(obj, "Group")
 
 
+def _folder_setup(folder: Any, job_or_group: Any = None) -> Any:
+    """Setup dono de uma pasta: propriedade explícita ou o Setup das operações nela."""
+    explicit = getattr(folder, "Setup", None)
+    if explicit is not None and hasattr(explicit, "StockLength"):
+        return explicit
+    for o in getattr(folder, "Group", []) or []:
+        if _is_operation(o) and getattr(o, "Setup", None) is not None:
+            return o.Setup
+    return None
+
+
 def _is_operation(obj: Any) -> bool:
     return hasattr(obj, "Kind") and hasattr(obj, "ParametersJson")
 
@@ -1153,6 +1566,7 @@ def add_setup(
     machine: str = "",
     fixture: str = "",
     operation_type: str = "Milling",
+    post_processor: str = "fanuc",
 ) -> Any:
     job = _job_for(doc, job)
     obj = doc.addObject("App::FeaturePython", "FcamSetup")
@@ -1174,11 +1588,16 @@ def add_setup(
     obj.WCSName = wcs_name
     obj.Machine = machine
     obj.Fixture = fixture
+    obj.PostProcessor = str(post_processor or "fanuc")
     if model is not None:
         obj.Model = model
     job.addObject(obj)
     job.ActiveSetup = obj
     _attach_view_provider(obj, FcamSetupViewProvider())
+    try:
+        ensure_setup_wcs(doc, obj)
+    except Exception:
+        pass
     doc.recompute()
     return obj
 
@@ -1367,6 +1786,12 @@ def create_folder(doc: Any, job: Any, label: str = "Pasta") -> Any:
     obj = doc.addObject("App::DocumentObjectGroupPython", "FcamFolder")
     FcamFolder(obj)
     obj.Label = _unique_plain_label(doc, label)
+    active_setup = getattr(job, "ActiveSetup", None)
+    if active_setup is not None:
+        try:
+            obj.Setup = active_setup
+        except Exception:
+            pass
     job.addObject(obj)
     _attach_view_provider(obj, FcamFolderViewProvider())
     doc.recompute()
@@ -1541,6 +1966,20 @@ def delete_operation(operation: Any) -> bool:
     try:
         if doc.getObject(operation.Name) is not None:
             doc.removeObject(operation.Name)
+            # Depois que a operação saiu do documento, nenhuma pasta Trajetória
+            # pode continuar sendo considerada "referenciada" por ela.
+            try:
+                viewport_preview._cleanup_orphan_previews(doc)
+            except Exception:
+                pass
+            try:
+                for obj in list(doc.Objects):
+                    if (str(getattr(obj, "TypeId", "")) == "App::DocumentObjectGroup"
+                            and str(getattr(obj, "Label", "")).startswith(("Trajetória", "Trajetoria"))
+                            and not getattr(obj, "Group", [])):
+                        doc.removeObject(obj.Name)
+            except Exception:
+                pass
             doc.recompute()
             return True
     except Exception:

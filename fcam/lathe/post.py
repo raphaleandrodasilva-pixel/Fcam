@@ -100,6 +100,15 @@ def _validate(operation: Any, strict_links: bool = False) -> tuple[str, dict[str
     moves = data.get("moves") if isinstance(data, dict) else None
     if not isinstance(moves, list) or not moves:
         raise LathePostError(f'"{label}" não tem movimentos de trajetória.')
+    try:
+        from .. import post_profiles as pp
+        prof = pp.profile_for_setup(getattr(operation, "Setup", None))
+    except KeyError as exc:
+        raise LathePostError(str(exc)) from exc
+    if prof.get("engine") != "native" or not pp.profile_supports_family(prof, "turning"):
+        raise LathePostError(
+            f"O pós-processador '{prof.get('label')}' não suporta torneamento; use o Fanuc nativo."
+        )
     _validate_links(operation, data, strict_links)
     return kind, data
 
@@ -118,6 +127,27 @@ def _tool_setup(operation: Any) -> dict[str, Any]:
     except Exception as exc:
         raise LathePostError(f"Não foi possível ler a ferramenta: {exc}") from exc
     cd = lt._cutting_data(tool)
+    raw_mode = str(cd.get("speed_mode", "css") or "css").lower()
+    if raw_mode not in ("css", "rpm"):
+        raise LathePostError(
+            f"Modo de velocidade do torno inválido: {cd.get('speed_mode')!r} (use 'css' ou 'rpm')."
+        )
+    if setup is not None:
+        op_type = str(getattr(setup, "OperationType", "") or "")
+        if op_type == "Turning":
+            # Torno: o Setup manda usar velocidade de corte constante (G96).
+            cd["speed_mode"] = "css"
+        elif op_type == "MillTurn":
+            try:
+                from .. import operation_params as _op
+                _p = _op.merge_parameters(operation.Proxy.get_parameters(operation))
+                sm = str((_p.get("cutting") or {}).get("speed_mode", "") or "")
+                if sm == "surface_speed":
+                    cd["speed_mode"] = "css"
+                elif sm == "rpm":
+                    cd["speed_mode"] = "rpm"
+            except Exception:
+                pass
     number = max(1, int(getattr(tool_obj, "Number", tool.get("number", 1)) or 1))
     offset = int(tool.get("offset_number", 0) or 0) or number
     return {

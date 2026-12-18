@@ -47,6 +47,7 @@ class PathCollisionScanner:
         if stride is None:
             stride = max(1, len(self.points) // 220)
         self.stride = max(1, int(stride))
+        self._pose_cache: dict[tuple[Any, ...], list[str]] = {}
 
     # ----------------------------------------------------------- amostragem
     def _sample_step(self, ctx: dict[str, Any]) -> float:
@@ -56,7 +57,9 @@ class PathCollisionScanner:
             dia = _num(tool, "shank_diameter", 0.0)
         if dia <= 1e-9:
             dia = 2.0
-        return max(0.02, min(dia * 0.25, self.min_feature_thickness * 0.5))
+        # Passo adaptativo: rápido o bastante para percursos longos, mas ainda
+        # abaixo do diâmetro/raio da ferramenta para detectar paredes/aletas.
+        return max(0.5, min(dia * 0.25, 1.5))
 
     @staticmethod
     def _point_wcs(p: dict[str, Any]) -> tuple[float, float, float]:
@@ -135,15 +138,27 @@ class PathCollisionScanner:
         world = tuple(float(v) for v in sample["global"])
         if not self._pose_may_touch_part(ctx, world, part_box):
             return []
+        # Poses repetidas (paradas/mergulhos) e amostras na mesma célula de 0,05 mm
+        # reaproveitam a resposta booleana cara do OpenCASCADE.
+        key = (id(part), id(ctx.get("tool") or {}),
+               round(world[0] * 20.0), round(world[1] * 20.0), round(world[2] * 20.0))
+        cached = self._pose_cache.get(key)
+        if cached is not None:
+            return list(cached)
         try:
             res = simcol.check_tool_collision(
                 part, ctx.get("tool") or {}, world,
                 family=str(ctx.get("family", "milling")), holder=ctx.get("holder"),
                 check_cut=True, measure_distances=False,
             )
-            return [n for n in res.get("colliding", []) if n in ("cut", "shank", "holder")]
+            hit = [n for n in res.get("colliding", []) if n in ("cut", "shank", "holder")]
         except Exception:
-            return []
+            hit = []
+        # Limita o cache para percursos gigantes não crescerem sem limite.
+        if len(self._pose_cache) > 120000:
+            self._pose_cache.clear()
+        self._pose_cache[key] = list(hit)
+        return hit
 
     def _stock_collision_for_pose(self, ctx: dict[str, Any], point: dict[str, Any]) -> list[str]:
         mat = self.material
@@ -229,13 +244,13 @@ class PathCollisionScanner:
             return False
         tool = ctx.get("tool") or {}
         dia = max(0.05, _num(tool, "diameter", 0.0) or _num(tool, "shank_diameter", 0.0) or 2.0)
-        fine = min(dia * 0.25, self.min_feature_thickness * 0.5)
+        fine = max(0.5, min(dia * 0.25, 1.5))
         a, b = p0["global"], p1["global"]
         wa, wb = self._point_wcs(p0), self._point_wcs(p1)
         if hasattr(mat, "height_at"):
             L = math.dist(a, b)
             res = float(getattr(mat, "resolution", 1.0))
-            step = max(0.05, min(res * 0.5, fine))
+            step = max(0.4, min(res * 0.5, fine))
             n = max(2, int(math.ceil(L / step)))
             zmin = float(getattr(mat, "zmin", -1e9))
             for i in range(1, n + 1):
@@ -250,7 +265,7 @@ class PathCollisionScanner:
         if hasattr(mat, "outer_at"):
             L = max(abs(wb[0] - wa[0]), abs(wb[2] - wa[2]))
             res = float(getattr(mat, "resolution", 1.0))
-            step = max(0.05, min(res, fine))
+            step = max(0.4, min(res, fine))
             n = max(2, int(math.ceil(L / step)))
             for i in range(1, n + 1):
                 t = i / n

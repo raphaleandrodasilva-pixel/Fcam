@@ -178,6 +178,10 @@ def apply_app_palette(widget: QtWidgets.QWidget) -> None:
     for role, color in colors:
         palette.setColor(role, QtGui.QColor(color))
     widget.setPalette(palette)
+    try:
+        install_readable_tooltips()
+    except Exception:
+        pass
 
 
 # Nome antigo mantido para não quebrar importações existentes.
@@ -265,3 +269,74 @@ def style_combo(combo: QtWidgets.QComboBox) -> None:
 def style_all_combos(widget: QtWidgets.QWidget) -> None:
     for combo in widget.findChildren(QtWidgets.QComboBox):
         style_combo(combo)
+
+
+_TOOLTIP_FILTER = None
+
+
+class _FcamTooltipFilter(QtCore.QObject):
+    """Mostra tooltips próprios com contraste garantido (independem do tema do FreeCAD)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._label = None
+
+    def _hide(self):
+        if self._label is not None:
+            try:
+                self._label.hide()
+                self._label.deleteLater()
+            except Exception:
+                pass
+            self._label = None
+
+    def _show(self, text, pos):
+        self._hide()
+        lbl = QtWidgets.QLabel()
+        lbl.setWindowFlags(QtCore.Qt.ToolTip | QtCore.Qt.FramelessWindowHint)
+        lbl.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+        lbl.setWordWrap(True)
+        lbl.setMaximumWidth(420)
+        lbl.setText(str(text))
+        lbl.setStyleSheet(
+            "QLabel { background-color:#FFFFFF; color:#1F2D3D; border:1px solid #B8C6D6;"
+            " border-radius:4px; padding:6px 8px; font-size:12px; }"
+        )
+        lbl.adjustSize()
+        try:
+            lbl.move(int(pos.x()) + 12, int(pos.y()) + 16)
+        except Exception:
+            pass
+        lbl.show()
+        self._label = lbl
+
+    def eventFilter(self, obj, event):
+        try:
+            et = event.type()
+            if et == QtCore.QEvent.ToolTip:
+                text = str(event.toolTip() or "")
+                if text:
+                    try:
+                        QtWidgets.QToolTip.hideText()
+                    except Exception:
+                        pass
+                    self._show(text, event.globalPos())
+                    return True
+            elif et in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.Wheel,
+                        QtCore.QEvent.KeyPress, QtCore.QEvent.Leave, QtCore.QEvent.Hide):
+                self._hide()
+        except Exception:
+            pass
+        return False
+
+
+def install_readable_tooltips() -> None:
+    """Instala uma vez o filtro global de tooltips legíveis da Fcam."""
+    global _TOOLTIP_FILTER
+    if _TOOLTIP_FILTER is not None:
+        return
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        return
+    _TOOLTIP_FILTER = _FcamTooltipFilter(app)
+    app.installEventFilter(_TOOLTIP_FILTER)

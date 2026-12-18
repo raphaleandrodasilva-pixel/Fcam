@@ -425,16 +425,16 @@ class M1FeedModesTest(unittest.TestCase):
             self.assertIn("G21 G18 G40 G80 G99", text)
             self.assertIn("G96 S180 M03", text)
             self.assertIn("F0.2", text)
-            # Troca para G97 (RPM fixo) no dado de corte da ferramenta.
+            # Em Turning o Setup manda: preset RPM na ferramenta não muda para G97.
             td = tool.Proxy.get_tool_data(tool)
             td["cutting_data"][0]["speed_mode"] = "rpm"
             td["cutting_data"][0]["rpm"] = 1200
             tool.Proxy.apply_tool_data(tool, td)
             self.assertTrue(tpv.generate_operation(op)["ok"])
-            rpm_text = post.fanuc_gcode(op)
-            self.assertIn("G99", rpm_text)
-            self.assertIn("G97 S1200 M03", rpm_text)
-            self.assertNotIn("G96", rpm_text)
+            forced_css = post.fanuc_gcode(op)
+            self.assertIn("G99", forced_css)
+            self.assertIn("G96 S180 M03", forced_css)
+            self.assertNotIn("G97", forced_css)
             # Avanço por rotação continua em mm/rev (G99), e escala em G20.
             td["cutting_data"][0]["feed_per_rev"] = 0.1
             tool.Proxy.apply_tool_data(tool, td)
@@ -443,22 +443,34 @@ class M1FeedModesTest(unittest.TestCase):
             inch = post.fanuc_gcode(op, unit="in")
             self.assertIn("F0.1", mm)
             self.assertIn("F0.004", inch)
-            # RPM fixo zerado não vira G96 silenciosamente.
-            td["cutting_data"][0]["rpm"] = 0
-            tool.Proxy.apply_tool_data(tool, td)
-            self.assertTrue(tpv.generate_operation(op)["ok"])
-            from fcam.lathe import post as lpost
-            with self.assertRaises(lpost.LathePostError) as ctx:
-                lpost.fanuc_lathe_gcode(op)
-            self.assertIn("G97", str(ctx.exception))
-            # Modo inválido também é bloqueado com mensagem clara.
+            # Modo inválido no dado de corte da ferramenta é bloqueado com mensagem clara.
             td["cutting_data"][0]["speed_mode"] = "invalido"
             td["cutting_data"][0]["rpm"] = 1000
             tool.Proxy.apply_tool_data(tool, td)
             self.assertTrue(tpv.generate_operation(op)["ok"])
+            from fcam.lathe import post as lpost
             with self.assertRaises(lpost.LathePostError) as ctx2:
                 lpost.fanuc_lathe_gcode(op)
             self.assertIn("modo de velocidade", str(ctx2.exception).lower())
+            # Em MillTurn a operação escolhe o modo; RPM fixo (G97) é válido.
+            td["cutting_data"][0]["speed_mode"] = "rpm"
+            td["cutting_data"][0]["rpm"] = 1200
+            tool.Proxy.apply_tool_data(tool, td)
+            setup.OperationType = "MillTurn"
+            params.setdefault("cutting", {})["speed_mode"] = "rpm"
+            op.Proxy.set_parameters(op, params)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            rpm_text = post.fanuc_gcode(op)
+            self.assertIn("G99", rpm_text)
+            self.assertIn("G97 S1200 M03", rpm_text)
+            self.assertNotIn("G96", rpm_text)
+            # RPM fixo zerado não vira G96 silenciosamente.
+            td["cutting_data"][0]["rpm"] = 0
+            tool.Proxy.apply_tool_data(tool, td)
+            self.assertTrue(tpv.generate_operation(op)["ok"])
+            with self.assertRaises(lpost.LathePostError) as ctx:
+                lpost.fanuc_lathe_gcode(op)
+            self.assertIn("G97", str(ctx.exception))
         finally:
             App.closeDocument(doc.Name)
 
@@ -523,14 +535,20 @@ class M1CoordsTest(M1BaseTest):
         ctx = {"origin_x": 12.5, "origin_y": -7.25, "origin_z": 3.1}
         self.assertAlmostEqual(coord.to_wcs_xyz(37.2, -12.8, 5.4, ctx)[0], 24.7, places=9)
         self.assertLessEqual(coord.roundtrip_error(37.2, -12.8, 5.4, ctx), coord.WCS_ROUNDTRIP_TOL)
-        # Setup rotacionado (propriedade de rotação de WCS) é bloqueado claramente.
+        # WCS rotacionado em fresamento é aceito e expõe a matriz de rotação.
         import types
-        rot_setup = types.SimpleNamespace(WCSRotation=(0.0, 0.0, 90.0))
+        rot_setup = types.SimpleNamespace(WCSRotation=(0.0, 0.0, 90.0), OperationType="Milling")
+        ctx_rot = tpv.stock_context_for_setup(rot_setup)
+        self.assertFalse(ctx_rot["rotation_identity"])
+        self.assertAlmostEqual(ctx_rot["rotation"][0], 0.0, places=9)
+        self.assertAlmostEqual(ctx_rot["rotation"][1], -1.0, places=9)
+        # Setup de torneamento/fio continua exigindo frame alinhado.
+        lathe_rot = types.SimpleNamespace(WCSRotation=(0.0, 0.0, 90.0), OperationType="Turning")
         with self.assertRaises(coord.CoordinateError) as ctx_err:
-            tpv.stock_context_for_setup(rot_setup)
+            tpv.stock_context_for_setup(lathe_rot)
         self.assertIn("rotacionado", str(ctx_err.exception).lower())
         # Rotação nula não bloqueia.
-        ok_setup = types.SimpleNamespace(WCSRotation=(0.0, 0.0, 360.0))
+        ok_setup = types.SimpleNamespace(WCSRotation=(0.0, 0.0, 360.0), OperationType="Milling")
         self.assertIn("origin_x", coord.context_for_setup(ok_setup))
 
     def test_wcs_origin_changes_path_and_displaced_model_is_consistent(self):

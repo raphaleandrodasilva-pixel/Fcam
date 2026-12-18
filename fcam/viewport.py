@@ -12,6 +12,7 @@ cada nova geração e removida por clear_toolpath().
 from __future__ import annotations
 
 from typing import Any
+import math
 
 _OVERLAYS: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -66,22 +67,42 @@ def _remove_entry(entry: dict[str, Any]) -> None:
     operation = entry.get("operation")
     if operation is not None and group is not None:
         try:
-            if getattr(operation, "PreviewGroup", None) == group:
+            linked = getattr(operation, "PreviewGroup", None)
+            if linked is not None and (linked is group or
+                                       str(getattr(linked, "Name", "")) == str(getattr(group, "Name", ""))):
                 operation.PreviewGroup = None
         except Exception:
             pass
-    for obj in entry.get("objects", []):
+    remove_objs = list(entry.get("objects", []) or [])
+    if group is not None:
         try:
-            if doc.getObject(obj.Name) is not None:
-                doc.removeObject(obj.Name)
+            remove_objs.extend(list(getattr(group, "Group", []) or []))
+        except Exception:
+            pass
+    seen: set[str] = set()
+    for obj in remove_objs:
+        try:
+            name = str(getattr(obj, "Name", "") or "")
+            if name and name not in seen:
+                seen.add(name)
+                if doc.getObject(name) is not None:
+                    doc.removeObject(name)
         except Exception:
             pass
     if group is not None:
         try:
-            if doc.getObject(group.Name) is not None:
-                doc.removeObject(group.Name)
+            gname = str(getattr(group, "Name", "") or "")
+            if gname and doc.getObject(gname) is not None:
+                doc.removeObject(gname)
         except Exception:
             pass
+    try:
+        if operation is not None:
+            linked = getattr(operation, "PreviewGroup", None)
+            if linked is not None and str(getattr(linked, "Name", "")) == str(getattr(group, "Name", "")):
+                operation.PreviewGroup = None
+    except Exception:
+        pass
 
 
 def _cleanup_orphan_previews(doc: Any) -> None:
@@ -174,6 +195,180 @@ def set_preview_visibility(operation: Any, visible: bool) -> None:
                 cvo.Visibility = visible
         except Exception:
             pass
+
+
+def _add_contour_indicator(doc: Any, group: Any, operation: Any, moves: list[dict[str, Any]],
+                           ox: float, oy: float, oz: float, Part: Any, camdoc: Any,
+                           created: list[Any]) -> None:
+    """Desenha setas de sentido, lado da ferramenta e início/fim de contorno no viewport."""
+    kind = str(getattr(operation, "Kind", "") or "")
+    if kind not in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot", "mill_pocket_2d",
+                    "mill_adaptive", "mill_trace", "mill_engrave", "wire_contour",
+                    "wire_nocore", "wire_taper", "wire_4axis"):
+        return
+    cut_types = {"cut", "ramp", "lead_in", "lead_out"}
+    # Agrupa sequências contínuas de corte em cadeias XYZ globais.
+    chains: list[list[tuple[float, float, float]]] = []
+    cur: list[tuple[float, float, float]] = []
+    prev_pt: tuple[float, float, float] | None = None
+    for mv in moves or []:
+        try:
+            pt = (float(mv.get("x", 0.0)) + ox, float(mv.get("y", 0.0)) + oy,
+                  float(mv.get("z", 0.0)) + oz)
+        except Exception:
+            continue
+        mtype = str(mv.get("type", "cut"))
+        if mtype in cut_types:
+            if not cur:
+                if prev_pt is not None:
+                    cur.append(prev_pt)
+            if cur and (abs(cur[-1][0] - pt[0]) + abs(cur[-1][1] - pt[1]) + abs(cur[-1][2] - pt[2])) > 1e-7:
+                cur.append(pt)
+            elif not cur:
+                cur.append(pt)
+        else:
+            if len(cur) >= 2:
+                chains.append(cur)
+            cur = []
+        prev_pt = pt
+    if len(cur) >= 2:
+        chains.append(cur)
+    if not chains:
+        return
+    # Parâmetros de lado/sentido e raio da ferramenta.
+    try:
+        from . import operation_params as _opp
+        params = _opp.merge_parameters(operation.Proxy.get_parameters(operation))
+    except Exception:
+        params = {}
+    geom = params.get("geometry", {}) if isinstance(params, dict) else {}
+    side = str(geom.get("side", "outside") or "outside")
+    if kind in ("mill_pocket_2d", "mill_adaptive"):
+        side = str(geom.get("boundary_side", "inside") or "inside")
+    try:
+        tool_obj = getattr(operation, "Tool", None)
+        tool_data = tool_obj.Proxy.get_tool_data(tool_obj) if tool_obj is not None else {}
+        tool_radius = max(0.1, float(tool_data.get("diameter", 6.0) or 6.0) / 2.0)
+    except Exception:
+        tool_radius = 3.0
+
+    # 1) Setas indicando o sentido de corte ao longo das cadeias.
+    arrow_edges: list[Any] = []
+    spacing = max(8.0, min(25.0, tool_radius * 4.0))
+    for chain in chains:
+        seg_lengths: list[float] = []
+        total = 0.0
+        for a, b in zip(chain[:-1], chain[1:]):
+            L = math.sqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 + (b[2] - a[2]) ** 2)
+            seg_lengths.append(L)
+            total += L
+        if total <= 1e-6:
+            continue
+        n_arrows = max(1, int(total // spacing))
+        step = total / (n_arrows + 1)
+        targets = [step * (i + 1) for i in range(n_arrows)]
+        acc = 0.0
+        ti = 0
+        for idx, ((a, b), L) in enumerate(zip(zip(chain[:-1], chain[1:]), seg_lengths)):
+            if L <= 1e-9:
+                continue
+            while ti < len(targets) and targets[ti] <= acc + L + 1e-9:
+                t = max(0.0, min(1.0, (targets[ti] - acc) / L))
+                px = a[0] + (b[0] - a[0]) * t
+                py = a[1] + (b[1] - a[1]) * t
+                pz = a[2] + (b[2] - a[2]) * t
+                dx, dy, dz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+                hl = math.hypot(dx, dy)
+                if hl > 1e-9:
+                    ux, uy = dx / hl, dy / hl
+                    size = max(1.4, min(3.2, tool_radius * 0.45))
+                    # duas barbas do chevron em XY
+                    for ang_deg in (150.0, -150.0):
+                        arad = math.radians(ang_deg)
+                        ca2, sa2 = math.cos(arad), math.sin(arad)
+                        bx = px + (ux * ca2 - uy * sa2) * size
+                        by = py + (uy * ca2 + ux * sa2) * size
+                        arrow_edges.append(Part.makeLine(App.Vector(px, py, pz), App.Vector(bx, by, pz)))
+                ti += 1
+            acc += L
+    if arrow_edges:
+        try:
+            ashape = Part.makeCompound(arrow_edges)
+        except Exception:
+            ashape = Part.Compound(arrow_edges)
+        aobj = doc.addObject("Part::Feature", "FcamPreviewArrows")
+        aobj.Label = camdoc._unique_plain_label(doc, "Sentido de corte")
+        aobj.Shape = ashape
+        _set_view_style(aobj, (1.0, 0.42, 0.0), 2.8)
+        group.addObject(aobj)
+        created.append(aobj)
+
+    # 2) Linha do lado da ferramenta (fora = lado direito do percurso; dentro = esquerdo).
+    side_edges: list[Any] = []
+    if side in ("outside", "inside", "center", "on"):
+        offset = tool_radius if side != "center" and side != "on" else 0.0
+        sign = 1.0 if side == "outside" else (-1.0 if side == "inside" else 1.0)
+        for chain in chains:
+            prev_off: tuple[float, float, float] | None = None
+            for a, b in zip(chain[:-1], chain[1:]):
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                L = math.hypot(dx, dy)
+                if L <= 1e-9:
+                    continue
+                # normal à direita do sentido de corte
+                nx, ny = dy / L, -dx / L
+                da = (a[0] + nx * offset * sign, a[1] + ny * offset * sign, a[2])
+                db = (b[0] + nx * offset * sign, b[1] + ny * offset * sign, b[2])
+                if prev_off is not None and (abs(prev_off[0] - da[0]) + abs(prev_off[1] - da[1])) > 1e-6:
+                    side_edges.append(Part.makeLine(App.Vector(*prev_off), App.Vector(*da)))
+                if offset >= 0.0:
+                    side_edges.append(Part.makeLine(App.Vector(*da), App.Vector(*db)))
+                prev_off = db
+    if side_edges:
+        try:
+            sshape = Part.makeCompound(side_edges)
+        except Exception:
+            sshape = Part.Compound(side_edges)
+        sobj = doc.addObject("Part::Feature", "FcamPreviewSide")
+        sobj.Label = camdoc._unique_plain_label(
+            doc, "Lado da ferramenta (" + ("fora" if side in ("outside", "center", "on") else "dentro") + ")"
+        )
+        sobj.Shape = sshape
+        _set_view_style(sobj, (0.90, 0.55, 0.05) if side == "outside" else (0.05, 0.62, 0.35), 2.2)
+        group.addObject(sobj)
+        created.append(sobj)
+
+    # 3) Início/fim explícitos em contornos abertos.
+    main_chain = max(chains, key=lambda c: sum(
+        math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(c[:-1], c[1:])
+    ))
+    if main_chain and math.hypot(main_chain[0][0] - main_chain[-1][0],
+                                 main_chain[0][1] - main_chain[-1][1]) > 1e-3:
+        mark_edges: list[Any] = []
+        for pt, color, label_name in (
+            (main_chain[0], (0.05, 0.70, 0.35), "Início do contorno"),
+            (main_chain[-1], (0.92, 0.10, 0.10), "Fim do contorno"),
+        ):
+            rr = max(0.8, min(2.5, tool_radius * 0.35))
+            for ang0, ang1 in ((0.0, math.pi / 2), (math.pi, 3 * math.pi / 2)):
+                p0 = App.Vector(pt[0] + rr * math.cos(ang0), pt[1] + rr * math.sin(ang0), pt[2])
+                p1 = App.Vector(pt[0] + rr * math.cos(ang1), pt[1] + rr * math.sin(ang1), pt[2])
+                mark_edges.append(Part.makeLine(p0, p1))
+            mark_edges.append(Part.makeLine(App.Vector(pt[0] - rr * 1.6, pt[1], pt[2]),
+                                            App.Vector(pt[0] + rr * 1.6, pt[1], pt[2])))
+            mark_edges.append(Part.makeLine(App.Vector(pt[0], pt[1] - rr * 1.6, pt[2]),
+                                            App.Vector(pt[0], pt[1] + rr * 1.6, pt[2])))
+            try:
+                mshape = Part.makeCompound(mark_edges)
+            except Exception:
+                mshape = Part.Compound(mark_edges)
+            mobj = doc.addObject("Part::Feature", "FcamPreviewContourMarker")
+            mobj.Label = camdoc._unique_plain_label(doc, label_name)
+            mobj.Shape = mshape
+            _set_view_style(mobj, color, 2.8)
+            group.addObject(mobj)
+            created.append(mobj)
+            mark_edges = []
 
 
 def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
@@ -380,6 +575,11 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
             _set_view_style(mobj, (0.92, 0.10, 0.10), 2.6)
             group.addObject(mobj)
             created.append(mobj)
+        # Indicador visual de lado e sentido de corte em contornos/operações 2D.
+        try:
+            _add_contour_indicator(doc, group, operation, moves, ox, oy, oz, Part, camdoc, created)
+        except Exception:
+            pass
         try:
             if App.GuiUp and getattr(group, "ViewObject", None) is not None:
                 group.ViewObject.Visibility = True

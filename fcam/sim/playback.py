@@ -599,7 +599,11 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         if self.panel is not None:
             warns = []
             if self.material is not None and self.material.warnings:
-                warns.append(self.material.warnings[0])
+                for w in self.material.warnings:
+                    wl = str(w or "").lower()
+                    if "rebaixo" in wl or "undercut" in wl or "mapa de alturas 3 eixos" in wl:
+                        continue  # limitação técnica fica na documentação, não polui o painel
+                    warns.append(w)
             self._material_warns = list(warns)
             self._update_material_warning()
             self.panel.resolution_spin.blockSignals(True)

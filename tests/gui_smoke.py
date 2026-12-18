@@ -145,9 +145,12 @@ try:
     assert tools_group in job.Group and tool in tools_group.Group
     job_provider = job.ViewObject.Proxy
     children = job_provider.claimChildren()
-    assert setups[0] in children and ops[0] in children and tools_group not in children
+    # Operações e pastas pertencem visualmente ao Setup; não aparecem soltas na raiz.
+    assert setups[0] in children and ops[0] not in children and tools_group not in children
     setup_children = setups[0].ViewObject.Proxy.claimChildren()
-    assert setup_children == [tools_group], setup_children
+    wcs_node = setups[0].WCSObject
+    assert wcs_node is not None
+    assert setup_children == [wcs_node, tools_group, ops[0]], setup_children
     assert tools_group.ViewObject.Proxy.claimChildren() == [tool]
     assert tools_group.ViewObject.Proxy.getIcon().endswith("fcam_tools_folder.svg")
     job.ViewObject.Visibility = False
@@ -210,7 +213,7 @@ try:
     job_menu = QtWidgets.QMenu()
     assert job.ViewObject.Proxy.setupContextMenu(job.ViewObject, job_menu) is True
     job_menu_texts = [action.text() for action in job_menu.actions()]
-    for expected in ("Pós-processar programa inteiro (Fanuc)…", "Pós-processar operações selecionadas (Fanuc)…"):
+    for expected in ("Pós-processar programa inteiro…", "Pós-processar operações selecionadas…"):
         assert expected in job_menu_texts, job_menu_texts
 
     # Popup de combo no tema real do FreeCAD: fundo escuro e itens legíveis.
@@ -442,7 +445,9 @@ try:
     from fcam.sim.playback import Simulation3DSession
     sim = Simulation3DSession(ops[0], parent=window, ask_holder=False, install_events=False, scope="selected")
     assert sim.material is not None and sim.material.kind == "heightmap"
-    assert "rebaixos" in sim.panel.material_warning_label.text(), sim.panel.material_warning_label.text()
+    # Limitação técnica de rebaixos/undercuts fica documentada, não aparece no painel.
+    assert "rebaixos" not in sim.panel.material_warning_label.text().lower()
+    assert "undercut" not in sim.panel.material_warning_label.text().lower()
     assert sim.material.snapshots
     assert sim.panel is not None and sim.playback_bar is not None
     assert sim.panel.show_tool_check.isChecked() and sim.panel.stock_transparent_radio.isChecked()
