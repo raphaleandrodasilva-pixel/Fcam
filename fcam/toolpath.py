@@ -14,6 +14,7 @@ import math
 from typing import Any, Iterable
 
 from . import coords as coord
+from . import links as linkmod
 from . import operation_params as op
 
 
@@ -4087,17 +4088,38 @@ def _apply_3d_rest_option(operation: Any, result: dict[str, Any], params: dict[s
 
 
 def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
-    """Aplica política de retração (completa/mínima/mais curta) aos movimentos."""
+    """Aplica a política de retração somente com ligações verificadas CLEAR.
+
+    A política pedida e o resultado efetivo ficam explícitos no resultado/status.
+    Em ``minimal``/``shortest`` a redução é candidata; se qualquer ligação ficar
+    UNSAFE ou UNKNOWN, a retração configurada é mantida (conservadora).
+    """
     linking = params.get("linking", {}) if isinstance(params.get("linking"), dict) else {}
     policy = str(linking.get("retract_policy", "full") or "full")
-    if policy not in ("minimal", "shortest"):
-        return result
     try:
         safe = max(0.0, float(linking.get("safe_distance", 2.0) or 0.0))
     except (TypeError, ValueError):
         safe = 2.0
+
+    def _finalize(res: dict[str, Any], *, applied: bool, reason: str) -> dict[str, Any]:
+        try:
+            out = linkmod.annotate_result(operation, res)
+        except Exception as exc:
+            out = dict(res)
+            warns = list(out.get("warnings") or [])
+            warns.append(f"Verificação de ligações indisponível: {exc}")
+            out["warnings"] = warns
+            out["link_counts"] = {"CLEAR": 0, "UNSAFE": 0, "UNKNOWN": 0}
+        out["retract_policy"] = policy
+        out["retract_policy_safe_distance"] = safe
+        out["retract_policy_applied"] = bool(applied)
+        out["retract_policy_reason"] = reason
+        return out
+
+    if policy not in ("minimal", "shortest"):
+        return _finalize(result, applied=False, reason="política completa (altura de retração configurada)")
     if safe <= 1e-9:
-        return result
+        return _finalize(result, applied=False, reason="distância de segurança zero; retração completa mantida")
     moves = list(result.get("moves") or [])
     if not moves:
         return result
@@ -4107,7 +4129,7 @@ def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str,
         heights = op.resolved_heights(params, ctx, setup)
         retract = float(heights.get("retract", 0.0) or 0.0)
     except Exception:
-        return result
+        return _finalize(result, applied=False, reason="altura de retração indisponível; retração completa mantida")
     cut_types = {"cut", "ramp", "arc_cw", "arc_ccw", "lead_in", "lead_out"}
     n = len(moves)
     prev_cut = [None] * n
@@ -4142,13 +4164,18 @@ def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str,
                     continue
         out.append(mv)
     if not changed:
-        return result
-    result = dict(result)
-    result["moves"] = out
-    result["retract_policy"] = policy
-    result["safe_distance"] = safe
-    return result
-
+        return _finalize(result, applied=False, reason="nenhuma retração candidata à redução")
+    candidate = dict(result)
+    candidate["moves"] = out
+    candidate_ann = _finalize(candidate, applied=True, reason=f"política {policy} aplicada com ligações CLEAR")
+    counts = candidate_ann.get("link_counts") or {}
+    if counts.get("UNSAFE", 0) or counts.get("UNKNOWN", 0):
+        detail = linkmod.summary_text(counts)
+        return _finalize(
+            result, applied=False,
+            reason=f"retração completa mantida: candidato {policy} ficou {detail} (sem prova CLEAR)",
+        )
+    return candidate_ann
 
 def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     """Insere movimentos de entrada/saída (lead-in/out) em Adaptive e 3D."""
@@ -4355,6 +4382,9 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             )
         else:
             msg = f"{result['passes']} passe(s), {len(result['moves'])} movimentos, {result['cut_length']:.1f} mm de corte"
+        if result.get("link_counts"):
+            msg += (" · Retração: " + str(result.get("retract_policy", "full"))
+                    + " (" + linkmod.summary_text(result["link_counts"]) + ")")
         if result.get("warnings"):
             msg += " — aviso: " + result["warnings"][0]
         operation.StatusMessage = msg

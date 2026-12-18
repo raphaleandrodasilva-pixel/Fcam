@@ -12,8 +12,10 @@ from __future__ import annotations
 from typing import Any
 
 from .. import coords as coord
+from .. import links as linkmod
 from .. import operation_params as op
 from .. import operations
+from .. import post_validation as pv
 from .. import units as unit_util
 from ..toolpath import operation_toolpath
 
@@ -48,7 +50,14 @@ def _resolve_unit(unit: str | None, setup: Any) -> tuple[str, float]:
     return unit_v, unit_util.unit_factor(unit_v)
 
 
-def _validate_wire(operation: Any) -> dict[str, Any]:
+def _validate_links(operation: Any, data: dict[str, Any], strict_links: bool = False) -> list[str]:
+    try:
+        return linkmod.validate_for_post(operation, data, strict_unknown=bool(strict_links))
+    except linkmod.LinkSafetyError as exc:
+        raise WirePostError(str(exc)) from exc
+
+
+def _validate_wire(operation: Any, strict_links: bool = False) -> dict[str, Any]:
     kind = str(getattr(operation, "Kind", "") or "")
     if not kind.startswith("wire_"):
         raise WirePostError("Objeto selecionado não é uma operação de fio.")
@@ -69,6 +78,18 @@ def _validate_wire(operation: Any) -> dict[str, Any]:
     passes = data.get("wire_passes") if isinstance(data, dict) else None
     if not isinstance(passes, list) or not passes:
         raise WirePostError("A operação de fio não tem passadas para pós-processar.")
+    _validate_links(operation, data, strict_links)
+    try:
+        setup = getattr(operation, "Setup", None)
+        params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+        moves = list(data.get("moves") or [])
+        if not moves:
+            for pinfo in data.get("wire_passes", []) or []:
+                if isinstance(pinfo, dict):
+                    moves.extend(pinfo.get("moves") or [])
+        pv.validate_all(operation, data, moves, setup, None, params, "wire")
+    except pv.PostValidationError as exc:
+        raise WirePostError(str(exc)) from exc
     return data
 
 
@@ -142,8 +163,8 @@ def _wire_pass_lines(pass_info: dict[str, Any], wire_meta: dict[str, Any],
 
 
 def wire_section_lines(operation: Any, index: int | None = None,
-                       *, unit: str | None = None) -> list[str]:
-    data = _validate_wire(operation)
+                       *, unit: str | None = None, strict_links: bool = False) -> list[str]:
+    data = _validate_wire(operation, strict_links)
     meta = data.get("wire") or {}
     setup = getattr(operation, "Setup", None)
     unit_v, factor = _resolve_unit(unit, setup)
@@ -183,8 +204,9 @@ def wire_section_lines(operation: Any, index: int | None = None,
 
 def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None,
                      comment: str | None = None, wcs: str | None = None,
-                     unit: str | None = None, safe_z: float | None = None) -> str:
-    data = _validate_wire(operation)
+                     unit: str | None = None, safe_z: float | None = None,
+                     strict_links: bool = False) -> str:
+    data = _validate_wire(operation, strict_links)
     meta = data.get("wire") or {}
     setup = getattr(operation, "Setup", None)
     unit_v, _factor = _resolve_unit(unit, setup)
@@ -203,7 +225,7 @@ def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None,
     lines.append(f"O{program_number:04d} ({_safe(str(comment))})")
     lines.append(f"({_safe(operations.op_type_label(kind))} - FCam FIO)")
     lines.append(f"{unit_code} G17 G49 G80 G90 G94")
-    lines.extend(wire_section_lines(operation, unit=unit_v))
+    lines.extend(wire_section_lines(operation, unit=unit_v, strict_links=strict_links))
     lines.append("G00 X0 Y0")
     lines.append("M30")
     lines.append("%")
@@ -212,9 +234,10 @@ def fanuc_wire_gcode(operation: Any, *, program_number: int | None = None,
 
 def write_wire_gcode(operation: Any, path: str, *, program_number: int | None = None,
                      comment: str | None = None, wcs: str | None = None,
-                     unit: str | None = None, safe_z: float | None = None) -> str:
+                     unit: str | None = None, safe_z: float | None = None,
+                     strict_links: bool = False) -> str:
     text = fanuc_wire_gcode(operation, program_number=program_number, comment=comment,
-                            wcs=wcs, unit=unit, safe_z=safe_z)
+                            wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text
@@ -223,7 +246,7 @@ def write_wire_gcode(operation: Any, path: str, *, program_number: int | None = 
 def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
                        program_number: int | None = None, comment: str | None = None,
                        wcs: str | None = None, unit: str | None = None,
-                       safe_z: float | None = None) -> str:
+                       safe_z: float | None = None, strict_links: bool = False) -> str:
     ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if not ops:
         raise WirePostError("Nenhuma operação ativa de fio selecionada para pós-processar.")
@@ -256,7 +279,7 @@ def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
     lines = ["%", f"O{program_number:04d} ({label})", f"({len(ops)} OPERACAO(OES) - FCam FIO)",
              f"{unit_code} G17 G49 G80 G90 G94"]
     for idx, operation in enumerate(ops, start=1):
-        lines.extend(wire_section_lines(operation, index=idx, unit=unit_v))
+        lines.extend(wire_section_lines(operation, index=idx, unit=unit_v, strict_links=strict_links))
     lines.extend(["G00 X0 Y0", "M30", "%"])
     return "\n".join(lines) + "\n"
 
@@ -264,9 +287,10 @@ def fanuc_wire_program(operations_list: Any, *, job: Any | None = None,
 def write_wire_program(operations_list: Any, path: str, *, job: Any | None = None,
                        program_number: int | None = None, comment: str | None = None,
                        wcs: str | None = None, unit: str | None = None,
-                       safe_z: float | None = None) -> str:
+                       safe_z: float | None = None, strict_links: bool = False) -> str:
     text = fanuc_wire_program(operations_list, job=job, program_number=program_number,
-                              comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
+                              comment=comment, wcs=wcs, unit=unit, safe_z=safe_z,
+                              strict_links=strict_links)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text

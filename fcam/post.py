@@ -9,14 +9,31 @@ from __future__ import annotations
 from typing import Any
 
 from . import coords as coord
+from . import links as linkmod
 from . import operation_params as op
 from . import operations
+from . import post_validation as pv
 from . import units as unit_util
 from .toolpath import operation_toolpath, stock_context_for_setup
 
 
 class PostError(RuntimeError):
     """Falha ao gerar o G-code (operação não liberada ou dados inválidos)."""
+
+
+def _validate_links(operation: Any, data: dict[str, Any], strict_links: bool = False) -> list[str]:
+    try:
+        return linkmod.validate_for_post(operation, data, strict_unknown=bool(strict_links))
+    except linkmod.LinkSafetyError as exc:
+        raise PostError(str(exc)) from exc
+
+
+def _validate_emission(operation: Any, data: dict[str, Any], moves: list[dict[str, Any]],
+                       setup: Any, tool: dict[str, Any], params: dict[str, Any]) -> None:
+    try:
+        pv.validate_all(operation, data, moves, setup, tool, params, "milling")
+    except pv.PostValidationError as exc:
+        raise PostError(str(exc)) from exc
 
 
 def _num(value: float, decimals: int = 3) -> str:
@@ -92,7 +109,8 @@ def _resolve_post_fields(setup: Any, operation: Any, *, program_number: int | No
 
 def fanuc_gcode(operation: Any, *, program_number: int | None = None,
                 comment: str | None = None, wcs: str | None = None,
-                unit: str | None = None, safe_z: float | None = None) -> str:
+                unit: str | None = None, safe_z: float | None = None,
+                strict_links: bool = False) -> str:
     """Devolve o programa G-code Fanuc da operação (estado Gerada obrigatório)."""
     if getattr(operation, "Suppressed", False):
         raise PostError("A operação está suprimida; reative-a antes de gerar G-code.")
@@ -101,14 +119,14 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
         from .lathe.post import LathePostError, fanuc_lathe_gcode
         try:
             return fanuc_lathe_gcode(operation, program_number=program_number, comment=comment,
-                                     wcs=wcs, unit=unit, safe_z=safe_z)
+                                     wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links)
         except LathePostError as exc:
             raise PostError(str(exc)) from exc
     if kind.startswith("wire_"):
         from .wire.post import WirePostError, fanuc_wire_gcode
         try:
             return fanuc_wire_gcode(operation, program_number=program_number, comment=comment,
-                                    wcs=wcs, unit=unit, safe_z=safe_z)
+                                    wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
     if not kind:
@@ -130,6 +148,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     moves = data.get("moves") if isinstance(data, dict) else None
     if not isinstance(moves, list) or not moves:
         raise PostError("A operação não tem movimentos de trajetória para pós-processar.")
+    link_warnings = _validate_links(operation, data, strict_links)
     setup = getattr(operation, "Setup", None)
     tool_obj = getattr(operation, "Tool", None)
     if tool_obj is None:
@@ -139,6 +158,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     except Exception as exc:
         raise PostError(f"Não foi possível ler a ferramenta: {exc}") from exc
     params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    _validate_emission(operation, data, moves, setup, tool, params)
     ctx = stock_context_for_setup(setup)
     heights = op.resolved_heights(params, ctx, setup)
     cutting = params.get("cutting", {})
@@ -242,6 +262,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
         lines.append("G80")
     else:
         comp_active = False
+        active_plane = "G17"
         for mv in moves:
             mtype = str(mv.get("type", "cut"))
             x, y, z = float(mv.get("x", 0.0)), float(mv.get("y", 0.0)), float(mv.get("z", 0.0))
@@ -274,13 +295,33 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
             arc_meta = str(mv.get("arc", ""))
             if arc_meta or mtype in ("arc_cw", "arc_ccw"):
                 code = "G02" if (arc_meta in ("cw", "arc_cw", "G02") or mtype == "arc_cw") else "G03"
-                ai = mv.get("i", mv.get("cx", 0.0))
-                aj = mv.get("j", mv.get("cy", 0.0))
-                lines.append(
-                    f"{code} X{n(x)} Y{n(y)} Z{n(z)} I{n(ai)} J{n(aj)} F{n(feed, 1)}"
-                )
+                plane = str(mv.get("plane") or mv.get("arc_plane") or active_plane or "G17").upper()
+                prefix = ""
+                if plane != active_plane:
+                    prefix = plane + " "
+                    active_plane = plane
+                if plane == "G18":
+                    ai = mv.get("i", 0.0)
+                    ak = mv.get("k", 0.0)
+                    lines.append(
+                        f"{prefix}{code} X{n(x)} Z{n(z)} I{n(ai)} K{n(ak)} F{n(feed, 1)}"
+                    )
+                elif plane == "G19":
+                    aj = mv.get("j", 0.0)
+                    ak = mv.get("k", 0.0)
+                    lines.append(
+                        f"{prefix}{code} Y{n(y)} Z{n(z)} J{n(aj)} K{n(ak)} F{n(feed, 1)}"
+                    )
+                else:
+                    ai = mv.get("i", mv.get("cx", 0.0))
+                    aj = mv.get("j", mv.get("cy", 0.0))
+                    lines.append(
+                        f"{prefix}{code} X{n(x)} Y{n(y)} Z{n(z)} I{n(ai)} J{n(aj)} F{n(feed, 1)}"
+                    )
             else:
                 lines.append(f"G01 X{n(x)} Y{n(y)} Z{n(z)} F{n(feed, 1)}")
+        if active_plane != "G17":
+            lines.append("G17")
         if comp_active:
             lines.append("G40")
 
@@ -298,21 +339,22 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
 
 def write_gcode(operation: Any, path: str, *, program_number: int | None = None,
                 comment: str | None = None, wcs: str | None = None,
-                unit: str | None = None, safe_z: float | None = None) -> str:
+                unit: str | None = None, safe_z: float | None = None,
+                strict_links: bool = False) -> str:
     kind = str(getattr(operation, "Kind", "") or "")
     if kind.startswith("lathe_"):
         from .lathe.post import write_lathe_gcode
         return write_lathe_gcode(operation, path, program_number=program_number, comment=comment,
-                                 wcs=wcs, unit=unit, safe_z=safe_z)
+                                 wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links)
     if kind.startswith("wire_"):
         from .wire.post import WirePostError, write_wire_gcode
         try:
             return write_wire_gcode(operation, path, program_number=program_number, comment=comment,
-                                    wcs=wcs, unit=unit, safe_z=safe_z)
+                                    wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
     text = fanuc_gcode(operation, program_number=program_number, comment=comment, wcs=wcs,
-                       unit=unit, safe_z=safe_z)
+                       unit=unit, safe_z=safe_z, strict_links=strict_links)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text
@@ -321,7 +363,7 @@ def write_gcode(operation: Any, path: str, *, program_number: int | None = None,
 def _operation_section(operation: Any, index: int | None = None, *,
                        program_number: int | None = None, comment: str | None = None,
                        wcs: str | None = None, unit: str | None = None,
-                       safe_z: float | None = None) -> list[str]:
+                       safe_z: float | None = None, strict_links: bool = False) -> list[str]:
     """Linhas de uma operação para o programa composto (sem cabeçalho/rodapé do programa)."""
     kind = str(getattr(operation, "Kind", ""))
     label = str(getattr(operation, "Label", "Operação"))
@@ -332,7 +374,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
     if kind.startswith("wire_"):
         from .wire.post import WirePostError, wire_section_lines
         try:
-            return wire_section_lines(operation, index=index)
+            return wire_section_lines(operation, index=index, unit=unit, strict_links=strict_links)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
@@ -350,6 +392,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
     moves = data.get("moves") if isinstance(data, dict) else None
     if not isinstance(moves, list) or not moves:
         raise PostError(f'Operação "{label}" não tem movimentos de trajetória.')
+    link_warnings = _validate_links(operation, data, strict_links)
     setup = getattr(operation, "Setup", None)
     tool_obj = getattr(operation, "Tool", None)
     if tool_obj is None:
@@ -359,6 +402,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
     except Exception as exc:
         raise PostError(f'Não foi possível ler a ferramenta da operação "{label}": {exc}') from exc
     params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    _validate_emission(operation, data, moves, setup, tool, params)
     ctx = stock_context_for_setup(setup)
     heights = op.resolved_heights(params, ctx, setup)
     cutting = params.get("cutting", {})
@@ -455,6 +499,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
         lines.append("G80")
     else:
         comp_active = False
+        active_plane = "G17"
         for mv in moves:
             mtype = str(mv.get("type", "cut"))
             x, y, z = float(mv.get("x", 0.0)), float(mv.get("y", 0.0)), float(mv.get("z", 0.0))
@@ -487,13 +532,33 @@ def _operation_section(operation: Any, index: int | None = None, *,
             arc_meta = str(mv.get("arc", ""))
             if arc_meta or mtype in ("arc_cw", "arc_ccw"):
                 code = "G02" if (arc_meta in ("cw", "arc_cw", "G02") or mtype == "arc_cw") else "G03"
-                ai = mv.get("i", mv.get("cx", 0.0))
-                aj = mv.get("j", mv.get("cy", 0.0))
-                lines.append(
-                    f"{code} X{n(x)} Y{n(y)} Z{n(z)} I{n(ai)} J{n(aj)} F{n(feed, 1)}"
-                )
+                plane = str(mv.get("plane") or mv.get("arc_plane") or active_plane or "G17").upper()
+                prefix = ""
+                if plane != active_plane:
+                    prefix = plane + " "
+                    active_plane = plane
+                if plane == "G18":
+                    ai = mv.get("i", 0.0)
+                    ak = mv.get("k", 0.0)
+                    lines.append(
+                        f"{prefix}{code} X{n(x)} Z{n(z)} I{n(ai)} K{n(ak)} F{n(feed, 1)}"
+                    )
+                elif plane == "G19":
+                    aj = mv.get("j", 0.0)
+                    ak = mv.get("k", 0.0)
+                    lines.append(
+                        f"{prefix}{code} Y{n(y)} Z{n(z)} J{n(aj)} K{n(ak)} F{n(feed, 1)}"
+                    )
+                else:
+                    ai = mv.get("i", mv.get("cx", 0.0))
+                    aj = mv.get("j", mv.get("cy", 0.0))
+                    lines.append(
+                        f"{prefix}{code} X{n(x)} Y{n(y)} Z{n(z)} I{n(ai)} J{n(aj)} F{n(feed, 1)}"
+                    )
             else:
                 lines.append(f"G01 X{n(x)} Y{n(y)} Z{n(z)} F{n(feed, 1)}")
+        if active_plane != "G17":
+            lines.append("G17")
         if comp_active:
             lines.append("G40")
     lines.append(f"G00 Z{n(clearance)}")
@@ -507,7 +572,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
 def fanuc_program(operations_list: Any, *, job: Any | None = None,
                   program_number: int | None = None, comment: str | None = None,
                   wcs: str | None = None, unit: str | None = None,
-                  safe_z: float | None = None) -> str:
+                  safe_z: float | None = None, strict_links: bool = False) -> str:
     """Gera um único programa Fanuc com as operações informadas, na ordem dada."""
     ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if not ops:
@@ -517,14 +582,14 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
         from .wire.post import WirePostError, fanuc_wire_program
         try:
             return fanuc_wire_program(ops, job=job, program_number=program_number, comment=comment,
-                                      wcs=wcs, unit=unit, safe_z=safe_z)
+                                      wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
     if all(k.startswith("lathe_") for k in kinds):
         from .lathe.post import LathePostError, fanuc_lathe_program
         try:
             return fanuc_lathe_program(ops, job=job, program_number=program_number, comment=comment,
-                                       wcs=wcs, unit=unit, safe_z=safe_z)
+                                       wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links)
         except LathePostError as exc:
             raise PostError(str(exc)) from exc
     if any(k.startswith("lathe_") for k in kinds):
@@ -591,7 +656,7 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     for idx, operation in enumerate(ops, start=1):
         sections.append((operation, _operation_section(
             operation, idx, program_number=program_number, comment=pf["comment"],
-            wcs=effective_wcs, unit=pf["unit"], safe_z=safe_z)))
+            wcs=effective_wcs, unit=pf["unit"], safe_z=safe_z, strict_links=strict_links)))
     lines = [
         "%",
         f"O{program_number:04d} ({_safe_comment(pf['comment'])})",
@@ -610,18 +675,21 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
 def write_program(operations_list: Any, path: str, *, job: Any | None = None,
                   program_number: int | None = None, comment: str | None = None,
                   wcs: str | None = None, unit: str | None = None,
-                  safe_z: float | None = None) -> str:
+                  safe_z: float | None = None, strict_links: bool = False) -> str:
     ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if ops and all(str(getattr(o, "Kind", "") or "").startswith("lathe_") for o in ops):
         from .lathe.post import write_lathe_program
         return write_lathe_program(ops, path, job=job, program_number=program_number,
-                                   comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
+                                   comment=comment, wcs=wcs, unit=unit, safe_z=safe_z,
+                                   strict_links=strict_links)
     if ops and all(str(getattr(o, "Kind", "") or "").startswith("wire_") for o in ops):
         from .wire.post import write_wire_program
         return write_wire_program(ops, path, job=job, program_number=program_number,
-                                  comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
+                                  comment=comment, wcs=wcs, unit=unit, safe_z=safe_z,
+                                  strict_links=strict_links)
     text = fanuc_program(operations_list, job=job, program_number=program_number,
-                         comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
+                         comment=comment, wcs=wcs, unit=unit, safe_z=safe_z,
+                         strict_links=strict_links)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text

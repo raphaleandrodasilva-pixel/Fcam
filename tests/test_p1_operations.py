@@ -204,6 +204,9 @@ class P1Stage2Test(P1Stage1Test):
         retract_full = [m for m in full["moves"] if m["type"] == "retract"]
         self.assertTrue(retract_full)
         max_full = max(m["z"] for m in retract_full)
+        self.assertEqual(full.get("retract_policy"), "full")
+        self.assertIn("link_counts", full)
+        self.assertIn("Retração: full", self.op.StatusMessage)
         p = self.op.Proxy.get_parameters(self.op)
         p["linking"].update({"retract_policy": "minimal", "safe_distance": 1.5})
         self.op.Proxy.set_parameters(self.op, p)
@@ -211,14 +214,20 @@ class P1Stage2Test(P1Stage1Test):
         self.assertTrue(res_min["ok"], res_min.get("error"))
         retract_min = [m for m in res_min["moves"] if m["type"] == "retract"]
         self.assertTrue(retract_min)
-        self.assertLess(min(m["z"] for m in retract_min), max_full - 0.1)
-        self.assertTrue(any(m["z"] < max_full - 0.1 for m in retract_min))
+        # Marco 2: a política minimal só pode reduzir com prova CLEAR. Neste
+        # contorno o candidato encontrou ligação UNSAFE/UNKNOWN; mantém a
+        # retração completa (comportamento antigo reduzia às cegas).
+        self.assertFalse(res_min.get("retract_policy_applied"))
+        self.assertTrue(any(tok in str(res_min.get("retract_policy_reason", ""))
+                            for tok in ("UNSAFE", "UNKNOWN")))
+        self.assertGreaterEqual(min(m["z"] for m in retract_min), max_full - 1e-6)
         p["linking"]["retract_policy"] = "shortest"
         self.op.Proxy.set_parameters(self.op, p)
         res_short = tpv.generate_operation(self.op)
         self.assertTrue(res_short["ok"], res_short.get("error"))
         retract_short = [m for m in res_short["moves"] if m["type"] == "retract"]
-        self.assertLess(len(retract_short), len(retract_min))
+        self.assertFalse(res_short.get("retract_policy_applied"))
+        self.assertGreaterEqual(len(retract_short), len(retract_min))
         p["cutting"].update({"lead_in_feed": 111.0, "lead_out_feed": 222.0,
                              "retract_feed": 444.0, "transition_feed": 333.0})
         p["linking"].update({"lead_in_type": "line", "lead_in_size": 2.0,

@@ -30,6 +30,9 @@ def simulate_operation(operation: Any) -> dict[str, Any]:
         "move_count": 0, "cut_length": 0.0, "rapid_length": 0.0, "plunge_length": 0.0,
         "ramp_length": 0.0, "duration_s": 0.0, "levels": [], "warnings": [],
         "rapid_below_retract": False,
+        "retract_policy": data.get("retract_policy") if isinstance(data, dict) else None,
+        "retract_policy_applied": bool(data.get("retract_policy_applied", False)) if isinstance(data, dict) else False,
+        "link_counts": dict(data.get("link_counts") or {}) if isinstance(data, dict) else {},
     }
     if not isinstance(moves, list) or not moves:
         result["error"] = "A operação não tem trajetória gerada para simular."
@@ -73,8 +76,9 @@ def simulate_operation(operation: Any) -> dict[str, Any]:
         else:
             cut_len += seg
             duration += seg / feed_rate * 60.0
+    link_unsafe = int((result.get("link_counts") or {}).get("UNSAFE", 0) or 0)
     result.update({
-        "ok": not result["rapid_below_retract"],
+        "ok": (not result["rapid_below_retract"]) and link_unsafe == 0,
         "move_count": len(moves),
         "cut_length": round(cut_len, 3),
         "rapid_length": round(rapid_len, 3),
@@ -90,6 +94,10 @@ def simulate_operation(operation: Any) -> dict[str, Any]:
     })
     if result["rapid_below_retract"]:
         result["error"] = "Rápido abaixo do plano de retração detectado na simulação."
+    elif link_unsafe:
+        result["error"] = (
+            f"{link_unsafe} ligação(ões) UNSAFE detectada(s) na verificação de colisão das ligações."
+        )
     return result
 
 

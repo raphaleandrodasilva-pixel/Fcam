@@ -271,6 +271,8 @@ class FcamSetup:
         ensure("App::PropertyString", "Fixture", "Fixação")
         ensure("App::PropertyString", "Machine", "Máquina")
         ensure("App::PropertyString", "Notes", "Observações do setup")
+        ensure("App::PropertyString", "AxisLimitsJson",
+               "Limites de eixo do pós em mm (JSON: {\"X\":[min,max], ...}; vazio = sem limite)")
         if not hasattr(obj, "OperationType"):
             obj.addProperty("App::PropertyEnumeration", "OperationType", "Fcam", "Tipo de operação do setup")
             obj.OperationType = cls.OPERATION_TYPES

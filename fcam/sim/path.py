@@ -25,32 +25,22 @@ def point_on_move(move: dict[str, Any], previous: dict[str, Any], t: float,
     is_arc = bool(arc_meta) or mtype in ("arc_cw", "arc_ccw")
     if is_arc and ("i" in move or "j" in move or "k" in move):
         i, j, k = _num(move, "i"), _num(move, "j"), _num(move, "k")
-        if abs(k) > 1e-12:
-            # Plano do torno: X (raio) e Z; Y fixo.
+        plane = str(move.get("plane") or move.get("arc_plane") or "").upper()
+        if plane not in ("G17", "G18", "G19"):
+            if "k" in move and "j" not in move:
+                plane = "G18"  # torno: X(raio)/Z
+            elif "k" in move and "i" not in move:
+                plane = "G19"  # fresamento: Y/Z
+            else:
+                plane = "G17"
+        ccw = arc_meta in ("arc_ccw", "ccw", "G03") or mtype == "arc_ccw"
+        if plane == "G18":
             cx, cy, cz = x0 + i, y0, z0 + k
             v0 = (x0 - cx, z0 - cz)
             v1 = (x1 - cx, z1 - cz)
             a0 = math.atan2(v0[1], v0[0])
             a1 = math.atan2(v1[1], v1[0])
             r = math.hypot(v0[0], v0[1])
-            ccw = arc_meta in ("arc_ccw", "ccw", "G03") or mtype == "arc_ccw"
-            if ccw:
-                while a1 <= a0 + 1e-9:
-                    a1 += 2.0 * math.pi
-            else:
-                while a1 >= a0 - 1e-9:
-                    a1 -= 2.0 * math.pi
-            a = a0 + (a1 - a0) * t
-            return (cx + r * math.cos(a) + ox, cy + oy,
-                    cz + r * math.sin(a) + oz)
-        else:
-            cx, cy, cz = x0 + i, y0 + j, z0
-            v0 = (x0 - cx, y0 - cy)
-            v1 = (x1 - cx, y1 - cy)
-            a0 = math.atan2(v0[1], v0[0])
-            a1 = math.atan2(v1[1], v1[0])
-            r = math.hypot(v0[0], v0[1])
-            ccw = arc_meta in ("arc_ccw", "ccw", "G03") or mtype == "arc_ccw"
             if r <= 1e-9:
                 return (x1 + ox, y1 + oy, z1 + oz)
             if ccw:
@@ -60,7 +50,43 @@ def point_on_move(move: dict[str, Any], previous: dict[str, Any], t: float,
                 while a1 >= a0 - 1e-9:
                     a1 -= 2.0 * math.pi
             a = a0 + (a1 - a0) * t
-            return (cx + r * math.cos(a) + ox, cy + r * math.sin(a) + oy, z0 + (z1 - z0) * t + oz)
+            return (cx + r * math.cos(a) + ox, cy + oy,
+                    cz + r * math.sin(a) + oz)
+        if plane == "G19":
+            cx, cy, cz = x0, y0 + j, z0 + k
+            v0 = (y0 - cy, z0 - cz)
+            v1 = (y1 - cy, z1 - cz)
+            a0 = math.atan2(v0[1], v0[0])
+            a1 = math.atan2(v1[1], v1[0])
+            r = math.hypot(v0[0], v0[1])
+            if r <= 1e-9:
+                return (x1 + ox, y1 + oy, z1 + oz)
+            if ccw:
+                while a1 <= a0 + 1e-9:
+                    a1 += 2.0 * math.pi
+            else:
+                while a1 >= a0 - 1e-9:
+                    a1 -= 2.0 * math.pi
+            a = a0 + (a1 - a0) * t
+            return (x0 + (x1 - x0) * t + ox, cy + r * math.cos(a) + oy,
+                    cz + r * math.sin(a) + oz)
+        cx, cy, cz = x0 + i, y0 + j, z0
+        v0 = (x0 - cx, y0 - cy)
+        v1 = (x1 - cx, y1 - cy)
+        a0 = math.atan2(v0[1], v0[0])
+        a1 = math.atan2(v1[1], v1[0])
+        r = math.hypot(v0[0], v0[1])
+        if r <= 1e-9:
+            return (x1 + ox, y1 + oy, z1 + oz)
+        if ccw:
+            while a1 <= a0 + 1e-9:
+                a1 += 2.0 * math.pi
+        else:
+            while a1 >= a0 - 1e-9:
+                a1 -= 2.0 * math.pi
+        a = a0 + (a1 - a0) * t
+        return (cx + r * math.cos(a) + ox, cy + r * math.sin(a) + oy,
+                z0 + (z1 - z0) * t + oz)
     return (x0 + (x1 - x0) * t + ox, y0 + (y1 - y0) * t + oy, z0 + (z1 - z0) * t + oz)
 
 

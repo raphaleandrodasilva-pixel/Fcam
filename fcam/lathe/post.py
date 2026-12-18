@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from .. import coords as coord
+from .. import links as linkmod
+from .. import operation_params as op
+from .. import post_validation as pv
 from .. import operations
 from .. import units as unit_util
 from ..toolpath import operation_toolpath
@@ -58,7 +61,24 @@ def _resolve_wcs(wcs: str | None, setup: Any) -> str:
         raise LathePostError(str(exc)) from exc
 
 
-def _validate(operation: Any) -> tuple[str, dict[str, Any]]:
+def _validate_links(operation: Any, data: dict[str, Any], strict_links: bool = False) -> list[str]:
+    try:
+        return linkmod.validate_for_post(operation, data, strict_unknown=bool(strict_links))
+    except linkmod.LinkSafetyError as exc:
+        raise LathePostError(str(exc)) from exc
+
+
+def _validate_emission(operation: Any, kind: str, data: dict[str, Any],
+                       ts: dict[str, Any]) -> None:
+    try:
+        params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+        pv.validate_all(operation, data, list(data.get("moves") or []), ts["setup"],
+                        ts["tool"], params, "turning")
+    except pv.PostValidationError as exc:
+        raise LathePostError(str(exc)) from exc
+
+
+def _validate(operation: Any, strict_links: bool = False) -> tuple[str, dict[str, Any]]:
     kind = str(getattr(operation, "Kind", "") or "")
     label = str(getattr(operation, "Label", "Operação") or "Operação")
     if not kind.startswith("lathe_"):
@@ -80,6 +100,7 @@ def _validate(operation: Any) -> tuple[str, dict[str, Any]]:
     moves = data.get("moves") if isinstance(data, dict) else None
     if not isinstance(moves, list) or not moves:
         raise LathePostError(f'"{label}" não tem movimentos de trajetória.')
+    _validate_links(operation, data, strict_links)
     return kind, data
 
 
@@ -202,10 +223,12 @@ def _g76_line2(mv: dict[str, Any], factor: float = 1.0) -> str:
 
 
 def _operation_lines(operation: Any, index: int | None = None,
-                     *, unit: str | None = None, wcs: str | None = None) -> tuple[list[str], dict[str, Any], dict[str, Any]]:
-    kind, data = _validate(operation)
+                     *, unit: str | None = None, wcs: str | None = None,
+                     strict_links: bool = False) -> tuple[list[str], dict[str, Any], dict[str, Any]]:
+    kind, data = _validate(operation, strict_links)
     ts = _tool_setup(operation)
     unit_v, factor = _resolve_unit(unit, ts["setup"])
+    _validate_emission(operation, kind, data, ts)
     wcs_v = _resolve_wcs(wcs, ts["setup"])
     prefix = f"{index}. " if index is not None else ""
     lines = [f"({prefix}{str(getattr(operation, 'Label', 'Operação')).replace('(', '[').replace(')', ']')} - {operations.op_type_label(kind)})"]
@@ -224,11 +247,13 @@ def _operation_lines(operation: Any, index: int | None = None,
 
 def fanuc_lathe_gcode(operation: Any, *, program_number: int | None = None,
                       comment: str | None = None, wcs: str | None = None,
-                      unit: str | None = None, safe_z: float | None = None) -> str:
-    kind, data = _validate(operation)
+                      unit: str | None = None, safe_z: float | None = None,
+                      strict_links: bool = False) -> str:
+    kind, data = _validate(operation, strict_links)
     ts = _tool_setup(operation)
     setup = ts["setup"]
     unit_v, factor = _resolve_unit(unit, setup)
+    _validate_emission(operation, kind, data, ts)
     if program_number is None:
         num = int(getattr(setup, "ProgramNumber", 1001) or 1001)
         program_number = num
@@ -258,7 +283,7 @@ def fanuc_lathe_gcode(operation: Any, *, program_number: int | None = None,
 def fanuc_lathe_program(operations_list: Any, *, job: Any | None = None,
                         program_number: int | None = None, comment: str | None = None,
                         wcs: str | None = None, unit: str | None = None,
-                        safe_z: float | None = None) -> str:
+                        safe_z: float | None = None, strict_links: bool = False) -> str:
     ops = [o for o in (operations_list or []) if not getattr(o, "Suppressed", False)]
     if not ops:
         raise LathePostError("Nenhuma operação ativa selecionada para pós-processar.")
@@ -288,7 +313,7 @@ def fanuc_lathe_program(operations_list: Any, *, job: Any | None = None,
     lines.append("G28 U0 W0")
     for idx, op in enumerate(ops, start=1):
         if str(getattr(op, "Kind", "") or "").startswith("lathe_"):
-            sec, _ts, _data = _operation_lines(op, idx, unit=unit_v, wcs=wcs)
+            sec, _ts, _data = _operation_lines(op, idx, unit=unit_v, wcs=wcs, strict_links=strict_links)
             lines.extend(sec)
         else:
             raise LathePostError("Programa de torno aceita somente operações de torneamento.")
@@ -300,9 +325,10 @@ def fanuc_lathe_program(operations_list: Any, *, job: Any | None = None,
 
 def write_lathe_gcode(operation: Any, path: str, *, program_number: int | None = None,
                       comment: str | None = None, wcs: str | None = None,
-                      unit: str | None = None, safe_z: float | None = None) -> str:
+                      unit: str | None = None, safe_z: float | None = None,
+                      strict_links: bool = False) -> str:
     text = fanuc_lathe_gcode(operation, program_number=program_number, comment=comment,
-                             wcs=wcs, unit=unit, safe_z=safe_z)
+                             wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text
@@ -311,9 +337,10 @@ def write_lathe_gcode(operation: Any, path: str, *, program_number: int | None =
 def write_lathe_program(operations_list: Any, path: str, *, job: Any | None = None,
                         program_number: int | None = None, comment: str | None = None,
                         wcs: str | None = None, unit: str | None = None,
-                        safe_z: float | None = None) -> str:
+                        safe_z: float | None = None, strict_links: bool = False) -> str:
     text = fanuc_lathe_program(operations_list, job=job, program_number=program_number,
-                               comment=comment, wcs=wcs, unit=unit, safe_z=safe_z)
+                               comment=comment, wcs=wcs, unit=unit, safe_z=safe_z,
+                               strict_links=strict_links)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     return text
