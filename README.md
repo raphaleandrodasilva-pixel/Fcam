@@ -13,6 +13,32 @@ abaixo e também na tela (avisos no painel de operação/simulação e na árvor
 
 ## Capturas reais
 
+### Peça e caminhos
+
+Caminhos gerados pelo FCam numa peça de teste (bloco 100×60×20 com cavidade,
+ressalto e furos). As imagens saem do próprio motor do FCam, sem edição: a
+geometria e os movimentos são os mesmos que viram G-code.
+
+![Adaptive 2D na cavidade com ressalto, com a ferramenta (corte, haste e suporte)](docs/capturas/adaptive_ferramenta.png)
+
+![Adaptive, contorno externo e furação na mesma peça](docs/capturas/operacoes_2d.png)
+
+![Adaptive visto de cima: engajamento constante contornando o ressalto](docs/capturas/adaptive_topo.png)
+
+Em azul os movimentos de corte, em laranja tracejado os rápidos; no
+contorno (verde) aparecem as passadas em profundidade e na furação (rosa) os
+ciclos nos furos.
+
+### Preferências
+
+Editar → Preferências → FCam: recursos que dependem da interface do FreeCAD
+podem ser desligados, e o diagnóstico de compatibilidade grava um log
+OK/FALHOU depois de atualizar o FreeCAD.
+
+![Página de preferências do FCam](docs/capturas/preferencias_fcam.png)
+
+### Interface
+
 Capturas reais da janela do FreeCAD (offscreen, com a workbench FCam ativa):
 
 ![Aba Fresamento — faixa e grupos 2D, 3D, Furação e Ações](docs/capturas/1_aba_fresamento.png)
