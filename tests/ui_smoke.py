@@ -1013,16 +1013,21 @@ def main_stage_ui():
             dialog.material_combo.setCurrentIndex(1)
             app.processEvents()
             assert dialog.rpm_spin.value() == int(row_m1["rpm"]), (dialog.rpm_spin.value(), row_m1)
-        dialog.speed_mode_combo.setCurrentIndex(dialog.speed_mode_combo.findData("surface_speed"))
+        # Fresamento (padrão Fusion): RPM e Vc ligados; digitar Vc recalcula o RPM.
+        assert not dialog.rpm_spin.isHidden() and not dialog.surface_speed_spin.isHidden()
         dialog.surface_speed_spin.setValue(100.0)
         app.processEvents()
         _dia = float(tool_a.Proxy.get_tool_data(tool_a)["diameter"])
         _rpm = int(round(1000.0 * 100.0 / (3.141592653589793 * _dia)))
         assert dialog.rpm_spin.value() == _rpm, (dialog.rpm_spin.value(), _rpm)
         _cp = dialog._collect_params()["cutting"]
-        assert _cp["speed_mode"] == "surface_speed" and abs(_cp["surface_speed"] - 100.0) < 1e-9
+        assert _cp["speed_mode"] == "rpm" and abs(_cp["surface_speed"] - 100.0) < 1e-9
         assert _cp["rpm"] == _rpm
-        dialog.speed_mode_combo.setCurrentIndex(dialog.speed_mode_combo.findData("rpm"))
+        # Digitar o avanço em mm/min recalcula o avanço por dente.
+        _z = max(1, int(tool_a.Proxy.get_tool_data(tool_a).get("flutes", 1) or 1))
+        dialog.feed_rate_spin.setValue(1000.0)
+        app.processEvents()
+        assert abs(dialog.fz_spin.value() - round(1000.0 / (_rpm * _z), 4)) < 1e-4, dialog.fz_spin.value()
         app.processEvents()
 
         # Estratégia Facear: campos de face visíveis, geometria de contorno oculta, seta oculta.
@@ -1061,7 +1066,8 @@ def main_stage_ui():
         app.processEvents()
         assert dialog.lead_in_combo.isVisible() and dialog.lead_out_combo.isVisible()
         assert dialog.retract_policy_combo.isVisible() and dialog.safe_distance_spin.isVisible()
-        assert dialog.lead_in_feed_spin.isVisible() and dialog.transition_feed_spin.isVisible()
+        # Avanços de entrada/transição ficam na aba de corte (padrão Fusion), não em Ligações.
+        assert not dialog.lead_in_feed_spin.isHidden() and not dialog.transition_feed_spin.isHidden()
         dialog.retract_policy_combo.setCurrentIndex(dialog.retract_policy_combo.findData("minimal"))
         dialog.safe_distance_spin.setValue(1.5)
         dialog.lead_in_feed_spin.setValue(120.0)
@@ -1557,38 +1563,51 @@ def main_p1_live_selection_and_linking_visibility():
                 assert adaptive_dialog._live_selecting
                 assert not adaptive_dialog.isVisible()
                 mini = adaptive_dialog._selection_mini
+                # Fluxo passo a passo: janela abre sem nada ativo; "+ Adicionar"
+                # arma a seleção; o contorno exige Dentro/Fora antes do próximo.
                 assert mini is not None and mini.add_contour_btn.isVisible()
-                assert not mini.contours_list.isVisible()
+                assert mini.add_contour_btn.isEnabled()
+                assert not mini.accept_btn.isEnabled()
+                assert mini.contours_list.isVisible()
+                assert "Adicionar contorno" in mini.contours_list.item(0).text()
                 assert not hasattr(mini, "boundary_side_combo")
                 assert not hasattr(mini, "invert_btn")
-                assert adaptive_dialog.boundary_side_combo.currentData() == "inside"
 
+                # Clique no 3D sem armar não entra na lista.
                 adaptive_sel.refs = ["Face1"]
                 adaptive_dialog._poll_live_selection()
                 app.processEvents()
-                assert mini.add_contour_btn.isEnabled()
-                assert mini.contours_list.isVisible()
-                assert "Seleção atual" in mini.contours_list.item(0).text()
+                assert adaptive_dialog._live_contour_groups == []
+
                 mini.add_contour_btn.click()
+                app.processEvents()
+                assert not mini.add_contour_btn.isEnabled()
+                adaptive_sel.refs = ["Face1"]
+                adaptive_dialog._poll_live_selection()
                 app.processEvents()
                 assert adaptive_sel.refs == []
                 assert mini.contours_list.count() == 1
                 side_row = mini.contours_list.itemWidget(mini.contours_list.item(0))
                 assert "Contorno 1" in side_row.label.text()
                 side_combo = side_row.findChild(QtWidgets.QComboBox)
-                assert side_combo.currentData() == "inside"
+                assert side_combo.currentIndex() == -1  # lado ainda não escolhido
+                assert not mini.add_contour_btn.isEnabled()
+                assert not mini.accept_btn.isEnabled()
                 side_combo.setCurrentIndex(side_combo.findData("outside"))
+                app.processEvents()
                 assert adaptive_dialog._live_contour_groups[0]["side"] == "outside"
+                assert mini.add_contour_btn.isEnabled()
+                assert mini.accept_btn.isEnabled()
 
+                mini.add_contour_btn.click()
                 adaptive_sel.refs = ["Face2"]
                 adaptive_dialog._poll_live_selection()
-                app.processEvents()
-                mini.add_contour_btn.click()
                 app.processEvents()
                 assert mini.contours_list.count() == 2
                 second_row = mini.contours_list.itemWidget(mini.contours_list.item(1))
                 second_side = second_row.findChild(QtWidgets.QComboBox)
-                assert second_side.currentData() == "inside"
+                second_side.setCurrentIndex(second_side.findData("inside"))
+                app.processEvents()
                 assert mini.remove_contour_btn.isVisible()
                 mini.contours_list.setCurrentRow(0)
                 assert mini.remove_contour_btn.isEnabled()
@@ -1613,31 +1632,43 @@ def main_p1_live_selection_and_linking_visibility():
                 avoid_mini = adaptive_dialog._selection_mini
                 assert avoid_mini is not None
                 assert avoid_mini.add_contour_btn.text() == "+ Adicionar geometria"
+                avoid_mini.add_contour_btn.click()
                 adaptive_sel.refs = ["Face3"]
                 adaptive_dialog._poll_live_selection()
                 app.processEvents()
-                avoid_mini.add_contour_btn.click()
-                app.processEvents()
                 assert avoid_mini.contours_list.count() == 1
-                assert "Lado de usinagem" not in avoid_mini.contours_list.item(0).text()
-                assert avoid_mini.contours_list.itemWidget(avoid_mini.contours_list.item(0)) is None
+                avoid_row = avoid_mini.contours_list.itemWidget(avoid_mini.contours_list.item(0))
+                avoid_side = avoid_row.findChild(QtWidgets.QComboBox)
+                assert avoid_side.currentIndex() == -1  # lado (evitar dentro/fora) pendente
+                assert "Evitar dentro" in avoid_side.itemText(avoid_side.findData("inside"))
+                assert not avoid_mini.add_contour_btn.isEnabled()
                 avoid_mini.contours_list.setCurrentRow(0)
                 assert avoid_mini.remove_contour_btn.isEnabled()
                 assert adaptive_sel.refs == ["Face3"], adaptive_sel.refs
                 avoid_mini.remove_contour_btn.click()
                 app.processEvents()
-                assert avoid_mini.contours_list.count() == 0
+                assert avoid_mini.contours_list.count() == 1
+                assert avoid_mini.contours_list.item(0).data(QtCore.Qt.UserRole) is None
+                avoid_mini.add_contour_btn.click()
                 adaptive_sel.refs = ["Face4"]
                 adaptive_dialog._poll_live_selection()
                 app.processEvents()
-                avoid_mini.add_contour_btn.click()
+                row4 = avoid_mini.contours_list.itemWidget(avoid_mini.contours_list.item(0))
+                side4 = row4.findChild(QtWidgets.QComboBox)
+                side4.setCurrentIndex(side4.findData("outside"))
                 app.processEvents()
+                assert avoid_mini.accept_btn.isEnabled()
                 avoid_mini.accept_btn.click()
                 app.processEvents()
                 assert adaptive_dialog.isVisible()
                 assert adaptive_dialog._extra_group_refs("check") == [
                     ["Bloco", "Face4"],
                 ], adaptive_dialog._extra_group_refs("check")
+                assert adaptive_dialog._geometry["check"]["groups"] == [
+                    {"refs": [["Bloco", "Face4"]], "side": "outside"},
+                ], adaptive_dialog._geometry["check"]
+                from fcam.toolpath import check_refs_by_side
+                assert check_refs_by_side(adaptive_dialog._geometry) == ([], [["Bloco", "Face4"]])
             finally:
                 adaptive_dialog.close()
                 app.processEvents()
@@ -1662,10 +1693,9 @@ def main_p1_live_selection_and_linking_visibility():
                     assert selection_mini is not None
                     assert selection_mini.add_contour_btn.isVisible() == multi_selection, kind
                     if multi_selection:
+                        selection_mini.add_contour_btn.click()
                         adaptive_sel.refs = ["Face5"]
                         selection_dialog._poll_live_selection()
-                        app.processEvents()
-                        selection_mini.add_contour_btn.click()
                         app.processEvents()
                         assert selection_mini.contours_list.count() == 1
                         assert selection_mini.contours_list.itemWidget(

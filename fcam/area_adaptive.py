@@ -96,6 +96,7 @@ def compute_adaptive_paths(
     finishing_profile: bool = False,
     cleared_area: list[list[tuple[float, float]]] | None = None,
     op_type: str = "ClearingInside",
+    progress: Any = None,
 ) -> dict[str, Any]:
     """Executa ``area.Adaptive2d`` e devolve curvas categorizadas em XY.
 
@@ -138,10 +139,28 @@ def compute_adaptive_paths(
     a2d.forceInsideOut = bool(force_inside_out)
     a2d.finishingProfile = bool(finishing_profile)
     a2d.opType = op_enum
+    aborted: list[BaseException] = []
+
+    def _on_progress(_paths: Any) -> bool:
+        # Chamado pelo C++ a cada trecho: mantém a interface viva e permite
+        # cancelar (devolver True interrompe o Adaptive2d).
+        if progress is None:
+            return False
+        try:
+            progress()
+            return False
+        except BaseException as exc:  # cancelamento pelo usuário
+            aborted.append(exc)
+            return True
+
     try:
-        results = list(a2d.Execute(stock2d, path2d, cleared2d, lambda _paths: False))
+        results = list(a2d.Execute(stock2d, path2d, cleared2d, _on_progress))
     except Exception as exc:
+        if aborted:
+            raise aborted[0]
         raise AreaExecutionError(f"area.Adaptive2d falhou: {exc}") from exc
+    if aborted:
+        raise aborted[0]
     if not results:
         raise AreaExecutionError("area.Adaptive2d não devolveu resultados.")
 

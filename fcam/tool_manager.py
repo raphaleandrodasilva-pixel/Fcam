@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover
     from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
 
 from . import models
+from . import user_defaults
 from .icons import icon_path
 from .library import LibraryError, ToolCatalog
 from .preview import ToolPreview
@@ -69,6 +70,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self._populate_categories()
         self._refresh_table(select_first=True)
         style_all_combos(self)
+        self._attach_user_defaults()
 
     # ================================================================== UI
     def _icon(self, name: str) -> QtGui.QIcon:
@@ -638,6 +640,28 @@ class ToolManagerDialog(QtWidgets.QDialog):
         else:
             self._clear_selection_silently()
 
+    # ============================================================ padrões ⋮
+    _UD_EXTRA = ("holder_name_edit", "holder_diameter_spin", "holder_length_spin", "gauge_length_spin")
+
+    def _user_defaults_scope(self) -> str:
+        return "tool/" + str(self.type_combo.currentData() or "flat_end_mill")
+
+    def _attach_user_defaults(self) -> None:
+        """Botão ⋮ (padrão do usuário por tipo de ferramenta); vale para ferramentas novas."""
+        try:
+            for key, widget in self._geo_widgets.items():
+                user_defaults.register(self, [(key, widget)], self._user_defaults_scope)
+            user_defaults.register_attributes(self, self._UD_EXTRA, self._user_defaults_scope)
+            user_defaults.install_buttons(self, self.tabs)
+        except Exception:
+            pass
+
+    def _apply_user_defaults(self) -> None:
+        try:
+            user_defaults.apply_all(self, self._user_defaults_scope())
+        except Exception:
+            pass
+
     # ============================================================ estado/form
     def _show_empty(self) -> None:
         self._current_id = None
@@ -977,6 +1001,8 @@ class ToolManagerDialog(QtWidgets.QDialog):
             diameter = self._geo_widgets["diameter"].value()  # type: ignore[attr-defined]
             self._set_spin_value(self._geo_widgets["corner_radius"], diameter / 2.0)
         self._update_geometry_visibility()
+        if self._is_new:
+            self._apply_user_defaults()
         self._mark_dirty()
 
     def _on_cutting_item_changed(self, *_args: Any) -> None:
@@ -1207,6 +1233,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self._draft = copy.deepcopy(tool)
         self._current_id = None
         self._load_state(tool, editable=True, is_new=True)
+        self._apply_user_defaults()
 
     def _on_duplicate(self) -> None:
         checked = self._checked_existing_ids()

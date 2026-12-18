@@ -1595,6 +1595,12 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     lead_out_type = str(linking.get("lead_out_type", "none"))
     lead_out_size = float(linking.get("lead_out_size", 0.0) or 0.0)
     overlap = float(linking.get("overlap", 0.0) or 0.0)
+    slot_open = kind == "mill_slot" and chains and all(not bool(c.get("closed", True)) for c in chains)
+    if slot_open:
+        # Canal por linha de centro: a fresa anda sobre a linha, com largura do
+        # canal = Ø da ferramenta. Arcos de entrada/saída cortariam as paredes.
+        side = "center"
+        lead_in_type = lead_out_type = "none"
     ramp_type = str(linking.get("ramp_type", "none"))
     ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
     ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
@@ -1653,14 +1659,29 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         ref_z = chain_zs[0] if chain_zs else base_top
 
     tip_offset = 0.0
+    chamfer_depth = None
+    chamfer_center = 0.0
     if _kind_is_chamfer(kind):
+        # Chanfro estilo Fusion: largura w a partir da aresta + tip offset t.
+        # Fresa cônica de ângulo incluso A (semiângulo a = A/2 em relação ao eixo):
+        # ponta desce D = w/tan(a) + t abaixo do topo da cadeia e o centro fica a
+        # t·tan(a) da aresta, de modo que o cone corta exatamente w no topo.
         try:
             tip_angle = float(tool.get("tip_angle", 90.0) or 90.0)
         except (TypeError, ValueError):
             tip_angle = 90.0
-        depth_total = max(0.0, base_top - base_bottom)
-        tip_offset = depth_total * math.tan(math.radians(max(0.0, (180.0 - tip_angle) / 2.0)))
-        tip_offset = max(0.0, min(tip_offset, tool_radius))
+        half = math.radians(min(178.0, max(2.0, tip_angle)) / 2.0)
+        chamfer_w = max(0.0, float(passes_cfg.get("chamfer_width", 0.5) or 0.0))
+        chamfer_t = max(0.0, float(passes_cfg.get("chamfer_tip_offset", 0.5) or 0.0))
+        if chamfer_w <= 0.0:
+            raise ToolpathError("Defina a largura do chanfro (aba Passes).")
+        chamfer_depth = chamfer_w / math.tan(half) + chamfer_t
+        chamfer_center = chamfer_t * math.tan(half)
+        if chamfer_depth * math.tan(half) > tool_radius + 1e-6:
+            raise ToolpathError(
+                f"Chanfro de {chamfer_w:.2f} mm com tip offset {chamfer_t:.2f} mm não cabe na fresa "
+                f"de Ø{tool_radius * 2.0:.2f} mm; reduza a largura ou o tip offset."
+            )
 
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
@@ -1828,8 +1849,12 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         chain_shift = (float(chain.get("z_wcs", base_top)) - ref_z) if len(chains) > 1 else 0.0
         top = base_top + chain_shift
         bottom = base_bottom + chain_shift
+        if chamfer_depth is not None:
+            # O chanfro parte da aresta selecionada (Z da cadeia), não da altura Top/Bottom.
+            top = float(chain.get("z_wcs", base_top))
+            bottom = top - chamfer_depth
         target_bottom = _effective_bottom(top, bottom, stock_axial, "operação")
-        levels = _depth_levels(
+        levels = [target_bottom] if chamfer_depth is not None else _depth_levels(
             top, target_bottom, multiple, max_stepdown,
             float(passes_cfg.get("finish_depth", 0.0) or 0.0),
             int(passes_cfg.get("finish_depth_passes", 0) or 0),
@@ -1851,6 +1876,8 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         compensation_mode = str(geometry_cfg.get("compensation", "off"))
         comp_in_machine = compensation_mode in ("in_control", "wear", "inverse_wear")
         radius_part = 0.0 if comp_in_machine else tool_radius
+        if chamfer_depth is not None:
+            radius_part = chamfer_center
         if side == "outside":
             rough_offset = radius_part + stock_radial + tip_offset
         elif side == "inside":
@@ -2416,7 +2443,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     lead_out_size = max(0.0, float(linking.get("lead_out_size", 0.0) or 0.0)) if lead_out_type != "none" else 0.0
     cut_refs = _extra_geometry_refs(geometry_all, "cut_area")
     trim_refs = _extra_geometry_refs(geometry_all, "trim_boundary")
-    check_refs = _extra_geometry_refs(geometry_all, "check")
+    check_refs, keep_in_refs = check_refs_by_side(geometry_all)
     wall_block = geometry_all.get("wall_geometry") if isinstance(geometry_all.get("wall_geometry"), dict) else {}
     wall_refs = _extra_geometry_refs(geometry_all, "wall_geometry")
     if wall_block.get("auto") and cut_refs:
@@ -2429,6 +2456,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     cut_regs = resolve_feature_regions(doc, cut_refs, ctx) if cut_refs else None
     trim_regs = resolve_feature_regions(doc, trim_refs, ctx) if trim_refs else None
     check_regs = resolve_feature_regions(doc, check_refs, ctx) if check_refs else None
+    keep_in_regs = resolve_feature_regions(doc, keep_in_refs, ctx) if keep_in_refs else None
 
     def _scan_poly(poly: list[tuple[float, float]], dist: float = 0.0) -> list[tuple[float, float]]:
         pts = [_rotate_pt(p, -angle_rad) for p in poly] if abs(angle_rad) > 1e-12 else list(poly)
@@ -2450,6 +2478,10 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     if check_regs:
         for lp in check_regs["loops"]:
             check_scan.append(_scan_poly(lp, tool_radius + wall_stock))
+    if keep_in_regs:
+        # "Evitar fora": limita o faceamento ao interior do contorno.
+        for lp in keep_in_regs["loops"]:
+            trim_scan_outer.append(_scan_poly(lp, -(tool_radius + wall_stock)))
     warnings: list[str] = []
     boundaries: list[list[list[float]]] = []
     moves: list[dict[str, Any]] = []
@@ -2779,7 +2811,10 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
         if geometry_override is not None
         else operation.Proxy.get_geometry(operation)
     )
-    if geometry_override is None and getattr(operation, "Kind", "") == "mill_adaptive":
+    # Lado por contorno (dentro/fora) também na prévia ao vivo, que passa a
+    # geometria do editor em ``geometry_override``. A chamada recursiva abaixo
+    # remove ``adaptive_contours``, então não há laço.
+    if getattr(operation, "Kind", "") == "mill_adaptive":
         saved_groups = geometry.get("adaptive_contours") if isinstance(geometry, dict) else None
         if isinstance(saved_groups, list):
             grouped_refs: dict[str, list[Any]] = {"inside": [], "outside": []}
@@ -4022,25 +4057,40 @@ def _offset_loop_safe(loop: list[tuple[float, float]], dist: float) -> list[tupl
         return list(loop)
 
 
-def _apply_extra_move_masks(operation: Any, doc: Any, result: dict[str, Any]) -> dict[str, Any]:
-    """Aplica Check/Avoid, Trim Boundary e Cut Area aos movimentos (2D/Fio).
+def check_refs_by_side(geometry: Any) -> tuple[list[list[str]], list[list[str]]]:
+    """Geometrias a evitar separadas pelo lado: (evitar dentro, evitar fora).
 
-    Facear/3D já recortam as linhas nativamente; aqui o recorte é por posição
-    da ferramenta nos contornos resolvidos em XY do WCS.
+    ``geometry["check"]["groups"] = [{"refs": [...], "side": "inside"|"outside"}]``.
+    Refs sem grupo (operações antigas) contam como "evitar dentro".
     """
-    if not isinstance(result, dict) or not result.get("moves"):
-        return result
+    refs = _extra_geometry_refs(geometry, "check") if isinstance(geometry, dict) else []
+    block = geometry.get("check") if isinstance(geometry, dict) else None
+    groups = block.get("groups") if isinstance(block, dict) else None
+    outside_keys: set[tuple[str, str]] = set()
+    for item in groups if isinstance(groups, list) else []:
+        if isinstance(item, dict) and str(item.get("side", "inside")) == "outside":
+            for r in item.get("refs") or []:
+                if isinstance(r, (list, tuple)) and len(r) == 2:
+                    outside_keys.add((str(r[0]), str(r[1])))
+    inside = [list(r) for r in refs if (str(r[0]), str(r[1])) not in outside_keys]
+    outside = [list(r) for r in refs if (str(r[0]), str(r[1])) in outside_keys]
+    return inside, outside
+
+
+def _move_mask_checker(operation: Any, doc: Any) -> Any:
+    """Função ``ok(x, y)`` (XY no WCS) para Check/Avoid, Trim e Cut Area, ou None
+    se a operação não tem nenhuma dessas geometrias."""
     setup = getattr(operation, "Setup", None)
     params = op.merge_parameters(operation.Proxy.get_parameters(operation))
     ctx = stock_context_for_setup(setup)
     geom = operation.Proxy.get_geometry(operation)
     if not isinstance(geom, dict):
-        return result
+        return None
     cut_refs = _extra_geometry_refs(geom, "cut_area")
     trim_refs = _extra_geometry_refs(geom, "trim_boundary")
-    check_refs = _extra_geometry_refs(geom, "check")
-    if not (cut_refs or trim_refs or check_refs):
-        return result
+    check_refs, keep_in_refs = check_refs_by_side(geom)
+    if not (cut_refs or trim_refs or check_refs or keep_in_refs):
+        return None
     try:
         tool_obj = getattr(operation, "Tool", None)
         tool = tool_obj.Proxy.get_tool_data(tool_obj) if tool_obj is not None else {}
@@ -4053,7 +4103,11 @@ def _apply_extra_move_masks(operation: Any, doc: Any, result: dict[str, Any]) ->
     trim_regs = resolve_feature_regions(doc, trim_refs, ctx) if trim_refs else {}
     cut_regs = resolve_feature_regions(doc, cut_refs, ctx) if cut_refs else {}
     check_regs = resolve_feature_regions(doc, check_refs, ctx) if check_refs else {}
+    keep_in_regs = resolve_feature_regions(doc, keep_in_refs, ctx) if keep_in_refs else {}
     allowed_sets: list[list[list[tuple[float, float]]]] = []
+    if keep_in_regs.get("loops"):
+        # "Evitar fora": a ferramenta (com sobremetal) precisa ficar dentro do contorno.
+        allowed_sets.append([_offset_loop_safe(lp, -(tool_radius + wall_stock)) for lp in keep_in_regs["loops"]])
     if trim_regs.get("outer"):
         # o centro da ferramenta precisa caber dentro do limite (recuo pelo raio)
         allowed_sets.append([_offset_loop_safe(lp, -tool_radius) for lp in trim_regs["outer"]])
@@ -4074,6 +4128,23 @@ def _apply_extra_move_masks(operation: Any, doc: Any, result: dict[str, Any]) ->
                 return False
         return True
 
+    return point_ok
+
+
+def _apply_extra_move_masks(operation: Any, doc: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Aplica Check/Avoid, Trim Boundary e Cut Area aos movimentos (2D/Fio).
+
+    Facear/3D já recortam as linhas nativamente; aqui o recorte é por posição
+    da ferramenta nos contornos resolvidos em XY do WCS.
+    """
+    if not isinstance(result, dict) or not result.get("moves"):
+        return result
+    point_ok = _move_mask_checker(operation, doc)
+    if point_ok is None:
+        return result
+    setup = getattr(operation, "Setup", None)
+    params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    ctx = stock_context_for_setup(setup)
     heights = op.resolved_heights(params, ctx, setup)
     retract = float(heights.get("retract", 0.0) or 0.0)
     moves = list(result.get("moves") or [])
@@ -4083,6 +4154,20 @@ def _apply_extra_move_masks(operation: Any, doc: Any, result: dict[str, Any]) ->
     for mv in moves:
         typ = str(mv.get("type", "cut"))
         if typ in ("rapid", "retract", "dwell"):
+            last = out[-1] if out else None
+            if typ == "retract" and need_reposition and last is not None:
+                # Cortes anteriores foram removidos: a retração não pode ir em
+                # diagonal a partir do último ponto mantido; sobe na vertical e
+                # só então desloca em rápido.
+                lx, ly, lz = float(last.get("x", 0.0)), float(last.get("y", 0.0)), float(last.get("z", 0.0))
+                mx, my, mz = float(mv.get("x", lx)), float(mv.get("y", ly)), float(mv.get("z", lz))
+                if math.hypot(mx - lx, my - ly) > 1e-6:
+                    if mz > lz + 1e-6:
+                        out.append(_mv("retract", lx, ly, mz))
+                    out.append(_mv("rapid", mx, my, max(mz, lz)))
+                    if abs(mz - retract) <= 1e-5:
+                        need_reposition = False
+                    continue
             out.append(mv)
             if typ in ("rapid", "retract") and abs(float(mv.get("z", 0.0)) - retract) <= 1e-5:
                 need_reposition = False
@@ -4225,9 +4310,13 @@ def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str,
     except (TypeError, ValueError):
         safe = 2.0
 
+    preview_only = bool(getattr(operation, "FcamPreview", False))
+
     def _finalize(res: dict[str, Any], *, applied: bool, reason: str) -> dict[str, Any]:
         try:
-            out = linkmod.annotate_result(operation, res)
+            # Prévia ao vivo: sem verificação de ligações/colisão (cara); ela roda
+            # ao criar/salvar a operação e antes do pós.
+            out = dict(res) if preview_only else linkmod.annotate_result(operation, res)
         except Exception as exc:
             out = dict(res)
             warns = list(out.get("warnings") or [])
@@ -4240,6 +4329,8 @@ def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str,
         out["retract_policy_reason"] = reason
         return out
 
+    if preview_only:
+        return _finalize(result, applied=False, reason="prévia: ligações não verificadas")
     if policy not in ("minimal", "shortest"):
         return _finalize(result, applied=False, reason="política completa (altura de retração configurada)")
     if safe <= 1e-9:
@@ -4317,6 +4408,17 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
     if not moves:
         return result
     cut_types = {"cut", "ramp", "arc_cw", "arc_ccw"}
+    try:
+        mask_ok = _move_mask_checker(operation, getattr(operation, "Document", None))
+    except Exception:
+        mask_ok = None
+
+    def seg_ok(x0: float, y0: float, x1: float, y1: float) -> bool:
+        # Extensões de entrada/saída não podem entrar em Check/Avoid/Trim.
+        if mask_ok is None:
+            return True
+        return all(mask_ok(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t) for t in (0.0, 0.25, 0.5, 0.75, 1.0))
+
     out: list[dict[str, Any]] = []
     changed = False
     i = 0
@@ -4338,6 +4440,9 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                     ux, uy = dx / L, dy / L
                     ax = float(p0.get("x", 0.0)) - ux * in_size
                     ay = float(p0.get("y", 0.0)) - uy * in_size
+                if (L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
+                        and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5
+                        and seg_ok(ax, ay, float(p0.get("x", 0.0)), float(p0.get("y", 0.0)))):
                     prev["x"] = round(ax, 4)
                     prev["y"] = round(ay, 4)
                     block.insert(0, {"type": "lead_in", "x": round(float(p0.get("x", 0.0)), 4),
@@ -4354,6 +4459,7 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                         ux, uy = dx / L, dy / L
                         ex = float(b.get("x", 0.0)) + ux * out_size
                         ey = float(b.get("y", 0.0)) + uy * out_size
+                    if L > 1e-9 and seg_ok(float(b.get("x", 0.0)), float(b.get("y", 0.0)), ex, ey):
                         block.insert(cut_idx[-1] + 1, {"type": "lead_out", "x": round(ex, 4),
                                                        "y": round(ey, 4), "z": float(b.get("z", 0.0))})
                         changed = True

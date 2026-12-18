@@ -210,6 +210,8 @@ def _find_layout_with(layout: Any, widget: Any) -> Any | None:
 
 
 def _make_button(binding: _Binding) -> Any:
+    # Estilo vem da folha comum (theme.LIGHT_QSS, #FcamUserDefaultButton) e o
+    # menu só é criado no clique: são ~150 botões por diálogo de operação.
     button = QtWidgets.QToolButton()
     button.setText("⋮")
     button.setObjectName("FcamUserDefaultButton")
@@ -217,47 +219,43 @@ def _make_button(binding: _Binding) -> Any:
     button.setCursor(QtCore.Qt.PointingHandCursor)
     button.setFixedWidth(18)
     button.setFocusPolicy(QtCore.Qt.NoFocus)
-    button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-    button.setStyleSheet(
-        "QToolButton#FcamUserDefaultButton { border:none; color:#62748A; font-size:15px;"
-        " font-weight:700; padding:0px; }"
-        "QToolButton#FcamUserDefaultButton:hover { color:#0B6FD6; background:#E7F1FC; border-radius:3px; }"
-        "QToolButton#FcamUserDefaultButton::menu-indicator { image:none; width:0px; }"
-    )
-    menu = QtWidgets.QMenu(button)
-
-    def refresh() -> None:
-        menu.clear()
-        stored = binding.stored()
-        act_save = menu.addAction("Salvar como padrão do usuário")
-        act_save.triggered.connect(lambda: (binding.save(), _update_look(button, binding)))
-        act_apply = menu.addAction("Aplicar padrão do usuário")
-        act_apply.setEnabled(bool(stored))
-        act_apply.triggered.connect(binding.apply)
-        act_remove = menu.addAction("Remover padrão do usuário")
-        act_remove.setEnabled(bool(stored))
-        act_remove.triggered.connect(lambda: (binding.remove(), _update_look(button, binding)))
-        if stored:
-            menu.addSeparator()
-            text = ", ".join(_display(w, v) for _k, w, v in stored)
-            info = menu.addAction(f"Padrão atual: {text}")
-            info.setEnabled(False)
-
-    menu.aboutToShow.connect(refresh)
-    button.setMenu(menu)
-    _update_look(button, binding)
+    button.clicked.connect(lambda: _show_menu(button, binding))
+    _update_look(button, binding, repolish=False)
     return button
 
 
-def _update_look(button: Any, binding: _Binding) -> None:
+def _show_menu(button: Any, binding: _Binding) -> None:
+    menu = QtWidgets.QMenu(button)
+    stored = binding.stored()
+    act_save = menu.addAction("Salvar como padrão do usuário")
+    act_apply = menu.addAction("Aplicar padrão do usuário")
+    act_apply.setEnabled(bool(stored))
+    act_remove = menu.addAction("Remover padrão do usuário")
+    act_remove.setEnabled(bool(stored))
+    if stored:
+        menu.addSeparator()
+        text = ", ".join(_display(w, v) for _k, w, v in stored)
+        info = menu.addAction(f"Padrão atual: {text}")
+        info.setEnabled(False)
+    chosen = menu.exec(button.mapToGlobal(QtCore.QPoint(0, button.height())))
+    if chosen is act_save:
+        binding.save()
+    elif chosen is act_apply:
+        binding.apply()
+    elif chosen is act_remove:
+        binding.remove()
+    if chosen in (act_save, act_remove):
+        _update_look(button, binding)
+    menu.deleteLater()
+
+
+def _update_look(button: Any, binding: _Binding, repolish: bool = True) -> None:
     try:
         has = bool(binding.stored())
         button.setProperty("hasDefault", has)
-        button.setStyleSheet(
-            button.styleSheet().split("/*look*/")[0]
-            + "/*look*/"
-            + ("QToolButton#FcamUserDefaultButton { color:#0B6FD6; }" if has else "")
-        )
+        if repolish:
+            button.style().unpolish(button)
+            button.style().polish(button)
         button.setToolTip(
             "Padrão do usuário salvo para este campo (vale para itens novos)."
             if has else
@@ -267,14 +265,12 @@ def _update_look(button: Any, binding: _Binding) -> None:
         pass
 
 
-def attach(fields: Iterable[tuple[str, Any]], scope: Any, anchor: Any | None = None,
-           owner: Any | None = None) -> Any | None:
+def attach(fields: Iterable[tuple[str, Any]], scope: Any, anchor: Any | None = None) -> Any | None:
     """Coloca um botão ⋮ depois de ``anchor`` (padrão: último campo).
 
     ``fields`` são pares (chave, widget) salvos juntos pelo mesmo botão (ex.:
     referência + deslocamento de uma altura). Chamar depois que o widget já
-    estiver no layout do diálogo. ``owner`` (o diálogo) guarda os vínculos
-    para ``apply_all``.
+    estiver no layout do diálogo.
     """
     fields = [(str(k), w) for k, w in fields if w is not None]
     if not fields:
@@ -308,25 +304,69 @@ def attach(fields: Iterable[tuple[str, Any]], scope: Any, anchor: Any | None = N
     sync = _VisibilitySync(anchor, container, button, label)
     anchor.installEventFilter(sync)
     button.setEnabled(anchor.isEnabled())
-    if owner is not None:
-        try:
-            lst = owner.__dict__.setdefault("_fcam_user_defaults", [])
-            lst.append(binding)
-        except Exception:
-            pass
     return button
 
 
-def attach_attributes(owner: Any, names: Iterable[str], scope: Any, prefix: str = "") -> None:
-    """Atalho: anexa ⋮ a cada atributo ``owner.<nome>`` (chave = nome)."""
+def register(owner: Any, fields: Iterable[tuple[str, Any]], scope: Any, anchor: Any | None = None) -> None:
+    """Registra campos para o botão ⋮ (o botão é criado depois, por aba)."""
+    fields = [(str(k), w) for k, w in fields if w is not None]
+    if not fields:
+        return
+    owner.__dict__.setdefault("_fcam_ud_entries", []).append(
+        {"fields": fields, "scope": scope, "anchor": anchor or fields[-1][1], "done": False}
+    )
+
+
+def register_attributes(owner: Any, names: Iterable[str], scope: Any) -> None:
+    """Registra ``owner.<nome>`` para o botão ⋮ (chave = nome do atributo)."""
     for name in names:
         widget = getattr(owner, name, None)
-        if widget is None:
-            continue
+        if widget is not None:
+            register(owner, [(name, widget)], scope)
+
+
+def install_buttons(owner: Any, tabs: Any | None = None) -> None:
+    """Cria os botões ⋮ dos campos registrados.
+
+    Com ``tabs``, só os da aba visível agora; os das outras abas são criados
+    quando a aba é aberta pela primeira vez (abrir o diálogo fica rápido).
+    """
+    entries = list(getattr(owner, "_fcam_ud_entries", []) or [])
+
+    def attach_entry(entry: dict[str, Any]) -> None:
+        if entry["done"]:
+            return
+        entry["done"] = True
         try:
-            attach([(prefix + name, widget)], scope, owner=owner)
+            attach(entry["fields"], entry["scope"], anchor=entry["anchor"])
         except Exception:
             pass
+
+    if tabs is None:
+        for entry in entries:
+            attach_entry(entry)
+        return
+    def inside(page: Any, widget: Any) -> bool:
+        try:
+            return page is not None and page.isAncestorOf(widget)
+        except Exception:
+            return False
+
+    # Campos fora de qualquer aba: já.
+    pages = [tabs.widget(i) for i in range(tabs.count())]
+    for entry in entries:
+        if not any(inside(p, entry["anchor"]) for p in pages):
+            attach_entry(entry)
+
+    def attach_page(index: int) -> None:
+        # Pelo widget da aba (o editor insere/remove abas conforme o tipo).
+        page = tabs.widget(index)
+        for entry in entries:
+            if not entry["done"] and inside(page, entry["anchor"]):
+                attach_entry(entry)
+
+    attach_page(tabs.currentIndex())
+    tabs.currentChanged.connect(attach_page)
 
 
 def input_attribute_names(owner: Any, exclude: Iterable[str] = (), exclude_parts: Iterable[str] = ()) -> list[str]:
@@ -344,10 +384,15 @@ def input_attribute_names(owner: Any, exclude: Iterable[str] = (), exclude_parts
 
 
 def apply_all(owner: Any, scope: str | None = None) -> bool:
-    """Aplica os padrões salvos a todos os campos ⋮ do diálogo (itens novos)."""
+    """Aplica os padrões salvos a todos os campos registrados (itens novos)."""
     changed = False
-    for binding in list(getattr(owner, "_fcam_user_defaults", []) or []):
-        if scope is not None and binding.scope() != scope:
+    for entry in list(getattr(owner, "_fcam_ud_entries", []) or []):
+        sc = entry["scope"]
+        sc = str(sc() if callable(sc) else sc)
+        if scope is not None and sc != scope:
             continue
-        changed = binding.apply() or changed
+        for key, widget in entry["fields"]:
+            value = get_default(sc, key)
+            if value is not None:
+                changed = write_widget(widget, value) or changed
     return changed

@@ -306,11 +306,201 @@ def _height_collision(mat: Any, gx: float, gy: float, radius: float, z_limit: fl
                 return True
         return False
 
+
+class _PartEnvelope:
+    """Envelope superior (Z máximo) da peça numa grade XY, para descartar rápido
+    amostras de ligação que certamente não tocam a peça.
+
+    Conservador: cada célula guarda o maior Z entre centros de célula dentro de
+    triângulos, vértices e pontos amostrados ao longo das arestas; a consulta
+    usa um raio aumentado em uma célula e meia. Só serve para *provar* que está
+    livre; qualquer dúvida cai na verificação booleana exata."""
+
+    def __init__(self, shape: Any, res: float):
+        import numpy as np
+        self.np = np
+        bb = shape.BoundBox
+        self.res = float(res)
+        self.x0 = float(bb.XMin) - 2.0 * res
+        self.y0 = float(bb.YMin) - 2.0 * res
+        self.nx = int(math.ceil((float(bb.XMax) + 2.0 * res - self.x0) / res)) + 1
+        self.ny = int(math.ceil((float(bb.YMax) + 2.0 * res - self.y0) / res)) + 1
+        self.floor = float(bb.ZMin) - 1.0
+        h = np.full((self.ny, self.nx), self.floor, dtype=float)
+        pts, tris = shape.tessellate(max(0.01, min(0.1, res * 0.25)))
+        P = np.array([(p.x, p.y, p.z) for p in pts], dtype=float)
+        T = np.array(tris, dtype=np.int64).reshape(-1, 3)
+
+        def splat(xs, ys, zs):
+            ix = np.clip(np.floor((xs - self.x0) / res + 0.5).astype(np.int64), 0, self.nx - 1)
+            iy = np.clip(np.floor((ys - self.y0) / res + 0.5).astype(np.int64), 0, self.ny - 1)
+            np.maximum.at(h, (iy, ix), zs)
+
+        if len(P):
+            splat(P[:, 0], P[:, 1], P[:, 2])
+        for a, b, c in T:
+            A, B, C = P[a], P[b], P[c]
+            # arestas amostradas
+            for U, V in ((A, B), (B, C), (C, A)):
+                n = max(1, int(math.ceil(math.hypot(V[0] - U[0], V[1] - U[1]) / (0.5 * res))))
+                t = np.linspace(0.0, 1.0, n + 1)
+                splat(U[0] + (V[0] - U[0]) * t, U[1] + (V[1] - U[1]) * t, U[2] + (V[2] - U[2]) * t)
+            # centros de célula dentro do triângulo (projeção XY)
+            den = (B[1] - C[1]) * (A[0] - C[0]) + (C[0] - B[0]) * (A[1] - C[1])
+            if abs(den) < 1e-12:
+                continue
+            i0 = max(0, int(math.floor((min(A[0], B[0], C[0]) - self.x0) / res)))
+            i1 = min(self.nx - 1, int(math.ceil((max(A[0], B[0], C[0]) - self.x0) / res)))
+            j0 = max(0, int(math.floor((min(A[1], B[1], C[1]) - self.y0) / res)))
+            j1 = min(self.ny - 1, int(math.ceil((max(A[1], B[1], C[1]) - self.y0) / res)))
+            if i1 < i0 or j1 < j0:
+                continue
+            gx, gy = np.meshgrid(self.x0 + np.arange(i0, i1 + 1) * res,
+                                 self.y0 + np.arange(j0, j1 + 1) * res)
+            l1 = ((B[1] - C[1]) * (gx - C[0]) + (C[0] - B[0]) * (gy - C[1])) / den
+            l2 = ((C[1] - A[1]) * (gx - C[0]) + (A[0] - C[0]) * (gy - C[1])) / den
+            l3 = 1.0 - l1 - l2
+            m = (l1 >= -1e-9) & (l2 >= -1e-9) & (l3 >= -1e-9)
+            if m.any():
+                z = l1 * A[2] + l2 * B[2] + l3 * C[2]
+                sub = h[j0:j1 + 1, i0:i1 + 1]
+                sub[m] = np.maximum(sub[m], z[m])
+        self.h = h
+
+    def clear_below(self, gx: float, gy: float, reach: float, gz: float) -> bool:
+        """True se toda a peça dentro do raio ``reach`` está abaixo de ``gz``."""
+        np = self.np
+        rr = reach + 1.5 * self.res
+        i0 = max(0, int(math.floor((gx - rr - self.x0) / self.res)))
+        i1 = min(self.nx - 1, int(math.ceil((gx + rr - self.x0) / self.res)))
+        j0 = max(0, int(math.floor((gy - rr - self.y0) / self.res)))
+        j1 = min(self.ny - 1, int(math.ceil((gy + rr - self.y0) / self.res)))
+        if i1 < i0 or j1 < j0:
+            return True
+        sub = self.h[j0:j1 + 1, i0:i1 + 1]
+        xs = self.x0 + np.arange(i0, i1 + 1) * self.res - gx
+        ys = self.y0 + np.arange(j0, j1 + 1) * self.res - gy
+        d2 = xs[None, :] ** 2 + ys[:, None] ** 2
+        vals = sub[d2 <= rr * rr]
+        return (not vals.size) or float(vals.max()) < gz - 1e-3
+
+
+def _progress(percent: int, message: str) -> None:
+    """Repassa progresso (e cancelamento) ao editor durante a verificação."""
+    try:
+        from . import toolpath as _tp
+    except Exception:
+        return
+    _tp.report_progress(percent, message)
+
+
+def _part_envelope(part_shape: Any, res: float) -> Any:
+    try:
+        return _PartEnvelope(part_shape, res)
+    except Exception:
+        return None
+
+def use_tool_model(operation: Any) -> bool:
+    """Parâmetro da operação: verificar com a ferramenta modelada (padrão) ou só o diâmetro."""
+    try:
+        params = operation.Proxy.get_parameters(operation) or {}
+        return bool((params.get("linking") or {}).get("collision_tool_model", True))
+    except Exception:
+        return True
+
+
+def diameter_only_tool(tool: dict[str, Any]) -> dict[str, Any]:
+    """Ferramenta reduzida a um cilindro do diâmetro de corte em todo o comprimento
+    (sem pescoço, haste nem suporte)."""
+    t = dict(tool)
+    flute = max(_num(t.get("flute_length", 0.0)), _num(t.get("overall_length", 0.0)), 10.0)
+    t.update({"type": "flat_end_mill", "corner_radius": 0.0, "flute_length": flute,
+              "overall_length": flute, "shank_diameter": 0.0, "neck_diameter": 0.0,
+              "neck_length": 0.0, "holder": {}})
+    return t
+
+
+def _upper_components(tool: dict[str, Any], holder: dict[str, Any] | None) -> list[tuple[str, float, float]]:
+    """(nome, raio, altura inicial acima da ponta) de pescoço, haste e suporte."""
+    flute = max(0.0, _num(tool.get("flute_length", 0.0)) or _num(tool.get("length", 0.0)) or 10.0)
+    overall = max(flute, _num(tool.get("overall_length", 0.0)) or flute)
+    out: list[tuple[str, float, float]] = []
+    top = flute
+    neck_d, neck_l = _num(tool.get("neck_diameter", 0.0)), _num(tool.get("neck_length", 0.0))
+    if neck_d > 0.0 and neck_l > 0.0:
+        out.append(("neck", neck_d / 2.0, top))
+        top += neck_l
+    shank_d = _num(tool.get("shank_diameter", 0.0))
+    if shank_d > 0.0 and overall > top + 1e-6:
+        out.append(("shank", shank_d / 2.0, top))
+    hd = holder or tool.get("holder") or {}
+    if _num(hd.get("diameter", 0.0)) > 0.0 and _num(hd.get("length", 0.0)) > 0.0:
+        out.append(("holder", _num(hd.get("diameter", 0.0)) / 2.0, _num(hd.get("gauge_length", 0.0))))
+    return out
+
+
+_CUT_CHECK_EXACT_LIMIT = 400
+
+
+def _check_cut_moves_upper(moves: list[dict[str, Any]], tool: dict[str, Any], holder: Any,
+                           part_shape: Any, part_env: Any, origin: tuple[float, float, float],
+                           skip: set[int]) -> tuple[list[tuple[int, str]], bool]:
+    """Movimentos de corte em que pescoço/haste/suporte tocam a peça.
+
+    O envelope da peça descarta rápido os pontos livres; os suspeitos vão para o
+    booleano exato. Devolve ([(índice, motivo)], completo?)."""
+    comps = _upper_components(tool, holder)
+    if not comps or part_env is None:
+        return [], True
+    from .sim import collision as simcol
+    ox, oy, oz = origin
+    r_cut = max(0.05, _num(tool.get("diameter", 0.0)) / 2.0)
+    step = max(1.0, r_cut)
+    hits: list[tuple[int, str]] = []
+    exact = 0
+    cache: dict[tuple[int, int, int], list[str]] = {}
+    prev: dict[str, Any] | None = None
+    total = max(1, len(moves))
+    for i, mv in enumerate(moves):
+        if i % 400 == 0:
+            _progress(89 + int(2 * i / total), "Verificando haste/suporte nos cortes…")
+        typ = str(mv.get("type", "cut"))
+        if i in skip or typ not in CUT_TYPES:
+            prev = mv
+            continue
+        found = ""
+        for wx, wy, wz in _sample_link(prev, mv, step):
+            gx, gy, gz = wx + ox, wy + oy, wz + oz
+            if all(part_env.clear_below(gx, gy, rad, gz + z0) for _n, rad, z0 in comps):
+                continue
+            key = (int(round(gx / 0.25)), int(round(gy / 0.25)), int(round(gz / 0.25)))
+            names = cache.get(key)
+            if names is None:
+                if exact >= _CUT_CHECK_EXACT_LIMIT:
+                    return hits, False
+                exact += 1
+                try:
+                    res = simcol.check_tool_collision(part_shape, tool, (gx, gy, gz), family="milling",
+                                                      holder=holder, check_cut=False, measure_distances=False)
+                    names = [n for n in (res.get("colliding") or []) if n in ("shank", "holder")]
+                except Exception:
+                    names = []
+                cache[key] = names
+            if names:
+                found = "colisão verificada: " + ", ".join("part:" + n for n in sorted(set(names)))
+                break
+        if found:
+            hits.append((i, found))
+        prev = mv
+    return hits, True
+
+
 def _check_milling_sample(tool: dict[str, Any], mat: Any, part_shape: Any,
                           sample: tuple[float, float, float],
                           origin: tuple[float, float, float],
                           holder: dict[str, Any] | None, *,
-                          check_stock: bool = True, check_part: bool = False) -> list[str]:
+                          check_stock: bool = True, check_part: bool = False,
+                          part_env: Any = None) -> list[str]:
     wx, wy, wz = sample
     ox, oy, oz = origin
     gx, gy, gz = wx + ox, wy + oy, wz + oz
@@ -337,6 +527,8 @@ def _check_milling_sample(tool: dict[str, Any], mat: Any, part_shape: Any,
                 gy + reach < pb.YMin or gy - reach > pb.YMax or
                 gz + top < pb.ZMin or gz > pb.ZMax + 1e-6
             )
+            if may_touch and part_env is not None and part_env.clear_below(gx, gy, reach, gz):
+                may_touch = False
             if may_touch:
                 res = simcol.check_tool_collision(
                     part_shape, tool, (gx, gy, gz), family="milling",
@@ -464,6 +656,7 @@ def _context_signature(operation: Any) -> str:
         if isinstance(hd, dict):
             parts.extend([str(hd.get("diameter", "")), str(hd.get("length", "")),
                           str(hd.get("gauge_length", ""))])
+    parts.append("modelo" if use_tool_model(operation) else "diametro")
     try:
         params = operation.Proxy.get_parameters(operation)
         geom = (params or {}).get("geometry") or {}
@@ -484,6 +677,9 @@ def verify_links(operation: Any, data: dict[str, Any] | None = None) -> dict[str
     if fixture:
         warnings.append(f"Fixação declarada no Setup ('{fixture}') não é modelada na verificação de ligações.")
     tool, _tool_obj = _tool_data(operation)
+    tool_model = use_tool_model(operation)
+    if tool is not None and family == "milling" and not tool_model:
+        tool = diameter_only_tool(tool)
     if tool is None:
         warnings.append("Operação sem dados de ferramenta legíveis para verificar ligações.")
     pat_offset = abs(_num(getattr(operation, "PatternOffsetX", 0.0))) + abs(_num(getattr(operation, "PatternOffsetY", 0.0)))
@@ -541,12 +737,19 @@ def verify_links(operation: Any, data: dict[str, Any] | None = None) -> dict[str
         if not part_ok:
             reason_global = "geometria da peça ausente"
 
+    part_env = None
+    if (family == "milling" and not reason_global and part_ok
+            and (tool_model or any(str(moves[i].get("type")) == "link" for i in link_indices))):
+        part_env = _part_envelope(part_shape, float(getattr(mat, "resolution", 0.5) or 0.5))
     links_out: list[dict[str, Any]] = []
     states: dict[int, str] = {}
     applied_until = -1
     # Aplica o material em ordem, parando antes de cada ligação.
     prev: dict[str, Any] | None = None
+    n_moves = max(1, len(moves))
     for i, mv in enumerate(moves):
+        if i % 300 == 0:
+            _progress(88, f"Verificando ligações… {int(100 * i / n_moves)}%")
         typ = str(mv.get("type", "cut"))
         if i in link_indices:
             if reason_global:
@@ -566,6 +769,7 @@ def verify_links(operation: Any, data: dict[str, Any] | None = None) -> dict[str
                             tool or {}, mat, part_shape, sample, origin,
                             (tool or {}).get("holder"),
                             check_stock=not is_feed_link, check_part=is_feed_link,
+                            part_env=part_env if is_feed_link else None,
                         ))
                     else:
                         hits.extend(_check_turning_sample(tool or {}, mat, part_shape, sample, origin,
@@ -585,6 +789,30 @@ def verify_links(operation: Any, data: dict[str, Any] | None = None) -> dict[str
                 "to": [mv.get("x"), mv.get("y"), mv.get("z")],
             })
         prev = mv
+
+    # Movimentos de corte: pescoço/haste/suporte contra a peça (ferramenta modelada).
+    if family == "milling" and tool_model and not reason_global and tool is not None and part_env is not None:
+        cut_hits, complete = _check_cut_moves_upper(
+            moves, tool, (tool or {}).get("holder"), part_shape, part_env, origin, set(link_indices))
+        for idx, reason in cut_hits:
+            mv = moves[idx]
+            prev_mv = moves[idx - 1] if idx > 0 else None
+            states[idx] = UNSAFE
+            links_out.append({
+                "index": idx, "type": str(mv.get("type", "cut")), "state": UNSAFE, "reason": reason,
+                "from": None if prev_mv is None else [prev_mv.get("x"), prev_mv.get("y"), prev_mv.get("z")],
+                "to": [mv.get("x"), mv.get("y"), mv.get("z")],
+            })
+        if cut_hits:
+            warnings.append(
+                f"{len(cut_hits)} movimento(s) de corte com colisão de pescoço/haste/suporte com a peça."
+            )
+        if not complete:
+            warnings.append("Verificação de haste/suporte nos cortes interrompida (muitos pontos próximos "
+                            "da peça); confira na simulação.")
+    elif family == "milling" and not tool_model:
+        warnings.append("Verificação de colisão só com o diâmetro da ferramenta (sem pescoço, haste e suporte).")
+    links_out.sort(key=lambda e: e["index"])
 
     # Garante material atualizado até o fim não é necessário para estados já calculados.
     counts = {CLEAR: 0, UNSAFE: 0, UNKNOWN: 0}
@@ -659,6 +887,8 @@ def validate_for_post(operation: Any, data: dict[str, Any], *, strict_unknown: b
         warnings.append(w)
     if unsafe:
         detail = "; ".join(f"movimento {e['index']} ({e['type']}): {e['reason']}" for e in unsafe[:3])
+        if any(str(e.get("type")) not in LINK_TYPES for e in unsafe[:3]):
+            raise LinkSafetyError(f"Colisão UNSAFE (ligação ou corte) detectada antes do pós-processamento: {detail}.")
         raise LinkSafetyError(f"Ligação UNSAFE detectada antes do pós-processamento: {detail}.")
     if unknown and strict_unknown:
         detail = "; ".join(f"movimento {e['index']} ({e['type']}): {e['reason']}" for e in unknown[:3])

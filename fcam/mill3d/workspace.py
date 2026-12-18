@@ -61,10 +61,12 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
         op_geom = {}
     cut_refs = tpv._extra_geometry_refs(op_geom, "cut_area")
     trim_refs = tpv._extra_geometry_refs(op_geom, "trim_boundary")
-    check_refs = tpv._extra_geometry_refs(op_geom, "check")
+    check_refs, keep_in_refs = tpv.check_refs_by_side(op_geom)
     cut_regs = tpv.resolve_feature_regions(doc or operation.Document, cut_refs, ctx) if cut_refs else None
     trim_regs = tpv.resolve_feature_regions(doc or operation.Document, trim_refs, ctx) if trim_refs else None
     check_regs = tpv.resolve_feature_regions(doc or operation.Document, check_refs, ctx) if check_refs else None
+    keep_in_regs = (tpv.resolve_feature_regions(doc or operation.Document, keep_in_refs, ctx)
+                    if keep_in_refs else None)
     loops: list[list[tuple[float, float]]] = []
     if cut_regs and cut_regs.get("outer"):
         loops.extend(list(lp) for lp in cut_regs["loops"])
@@ -128,6 +130,13 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
                 trim_islands_eff.append(tpv.offset_contour(lp, tool_radius + wall_stock))
             except ToolpathError:
                 trim_islands_eff.append(lp)
+    if keep_in_regs:
+        # "Evitar fora": a ferramenta fica dentro do contorno (recuo pelo raio + sobremetal).
+        for lp in keep_in_regs.get("loops", []):
+            try:
+                trim_outer_eff.append(tpv.offset_contour(lp, -(tool_radius + wall_stock)))
+            except ToolpathError:
+                trim_outer_eff.append(lp)
     checks_eff: list[list[tuple[float, float]]] = []
     if check_regs:
         for lp in check_regs.get("loops", []):

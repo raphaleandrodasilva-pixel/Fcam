@@ -1096,7 +1096,10 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
                 boundary, islands,
                 tool_diameter=2.0 * tool_radius,
                 stepover_factor=max(0.01, min(0.95, load_pct / 100.0)),
-                tolerance=tolerance,
+                # Precisão interna do Adaptive2d: abaixo de ~0,05 o C++ fica 10–15×
+                # mais lento sem mudar o percurso de desbaste de forma útil.
+                tolerance=max(0.05, tolerance),
+                progress=lambda: tpv.report_progress(40, "Executando area.Adaptive2d…"),
                 stock_to_leave=stock_radial,
                 helix_diameter=helix_d,
                 helix_min_diameter=max(0.5, helix_d * 0.1),

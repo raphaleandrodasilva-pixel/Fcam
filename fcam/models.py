@@ -207,11 +207,20 @@ MATERIALS: dict[str, str] = {
     "copper": "Cobre",
 }
 
+# Códigos M (liga, desliga) emitidos pelo pós Fanuc para cada refrigeração.
+COOLANT_M_CODES: dict[str, tuple[str, str]] = {
+    "off": ("", ""),
+    "flood": ("M08", "M09"),
+    "mist": ("M07", "M09"),
+    "air": ("M07", "M09"),
+    "through_tool": ("M08", "M09"),
+}
+
 COOLANTS: dict[str, str] = {
     "off": "Sem refrigeração",
-    "flood": "Inundação",
+    "flood": "Inundação (M08)",
     "mist": "Névoa",
-    "air": "Ar comprimido",
+    "air": "Ar comprimido (M07)",
     "through_tool": "Pela ferramenta",
 }
 

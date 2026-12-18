@@ -259,6 +259,8 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "tab_angle": 0.0,
         "tab_positions": "0, 90, 180, 270",
         "taper_angle": 0.0,
+        "chamfer_width": 0.5,
+        "chamfer_tip_offset": 0.5,
         "open_extension_start": 0.0,
         "open_extension_end": 0.0,
         "rest_machining": False,
@@ -371,6 +373,7 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "lead_out_sweep_angle": 90.0,
         "lead_vertical": True,
         "keep_down": False,
+        "collision_tool_model": True,
         "keep_down_distance": 50.0,
         "keep_down_lift": 0.5,
         "retract_policy": "full",
@@ -427,6 +430,8 @@ _FLOAT_FIELDS = {
     ("passes", "tab_height"),
     ("passes", "tab_angle"),
     ("passes", "taper_angle"),
+    ("passes", "chamfer_width"),
+    ("passes", "chamfer_tip_offset"),
     ("passes", "open_extension_start"),
     ("passes", "open_extension_end"),
     ("passes", "rest_tool_diameter"),
@@ -677,6 +682,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     params["linking"]["lead_out_same_as_in"] = bool(params["linking"].get("lead_out_same_as_in", False))
     params["linking"]["lead_vertical"] = bool(params["linking"].get("lead_vertical", True))
     params["linking"]["keep_down"] = bool(params["linking"].get("keep_down", False))
+    params["linking"]["collision_tool_model"] = bool(params["linking"].get("collision_tool_model", True))
     params["passes"]["spring_pass"] = bool(params["passes"].get("spring_pass", False))
     params["passes"]["tabs"] = bool(params["passes"].get("tabs", False))
     params["passes"]["lathe_groove_finish"] = bool(params["passes"].get("lathe_groove_finish", True))

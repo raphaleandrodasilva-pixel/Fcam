@@ -1904,8 +1904,24 @@ def add_operation(
         obj.Proxy.set_parameters(obj, parameters)
     job.addObject(obj)
     _attach_view_provider(obj, FcamOperationViewProvider())
+    refresh_setup_tree(setup_obj)
     doc.recompute()
     return obj
+
+
+def refresh_setup_tree(*setups: Any) -> None:
+    """Faz a árvore reler os filhos dos setups (operações/pastas).
+
+    O setup exibe as operações do trabalho que apontam para ele; a árvore só
+    reavalia isso quando o próprio setup muda. Sem este toque, uma operação
+    recém-criada (ou movida de setup) aparece solta na raiz do documento."""
+    for setup in setups:
+        if setup is None:
+            continue
+        try:
+            setup.touch()
+        except Exception:
+            pass
 
 
 def job_setups(job: Any) -> list[Any]:
@@ -2024,6 +2040,7 @@ def create_folder(doc: Any, job: Any, label: str = "Pasta") -> Any:
             pass
     job.addObject(obj)
     _attach_view_provider(obj, FcamFolderViewProvider())
+    refresh_setup_tree(active_setup)
     doc.recompute()
     return obj
 
@@ -2167,6 +2184,7 @@ def move_operation_to_setup(operation: Any, setup: Any) -> dict[str, Any]:
         label = {"milling": "fresamento", "turning": "torneamento", "wire": "fio"}.get(family, family)
         return {"ok": False, "error": f"O Setup '{setup.Label}' não é compatível com {label}."}
     operation.Setup = setup
+    refresh_setup_tree(old_setup, setup)
     try:
         doc.recompute()
     except Exception:

@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover
 
 from . import document as camdoc
 from . import models
+from . import user_defaults
 from .icons import icon_path
 from .preview import ToolPreview
 from .theme import app_style, apply_app_palette, style_all_combos, style_combo
@@ -49,6 +50,22 @@ class ToolEditorDialog(QtWidgets.QDialog):
         self._load_data(self._data)
         self._loading = False
         self._on_changed()
+        self._attach_user_defaults()
+
+    def _attach_user_defaults(self) -> None:
+        """Botão ⋮: salva o padrão do usuário por tipo (o mesmo do gerenciador de
+        ferramentas, aplicado ao criar ferramentas novas)."""
+        def scope() -> str:
+            return "tool/" + str(self.type_combo.currentData() or "flat_end_mill")
+        try:
+            for key, widget in self._geo_widgets.items():
+                user_defaults.register(self, [(key, widget)], scope)
+            names = ["holder_name_edit", "holder_diameter_spin", "holder_length_spin", "gauge_length_spin"]
+            names += [n for n in user_defaults.input_attribute_names(self) if n.startswith("lathe_")]
+            user_defaults.register_attributes(self, names, scope)
+            user_defaults.install_buttons(self, self.tabs)
+        except Exception:
+            pass
 
     # ================================================================== UI
     def _form(self) -> QtWidgets.QFormLayout:

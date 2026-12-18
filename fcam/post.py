@@ -12,6 +12,7 @@ from . import coords as coord
 from . import links as linkmod
 from . import operation_params as op
 from . import operations
+from . import models
 from . import post_validation as pv
 from . import units as unit_util
 from .toolpath import operation_toolpath, stock_context_for_setup
@@ -222,13 +223,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     tool_number = int(getattr(tool_obj, "Number", tool.get("number", 1)) or 1)
     rpm = op.effective_rpm(params, tool)
     coolant = str(cutting.get("coolant", "flood") or "off")
-    coolant_on, coolant_off = {
-        "flood": ("M08", "M09"),
-        "mist": ("M07", "M09"),
-        "air": ("M07", "M09"),
-        "through_tool": ("M08", "M09"),
-        "off": ("", ""),
-    }.get(coolant, ("M08", "M09"))
+    coolant_on, coolant_off = models.COOLANT_M_CODES.get(coolant, ("M08", "M09"))
     lines: list[str] = ["%"]
     lines.append(f"O{program_number:04d} ({_safe_comment(pf['comment'])})")
     lines.append(f"({_safe_comment(operations.op_type_label(kind))} - FCam)")
@@ -482,13 +477,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
     tool_number = int(getattr(tool_obj, "Number", tool.get("number", 1)) or 1)
     rpm = op.effective_rpm(params, tool)
     coolant = str(cutting.get("coolant", "flood") or "off")
-    coolant_on, coolant_off = {
-        "flood": ("M08", "M09"),
-        "mist": ("M07", "M09"),
-        "air": ("M07", "M09"),
-        "through_tool": ("M08", "M09"),
-        "off": ("", ""),
-    }.get(coolant, ("M08", "M09"))
+    coolant_on, coolant_off = models.COOLANT_M_CODES.get(coolant, ("M08", "M09"))
     prefix = f"{index}. " if index is not None else ""
     lines = [f"({prefix}{_safe_comment(label)} - {_safe_comment(operations.op_type_label(kind))})"]
     lines.append(f"({_safe_comment(tool.get('name', 'Ferramenta'))} D{n(tool.get('diameter', 0.0))} {pf['unit']})")

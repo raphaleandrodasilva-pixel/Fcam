@@ -107,6 +107,7 @@ QListWidget {
     padding: 6px; outline: 0;
 }
 QListWidget::item { padding: 8px 10px; border-radius: 6px; color: #2B3E52; margin: 1px 0; }
+QListWidget#FcamContoursList::item { padding: 0px 2px; }
 QListWidget::item:selected { background-color: #D8EAFD; color: #0C3A66; }
 QListWidget::item:hover:!selected { background-color: #EEF5FC; }
 QTabWidget::pane {
@@ -125,6 +126,9 @@ QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
 QScrollBar::handle:horizontal { background: #B6C3D2; border-radius: 4px; min-width: 24px; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 QToolTip { background-color: #FFFFFF; color: #1F2D3D; border: 1px solid #B8C6D6; padding: 4px; }
+QToolButton#FcamUserDefaultButton { border: none; color: #62748A; font-size: 15px; font-weight: 700; padding: 0px; background: transparent; }
+QToolButton#FcamUserDefaultButton:hover { color: #0B6FD6; background: #E7F1FC; border-radius: 3px; }
+QToolButton#FcamUserDefaultButton[hasDefault="true"] { color: #0B6FD6; }
 """
 
 _POPUP_QSS = """
@@ -178,16 +182,13 @@ def apply_app_palette(widget: QtWidgets.QWidget) -> None:
     for role, color in colors:
         palette.setColor(role, QtGui.QColor(color))
     widget.setPalette(palette)
-    try:
-        widget.setProperty(_FCAM_WIDGET_PROP, True)
-    except Exception:
-        pass
+    _busy_until_loaded()
     try:
         install_readable_tooltips()
     except Exception:
         pass
     try:
-        install_double_click_select()
+        _schedule_double_click_select(widget)
     except Exception:
         pass
 
@@ -281,43 +282,25 @@ def style_all_combos(widget: QtWidgets.QWidget) -> None:
 
 _TOOLTIP_FILTER = None
 
-_FCAM_WIDGET_PROP = "fcamThemed"
 _DBLCLICK_FILTER_NAME = "fcamDoubleClickSelect"
-
-
-def _inside_fcam_widget(widget) -> bool:
-    w = widget
-    while w is not None:
-        try:
-            if w.property(_FCAM_WIDGET_PROP):
-                return True
-            w = w.parentWidget()
-        except Exception:
-            return False
-    return False
 
 
 class _FcamDoubleClickSelectFilter(QtCore.QObject):
     """Duplo clique numa caixa de valor seleciona o número inteiro.
 
     O comportamento padrão do Qt seleciona só a "palavra" sob o cursor, então em
-    "100,0 mm" o duplo clique pegava apenas o "0" depois da vírgula.
+    "100,0 mm" o duplo clique pegava apenas o "0" depois da vírgula. O filtro é
+    instalado só nos campos de valor dos diálogos Fcam (um filtro no aplicativo
+    inteiro faria todo evento do FreeCAD passar por Python).
     """
 
     def eventFilter(self, obj, event):
         try:
             if event.type() != QtCore.QEvent.MouseButtonDblClick:
                 return False
-            if not isinstance(obj, QtWidgets.QLineEdit):
-                return False
             parent = obj.parentWidget()
-            if isinstance(parent, QtWidgets.QAbstractSpinBox):
-                target = parent
-            elif obj.validator() is not None:
-                target = obj
-            else:
-                return False
-            if not obj.isEnabled() or obj.isReadOnly() or not _inside_fcam_widget(obj):
+            target = parent if isinstance(parent, QtWidgets.QAbstractSpinBox) else obj
+            if not obj.isEnabled() or obj.isReadOnly():
                 return False
             obj.setFocus(QtCore.Qt.MouseFocusReason)
             # QAbstractSpinBox.selectAll() ignora prefixo/sufixo (" mm", "°").
@@ -327,27 +310,88 @@ class _FcamDoubleClickSelectFilter(QtCore.QObject):
             return False
 
 
-def install_double_click_select() -> None:
-    """Instala (ou reinstala, após reload) o filtro de duplo clique nas caixas de valor."""
+_DBLCLICK_FILTER = None
+
+
+def _remove_old_app_filter() -> None:
+    # Versão anterior instalava o filtro no QApplication; remove após reload.
     app = QtWidgets.QApplication.instance()
     if app is None:
         return
     try:
         old = app.findChild(QtCore.QObject, _DBLCLICK_FILTER_NAME)
-    except Exception:
-        old = None
-    if old is not None:
-        if type(old) is _FcamDoubleClickSelectFilter:
-            return
-        try:
+        if old is not None:
             app.removeEventFilter(old)
             old.setObjectName("")
             old.deleteLater()
+    except Exception:
+        pass
+
+
+def install_double_click_select(root: QtWidgets.QWidget | None = None) -> None:
+    """Instala o filtro de duplo clique nos campos de valor de ``root``."""
+    global _DBLCLICK_FILTER
+    _remove_old_app_filter()
+    if root is None:
+        return
+    if _DBLCLICK_FILTER is None:
+        _DBLCLICK_FILTER = _FcamDoubleClickSelectFilter()
+    try:
+        edits = [sb.lineEdit() for sb in root.findChildren(QtWidgets.QAbstractSpinBox)]
+        edits += [le for le in root.findChildren(QtWidgets.QLineEdit) if le.validator() is not None]
+    except Exception:
+        return
+    for le in edits:
+        if le is None or le.property("fcamDblClick"):
+            continue
+        le.installEventFilter(_DBLCLICK_FILTER)
+        le.setProperty("fcamDblClick", True)
+
+
+def _busy_until_loaded() -> None:
+    """Cursor de espera enquanto a janela Fcam é montada.
+
+    Chamado no início da construção de toda janela Fcam (ao aplicar o tema);
+    volta ao cursor normal quando o event loop retoma, isto é, quando a janela
+    terminou de montar e vai aparecer.
+    """
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        return
+    try:
+        QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(QtCore.Qt.WaitCursor))
+    except Exception:
+        return
+    try:
+        if str(app.platformName()).lower() not in ("offscreen", "minimal"):
+            # Deixa o sistema desenhar o cursor antes do trabalho pesado,
+            # sem processar cliques/teclas do usuário no meio da montagem.
+            loop = QtCore.QEventLoop()
+            QtCore.QTimer.singleShot(40, loop.quit)
+            loop.exec(QtCore.QEventLoop.ExcludeUserInputEvents)
+    except Exception:
+        pass
+
+    def restore() -> None:
+        try:
+            QtWidgets.QApplication.restoreOverrideCursor()
         except Exception:
             pass
-    flt = _FcamDoubleClickSelectFilter(app)
-    flt.setObjectName(_DBLCLICK_FILTER_NAME)
-    app.installEventFilter(flt)
+    QtCore.QTimer.singleShot(0, restore)
+
+
+def _schedule_double_click_select(root: QtWidgets.QWidget) -> None:
+    # Roda depois que o diálogo terminou de montar os campos.
+    def run() -> None:
+        try:
+            install_double_click_select(root)
+        except Exception:
+            pass
+        try:
+            install_tooltip_filter(root)
+        except Exception:
+            pass
+    QtCore.QTimer.singleShot(0, run)
 
 
 class _FcamTooltipFilter(QtCore.QObject):
@@ -436,7 +480,36 @@ def install_readable_tooltips() -> None:
             app.setStyleSheet(sheet + _TOOLTIP_QSS)
     except Exception:
         pass
-    if _TOOLTIP_FILTER is not None:
+    # Versões anteriores instalavam o filtro no QApplication: todo evento do
+    # FreeCAD (inclusive do 3D) passava por Python. Agora ele vai só nos
+    # widgets com tooltip dos diálogos Fcam (ver install_tooltip_filter).
+    try:
+        for obj in app.findChildren(QtCore.QObject):
+            if type(obj).__name__ == "_FcamTooltipFilter":
+                app.removeEventFilter(obj)
+                obj.setParent(None)
+    except Exception:
+        pass
+    if _TOOLTIP_FILTER is None:
+        _TOOLTIP_FILTER = _FcamTooltipFilter()
+
+
+def install_tooltip_filter(root: QtWidgets.QWidget | None) -> None:
+    """Instala o tooltip legível nos widgets de ``root`` que têm tooltip."""
+    if root is None:
         return
-    _TOOLTIP_FILTER = _FcamTooltipFilter(app)
-    app.installEventFilter(_TOOLTIP_FILTER)
+    install_readable_tooltips()
+    flt = _TOOLTIP_FILTER
+    if flt is None:
+        return
+    try:
+        widgets = [root] + root.findChildren(QtWidgets.QWidget)
+    except Exception:
+        return
+    for w in widgets:
+        try:
+            if w.toolTip() and not w.property("fcamTooltip"):
+                w.installEventFilter(flt)
+                w.setProperty("fcamTooltip", True)
+        except Exception:
+            pass

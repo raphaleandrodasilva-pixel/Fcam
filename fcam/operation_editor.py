@@ -28,6 +28,7 @@ from .library import shared_catalog
 from .models import COOLANTS, MATERIALS, tool_category, tool_type_label
 from .preview import ToolPreview
 from .tool_manager import ToolManagerDialog, app_style, apply_dark_palette, style_all_combos
+from .theme import style_combo
 from .toolpath import (
     auto_wall_refs, detect_holes, detect_same_diameter_holes, expand_chain_refs, generate_operation,
     operation_toolpath, resolve_chains, stock_context_for_setup,
@@ -654,6 +655,7 @@ class _PreviewOperation:
         self.Label = label or "Prévia"
         self.Name = "__FcamLivePreview__"
         self.Family = family
+        self.FcamPreview = True   # prévia: sem verificação de ligações/colisão
         self.Proxy = _PreviewProxy(params, geometry)
         self.PreviewGroup = None
         self.ToolpathJson = "[]"
@@ -716,13 +718,23 @@ class _ContourDirectionWidget(QtWidgets.QWidget):
         super().mousePressEvent(event)
 
 
+# Lado das geometrias a evitar (Check): a ferramenta não entra dentro, ou não sai.
+CHECK_SIDE_LABELS: dict[str, str] = {
+    "inside": "Evitar dentro (não usinar aqui)",
+    "outside": "Evitar fora (usinar só aqui dentro)",
+}
+
+
 class SelectionMiniBar(QtWidgets.QDialog):
     """Mini-barra flutuante sobre o viewport durante a seleção (estilo Fusion)."""
+
+    LIST_ROWS = 4      # linhas visíveis na lista de contornos
+    ROW_HEIGHT = 52    # altura de cada linha (com o combo Dentro/Fora inteiro visível)
 
     def __init__(self, parent: Any, title: str, hint: str, *, on_accept: Any, on_cancel: Any,
                  on_add_item: Any | None = None,
                  on_remove_item: Any | None = None, on_item_selected: Any | None = None,
-                 item_label: str = "contorno"):
+                 item_label: str = "contorno", auto_add: bool = False):
         super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint |
                          QtCore.Qt.WindowStaysOnTopHint)
         self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
@@ -771,11 +783,14 @@ class SelectionMiniBar(QtWidgets.QDialog):
             widget.installEventFilter(self)
         root.addWidget(header)
 
+        self._has_list = on_add_item is not None
+        self._auto_add = bool(auto_add)
         self.add_contour_btn = QtWidgets.QPushButton(f"+ Adicionar {item_label}")
         self.add_contour_btn.setToolTip(f"Guardar esta seleção e escolher outra sem usar Ctrl.")
-        if on_add_item is None:
+        if on_add_item is None or self._auto_add:
+            # No modo "clique adiciona" cada clique no 3D já entra na lista.
             self.add_contour_btn.hide()
-        else:
+        if on_add_item is not None:
             self.add_contour_btn.clicked.connect(on_add_item)
         self.remove_contour_btn = QtWidgets.QPushButton(f"− Remover {item_label}")
         self.remove_contour_btn.setToolTip(f"Remover a seleção marcada na lista.")
@@ -807,6 +822,9 @@ class SelectionMiniBar(QtWidgets.QDialog):
         self.contours_list.setMinimumHeight(42)
         self.contours_list.setMaximumHeight(280)
         self.contours_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.contours_list.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        self.contours_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        self.contours_list.setFixedHeight(self.LIST_ROWS * self.ROW_HEIGHT + 8)
         self.contours_list.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.contours_list.currentRowChanged.connect(self._on_current_item_changed)
         self.contours_list.setVisible(on_add_item is not None)
@@ -855,7 +873,7 @@ class SelectionMiniBar(QtWidgets.QDialog):
                     continue
                 height = max(32, item.sizeHint().height() or 0)
                 if self.contours_list.itemWidget(item) is not None:
-                    item.setSizeHint(QtCore.QSize(width, max(38, height)))
+                    item.setSizeHint(QtCore.QSize(width, self.ROW_HEIGHT))
         except Exception:
             pass
 
@@ -873,6 +891,13 @@ class SelectionMiniBar(QtWidgets.QDialog):
         if isinstance(index, int):
             self._on_item_selected(index)
 
+    def set_add_state(self, enabled: bool, text: str | None = None, tooltip: str | None = None) -> None:
+        self.add_contour_btn.setEnabled(bool(enabled))
+        if text:
+            self.add_contour_btn.setText(text)
+        if tooltip is not None:
+            self.add_contour_btn.setToolTip(tooltip)
+
     def set_state(self, count: int, *, count_text: str | None = None,
                   can_accept: bool | None = None) -> None:
         self.count_label.setText(count_text or f"{int(count)} selecionado(s)")
@@ -887,9 +912,44 @@ class SelectionMiniBar(QtWidgets.QDialog):
         except Exception:
             pass
 
+    def _side_row(self, text: str, index: int, side: str | None, on_side_changed: Any,
+                  side_labels: dict[str, str] | None = None) -> QtWidgets.QWidget:
+        """Linha "Contorno N" com o lado da ferramenta (dentro/fora) daquele contorno."""
+        row = QtWidgets.QWidget()
+        lay = QtWidgets.QHBoxLayout(row)
+        lay.setContentsMargins(8, 4, 8, 4)
+        lay.setSpacing(8)
+        row.label = QtWidgets.QLabel(text)
+        row.label.setToolTip(text)
+        row.label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
+        lay.addWidget(row.label, 1)
+        combo = QtWidgets.QComboBox()
+        for key, label in (side_labels or op.BOUNDARY_SIDES).items():
+            combo.addItem(label, key)
+        if side in ("inside", "outside"):
+            combo.setCurrentIndex(max(0, combo.findData(side)))
+        else:
+            # Contorno recém-adicionado: o usuário precisa escolher o lado.
+            combo.setPlaceholderText("Evitar dentro ou fora?" if side_labels else "Ferramenta dentro ou fora?")
+            combo.setCurrentIndex(-1)
+            combo.setStyleSheet("QComboBox { border: 1px solid #E08A00; }")
+        combo.setToolTip("Lado da ferramenta neste contorno: dentro (cavidade) ou fora (ilha/contorno externo).")
+        def changed(_i: int, c: Any = combo, n: int = index) -> None:
+            if c.currentIndex() >= 0:
+                c.setStyleSheet("")
+                on_side_changed(n, str(c.currentData()))
+        combo.currentIndexChanged.connect(changed)
+        style_combo(combo)
+        combo.setFixedHeight(30)
+        lay.addWidget(combo, 0, QtCore.Qt.AlignVCenter)
+        return row
+
     def set_items(self, labels: list[str], pending: str = "", *,
-                  pending_label: str = "Seleção atual") -> None:
-        if not self.contours_list.isVisible() and not self.add_contour_btn.isVisible():
+                  pending_label: str = "Seleção atual",
+                  sides: list[str | None] | None = None,
+                  on_side_changed: Any | None = None,
+                  side_labels: dict[str, str] | None = None) -> None:
+        if not self._has_list:
             return
         selected_item = self.contours_list.currentItem()
         selected_index = (
@@ -907,6 +967,12 @@ class SelectionMiniBar(QtWidgets.QDialog):
                 item.setToolTip(text)
                 item.setSizeHint(QtCore.QSize(0, 36))
                 self.contours_list.addItem(item)
+                if sides is not None and on_side_changed is not None and index - 1 < len(sides):
+                    item.setText("")
+                    item.setSizeHint(QtCore.QSize(0, self.ROW_HEIGHT))
+                    self.contours_list.setItemWidget(
+                        item, self._side_row(text, index - 1, sides[index - 1], on_side_changed, side_labels)
+                    )
             if pending:
                 pending_text = f"{pending_label} (clique + para guardar): {pending}"
                 item = QtWidgets.QListWidgetItem(pending_text)
@@ -915,23 +981,21 @@ class SelectionMiniBar(QtWidgets.QDialog):
                 item.setForeground(QtGui.QColor("#0B5FB8"))
                 item.setSizeHint(QtCore.QSize(0, 34))
                 self.contours_list.addItem(item)
-            if self.contours_list.count():
-                content_height = 0
-                for row in range(self.contours_list.count()):
-                    row_item = self.contours_list.item(row)
-                    content_height += max(34, row_item.sizeHint().height() if row_item else 34)
-                content_height += 14  # padding/borda da QListWidget
-                self.contours_list.setFixedHeight(min(280, max(46, content_height)))
-                self.contours_list.show()
-            else:
-                self.contours_list.hide()
+            if not labels and not pending:
+                hint_text = f"Clique em “+ Adicionar {self.item_label}” para começar."
+                item = QtWidgets.QListWidgetItem(hint_text)
+                item.setData(QtCore.Qt.UserRole, None)
+                item.setFlags(QtCore.Qt.NoItemFlags)
+                item.setForeground(QtGui.QColor("#77889B"))
+                item.setSizeHint(QtCore.QSize(0, 34))
+                self.contours_list.addItem(item)
+            # Altura fixa para 4 linhas desde o início; acima disso, rolagem vertical.
+            self.contours_list.setFixedHeight(self.LIST_ROWS * self.ROW_HEIGHT + 8)
+            self.contours_list.show()
             if isinstance(selected_index, int) and selected_index < len(labels):
                 self.contours_list.setCurrentRow(selected_index)
         finally:
             self._updating_items = False
-        # Mantém "+ Adicionar" sempre habilitado durante a seleção; se ainda
-        # não houver seleção no viewport, o clique apenas orienta o usuário.
-        self.add_contour_btn.setEnabled(True)
         self._update_remove_enabled()
         self._sync_list_rows()
         self._fit_window_height()
@@ -1125,7 +1189,8 @@ class OperationDialog(QtWidgets.QDialog):
                 if kind.startswith("mill_") and kind != "mill_drill":
                     return (
                         "Selecionar geometrias a evitar",
-                        "Selecione uma face ou contorno a proteger. Use + Adicionar geometria para incluir outras sem Ctrl.",
+                        "Passo a passo: clique em “+ Adicionar geometria” e depois no 3D numa face, contorno de "
+                        "sketch ou linhas do Draft a proteger. A ferramenta não entra nessa região. Repita para a próxima.",
                     )
                 return ("Selecionar geometrias a evitar (Check)", hints["check"])
             hint = hints.get(target, "Selecione a geometria.")
@@ -1199,12 +1264,12 @@ class OperationDialog(QtWidgets.QDialog):
                 "Selecionar geometria 3D",
                 "Selecione faces, arestas ou sketch para a Machining Boundary / Stock Contour; "
                 "use os cartões “Geometrias para usinar” e “Geometrias a evitar (Check/Avoid)” para conter o percurso. "
-                "Use + Adicionar para incluir outras seleções sem Ctrl.",
+                "Clique em “+ Adicionar” e depois no 3D; repita para cada item.",
             )
         if kind.startswith("mill_") and kind not in ("mill_contour_2d", "mill_drill", "mill_adaptive"):
             return (
                 "Selecionar geometrias",
-                "Selecione a geometria no modelo e use + Adicionar para incluir outras sem Ctrl.",
+                "Clique em “+ Adicionar” e depois na geometria no 3D; repita para cada item.",
             )
         if kind.startswith("wire_"):
             return (
@@ -1214,8 +1279,9 @@ class OperationDialog(QtWidgets.QDialog):
         if kind == "mill_adaptive":
             return (
                 "Selecionar contornos (Adaptive)",
-                "Selecione as faces, arestas ou sketches dos contornos e use + Adicionar para cada um. "
-                "Depois de concluir a seleção, escolha Dentro/Fora em “Lado da área usinada” no painel.",
+                "Passo a passo: clique em “+ Adicionar contorno”, clique no 3D numa face, contorno de sketch "
+                "ou linhas do Draft e defina Dentro ou Fora individualmente para esse contorno. "
+                "Depois adicione o próximo.",
             )
         return (
             "Selecionar contorno",
@@ -1658,6 +1724,13 @@ class OperationDialog(QtWidgets.QDialog):
         preset_row.addWidget(self.apply_tool_btn)
         form.addRow("Preset de corte", preset_row)
 
+        def section(title: str) -> None:
+            lbl = QtWidgets.QLabel(title)
+            lbl.setStyleSheet("font-weight:700; color:#26384B; padding-top:6px;")
+            form.addRow(lbl)
+
+        # ---- Rotação (como no Fusion: RPM e Vc visíveis e ligados) ----
+        section("Rotação")
         self.speed_mode_combo = QtWidgets.QComboBox()
         self.speed_mode_combo.addItem("RPM (G97)", "rpm")
         self.speed_mode_combo.addItem("Velocidade de corte (m/min)", "surface_speed")
@@ -1665,27 +1738,59 @@ class OperationDialog(QtWidgets.QDialog):
         self.speed_mode_combo.currentIndexChanged.connect(self._on_speed_mode_changed)
         form.addRow("Modo de velocidade", self.speed_mode_combo)
         self.rpm_spin = self._int_spin(0, 100000, 100, " rpm")
-        form.addRow("Rotação (RPM)", self.rpm_spin)
+        self.rpm_spin.setToolTip("Rotação do eixo (n). Alterar recalcula a velocidade de corte.")
+        self.rpm_spin.valueChanged.connect(self._on_rpm_changed)
+        form.addRow("Rotação do eixo", self.rpm_spin)
         self.surface_speed_spin = self._spin(0.0, 10000.0, 1, 5.0, " m/min")
-        self.surface_speed_spin.setToolTip("Velocidade de corte Vc em m/min; RPM = 1000·Vc/(π·Ø).")
+        self.surface_speed_spin.setToolTip("Velocidade de corte Vc em m/min; RPM = 1000·Vc/(π·Ø). Alterar recalcula a rotação.")
         self.surface_speed_spin.valueChanged.connect(self._on_surface_speed_changed)
         form.addRow("Velocidade de corte", self.surface_speed_spin)
-        self.fz_spin = self._spin(0.0, 10.0, 3, 0.01, " mm/dente")
+
+        # ---- Avanço ----
+        section("Avanço")
+        # Avanço de corte em destaque e editável: digitar mm/min recalcula o fz
+        # (o fz continua sendo o valor gravado; Vf = fz × canais × RPM).
+        self.feed_rate_spin = QtWidgets.QDoubleSpinBox()
+        self.feed_rate_spin.setRange(0.0, 100000.0)
+        self.feed_rate_spin.setDecimals(0)
+        self.feed_rate_spin.setSingleStep(50.0)
+        self.feed_rate_spin.setKeyboardTracking(False)
+        self.feed_rate_spin.setSuffix(" mm/min")
+        self.feed_rate_spin.setStyleSheet("font-weight:700; color:#0B6FD6;")
+        self.feed_rate_spin.setToolTip(
+            "Avanço de corte Vf (mm/min) = avanço por dente × nº de canais × RPM.\n"
+            "Pode digitar aqui: o avanço por dente é recalculado."
+        )
+        self.feed_rate_spin.valueChanged.connect(self._on_feed_rate_edited)
+        form.addRow("Avanço de corte", self.feed_rate_spin)
+        self.fz_spin = self._spin(0.0, 10.0, 4, 0.005, " mm/dente")
+        self.fz_spin.setToolTip("Avanço por dente (fz). Alterar recalcula o avanço de corte.")
         form.addRow("Avanço por dente", self.fz_spin)
-        feeds = QtWidgets.QHBoxLayout()
-        feeds.setSpacing(8)
-        self.plunge_feed_spin = self._spin(0.0, 100000.0, 1, 10.0)
-        self.ramp_feed_spin = self._spin(0.0, 100000.0, 1, 10.0)
-        feeds.addWidget(QtWidgets.QLabel("Mergulho"))
-        feeds.addWidget(self.plunge_feed_spin, 1)
-        feeds.addWidget(QtWidgets.QLabel("Rampa"))
-        feeds.addWidget(self.ramp_feed_spin, 1)
-        form.addRow("Avanços (mm/min)", feeds)
+        self.feed_rate_label = QtWidgets.QLabel("—")
+        self.feed_rate_label.setObjectName("Muted")
+        form.addRow("", self.feed_rate_label)
+        self.lead_in_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.lead_in_feed_spin.setToolTip("Avanço das aproximações (lead-in); 0 = avanço de corte.")
+        form.addRow("Avanço de entrada", self.lead_in_feed_spin)
+        self.lead_out_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.lead_out_feed_spin.setToolTip("Avanço dos afastamentos (lead-out); 0 = avanço de corte.")
+        form.addRow("Avanço de saída", self.lead_out_feed_spin)
+        self.transition_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.transition_feed_spin.setToolTip("Avanço das transições (link); 0 = avanço de corte.")
+        form.addRow("Avanço de transição", self.transition_feed_spin)
+        self.ramp_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.ramp_feed_spin.setToolTip("Avanço de rampa/hélice de entrada.")
+        form.addRow("Avanço de rampa", self.ramp_feed_spin)
+        self.plunge_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.plunge_feed_spin.setToolTip("Avanço de mergulho vertical.")
+        form.addRow("Avanço de mergulho", self.plunge_feed_spin)
+        self.retract_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
+        self.retract_feed_spin.setToolTip("Avanço de retração (0 = retração em rápido G00).")
+        form.addRow("Avanço de retração", self.retract_feed_spin)
+        self._link_feed_widgets = (self.lead_in_feed_spin, self.lead_out_feed_spin,
+                                   self.transition_feed_spin, self.retract_feed_spin)
         self.coolant_combo = self._combo(COOLANTS)
         form.addRow("Refrigeração", self.coolant_combo)
-        self.feed_rate_label = QtWidgets.QLabel("—")
-        self.feed_rate_label.setStyleSheet("color:#0B6FD6; font-weight:600;")
-        form.addRow("Avanço de corte", self.feed_rate_label)
         hint = QtWidgets.QLabel(
             "O preset vem da biblioteca de ferramentas e pode ser ajustado nesta operação. "
             "A profundidade e o passo lateral ficam na aba Passes."
@@ -2091,6 +2196,14 @@ class OperationDialog(QtWidgets.QDialog):
         self.taper_angle_spin = self._spin(0.0, 89.0, 2, 0.5, "°")
         self.taper_angle_spin.setToolTip("Inclinação (taper) das paredes do contorno em graus.")
         form.addRow("Inclinação da parede", self.taper_angle_spin)
+        self.chamfer_width_spin = self._spin(0.0, 50.0, 3, 0.1, " mm")
+        self.chamfer_width_spin.setToolTip("Largura do chanfro medida a partir da aresta do contorno.")
+        form.addRow("Largura do chanfro", self.chamfer_width_spin)
+        self.chamfer_tip_offset_spin = self._spin(0.0, 50.0, 3, 0.1, " mm")
+        self.chamfer_tip_offset_spin.setToolTip(
+            "Quanto a ponta da fresa desce além do fim do chanfro (evita usinar com a ponta)."
+        )
+        form.addRow("Tip offset", self.chamfer_tip_offset_spin)
         self.tabs_check = QtWidgets.QCheckBox("Abas de fixação (tabs)")
         self.tabs_check.setToolTip("Deixa abas de material no contorno para segurar a peça.")
         self.tabs_check.toggled.connect(self._on_changed)
@@ -2764,24 +2877,6 @@ class OperationDialog(QtWidgets.QDialog):
         self._retract_group = retract_group
         layout.addWidget(retract_group)
 
-        feed_group = QtWidgets.QGroupBox("Avanços de ligação")
-        feed_form = self._form((8, 8, 8, 6))
-        feed_form.setVerticalSpacing(5)
-        self.lead_in_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
-        self.lead_in_feed_spin.setToolTip("Avanço das aproximações (lead-in); 0 = avanço de corte.")
-        feed_form.addRow("Entrada (lead-in)", self.lead_in_feed_spin)
-        self.lead_out_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
-        self.lead_out_feed_spin.setToolTip("Avanço dos afastamentos (lead-out); 0 = avanço de corte.")
-        feed_form.addRow("Saída (lead-out)", self.lead_out_feed_spin)
-        self.transition_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
-        self.transition_feed_spin.setToolTip("Avanço das transições (link); 0 = avanço de corte.")
-        feed_form.addRow("Transição", self.transition_feed_spin)
-        self.retract_feed_spin = self._spin(0.0, 100000.0, 1, 10.0, " mm/min")
-        self.retract_feed_spin.setToolTip("Avanço de retração (0 = retração em rápido G00).")
-        feed_form.addRow("Retração", self.retract_feed_spin)
-        feed_group.setLayout(feed_form)
-        self._link_feed_group = feed_group
-        layout.addWidget(feed_group)
 
         keep_group = QtWidgets.QGroupBox("Permanecer abaixo (keep tool down)")
         keep_form = self._form((8, 8, 8, 6))
@@ -2797,6 +2892,18 @@ class OperationDialog(QtWidgets.QDialog):
         keep_group.setLayout(keep_form)
         self._keep_down_group = keep_group
         layout.addWidget(keep_group)
+        coll_group = QtWidgets.QGroupBox("Verificação de colisão")
+        coll_form = QtWidgets.QFormLayout()
+        self.collision_tool_model_check = QtWidgets.QCheckBox("Usar a ferramenta modelada (pescoço, haste e suporte)")
+        self.collision_tool_model_check.setToolTip(
+            "Marcado: ligações e movimentos de corte são verificados contra a peça com a ferramenta "
+            "completa (corte, pescoço, haste e suporte).\n"
+            "Desmarcado: a verificação usa só um cilindro com o diâmetro da ferramenta."
+        )
+        self.collision_tool_model_check.toggled.connect(self._on_changed)
+        coll_form.addRow("", self.collision_tool_model_check)
+        coll_group.setLayout(coll_form)
+        layout.addWidget(coll_group)
         layout.addStretch(1)
 
         scroll.setWidget(page)
@@ -2907,7 +3014,7 @@ class OperationDialog(QtWidgets.QDialog):
         else:
             loaded_geometry = op_obj.Proxy.get_geometry(op_obj)
             self._geometry = loaded_geometry if isinstance(loaded_geometry, dict) else {}
-            legacy_adaptive = self._geometry.pop("adaptive_contours", None)
+            legacy_adaptive = self._geometry.get("adaptive_contours")
             if isinstance(legacy_adaptive, list):
                 merged_refs: list[list[str]] = []
                 for legacy_item in legacy_adaptive:
@@ -2992,6 +3099,8 @@ class OperationDialog(QtWidgets.QDialog):
         self.tab_angle_spin.setValue(float(params["passes"].get("tab_angle", 0.0)))
         self._set_combo(self.tab_shape_combo, params["passes"].get("tab_shape", "rect"))
         self.taper_angle_spin.setValue(float(params["passes"].get("taper_angle", 0.0)))
+        self.chamfer_width_spin.setValue(float(params["passes"].get("chamfer_width", 0.5)))
+        self.chamfer_tip_offset_spin.setValue(float(params["passes"].get("chamfer_tip_offset", 0.5)))
         self.open_ext_start_spin.setValue(float(params["passes"].get("open_extension_start", 0.0)))
         self.open_ext_end_spin.setValue(float(params["passes"].get("open_extension_end", 0.0)))
         self.rest_machining_check.setChecked(bool(params["passes"].get("rest_machining", False)))
@@ -3120,15 +3229,16 @@ class OperationDialog(QtWidgets.QDialog):
         self.helix_diameter_spin.setValue(float(linking["helix_diameter"]))
         self.every_pass_check.setChecked(bool(linking["every_pass"]))
         self.keep_down_check.setChecked(bool(linking.get("keep_down", False)))
+        self.collision_tool_model_check.setChecked(bool(linking.get("collision_tool_model", True)))
         self.keep_down_distance_spin.setValue(float(linking.get("keep_down_distance", 50.0)))
         self.keep_down_lift_spin.setValue(float(linking.get("keep_down_lift", 0.5)))
         if hasattr(self, "retract_policy_combo"):
             self._set_combo(self.retract_policy_combo, linking.get("retract_policy", "full"))
             self.safe_distance_spin.setValue(float(linking.get("safe_distance", 2.0)))
-            self.lead_in_feed_spin.setValue(float(params["cutting"].get("lead_in_feed", 0.0)))
-            self.lead_out_feed_spin.setValue(float(params["cutting"].get("lead_out_feed", 0.0)))
-            self.transition_feed_spin.setValue(float(params["cutting"].get("transition_feed", 0.0)))
-            self.retract_feed_spin.setValue(float(params["cutting"].get("retract_feed", 0.0)))
+        self.lead_in_feed_spin.setValue(float(params["cutting"].get("lead_in_feed", 0.0)))
+        self.lead_out_feed_spin.setValue(float(params["cutting"].get("lead_out_feed", 0.0)))
+        self.transition_feed_spin.setValue(float(params["cutting"].get("transition_feed", 0.0)))
+        self.retract_feed_spin.setValue(float(params["cutting"].get("retract_feed", 0.0)))
         self._sync_lead_out_same()
         self._apply_linking_points(linking)
         if hasattr(self, "diameter_min_spin"):
@@ -3410,6 +3520,8 @@ class OperationDialog(QtWidgets.QDialog):
                 "tab_angle": float(self.tab_angle_spin.value()),
                 "tab_shape": str(self.tab_shape_combo.currentData()),
                 "taper_angle": float(self.taper_angle_spin.value()),
+                "chamfer_width": float(self.chamfer_width_spin.value()),
+                "chamfer_tip_offset": float(self.chamfer_tip_offset_spin.value()),
                 "open_extension_start": float(self.open_ext_start_spin.value()),
                 "open_extension_end": float(self.open_ext_end_spin.value()),
                 "rest_machining": bool(self.rest_machining_check.isChecked()),
@@ -3525,6 +3637,7 @@ class OperationDialog(QtWidgets.QDialog):
                 "lead_out_sweep_angle": float(self.lead_out_sweep_spin.value()),
                 "lead_vertical": bool(self.lead_vertical_check.isChecked()),
                 "keep_down": bool(self.keep_down_check.isChecked()),
+                "collision_tool_model": bool(self.collision_tool_model_check.isChecked()),
                 "keep_down_distance": float(self.keep_down_distance_spin.value()),
                 "keep_down_lift": float(self.keep_down_lift_spin.value()),
                 "retract_policy": str(self.retract_policy_combo.currentData()),
@@ -3690,7 +3803,8 @@ class OperationDialog(QtWidgets.QDialog):
         names = user_defaults.input_attribute_names(
             self, exclude=self._NO_USER_DEFAULT, exclude_parts=self._NO_USER_DEFAULT_PARTS,
         )
-        user_defaults.attach_attributes(self, names, self._user_defaults_scope)
+        user_defaults.register_attributes(self, names, self._user_defaults_scope)
+        user_defaults.install_buttons(self, self.tabs)
 
     def _apply_user_defaults(self) -> None:
         try:
@@ -3809,10 +3923,20 @@ class OperationDialog(QtWidgets.QDialog):
                 self.speed_mode_combo.blockSignals(True)
                 self.speed_mode_combo.setCurrentIndex(idx)
                 self.speed_mode_combo.blockSignals(False)
+        if rule == "choice":
+            # Fresamento (padrão Fusion): RPM e Vc visíveis e ligados; sai G97 com RPM.
+            idx = self.speed_mode_combo.findData("rpm")
+            if idx >= 0 and self.speed_mode_combo.currentIndex() != idx:
+                # Operação antiga em modo Vc: preserva a Vc convertendo para RPM.
+                if float(self.surface_speed_spin.value()) > 1e-9:
+                    self._sync_rpm_from_surface_speed()
+                self.speed_mode_combo.blockSignals(True)
+                self.speed_mode_combo.setCurrentIndex(idx)
+                self.speed_mode_combo.blockSignals(False)
         mode = str(self.speed_mode_combo.currentData() or "rpm")
-        show_mode = rule == "choice"
-        show_rpm = rule in ("rpm", "choice") and (rule != "choice" or mode == "rpm")
-        show_surface = rule in ("surface_speed", "choice") and (rule != "choice" or mode == "surface_speed")
+        show_mode = False
+        show_rpm = rule in ("rpm", "choice")
+        show_surface = rule in ("surface_speed", "choice")
         self._set_tool_row_visible(self.speed_mode_combo, show_mode)
         self._set_tool_row_visible(self.rpm_spin, show_rpm)
         self._set_tool_row_visible(self.surface_speed_spin, show_surface)
@@ -3859,10 +3983,17 @@ class OperationDialog(QtWidgets.QDialog):
         self._on_changed()
 
     def _on_surface_speed_changed(self, *_args: Any) -> None:
+        """Vc editada: recalcula a rotação (RPM = 1000·Vc/(π·Ø))."""
         if self._loading:
             return
-        if str(self.speed_mode_combo.currentData() or "rpm") == "surface_speed":
-            self._sync_rpm_from_surface_speed()
+        self._sync_rpm_from_surface_speed()
+        self._on_changed()
+
+    def _on_rpm_changed(self, *_args: Any) -> None:
+        """Rotação editada: recalcula a velocidade de corte."""
+        if self._loading:
+            return
+        self._sync_surface_speed_from_rpm()
 
     def _apply_tool_data_fields(self) -> bool:
         data = self._get_tool_data() or {}
@@ -4069,8 +4200,30 @@ class OperationDialog(QtWidgets.QDialog):
         self._stop_live_preview()
         self._clear_live_preview_objects()
 
+    def _preview_pump(self, token: int) -> Any:
+        """Callback de progresso da prévia: mantém a janela respondendo e aborta
+        a prévia se a seleção/parâmetros mudaram no meio do cálculo."""
+        state = {"t": 0.0}
+
+        def pump(_percent: int = 0, _message: str = "") -> None:
+            from .toolpath import GenerationCancelled
+            now = time.monotonic()
+            if now - state["t"] >= 0.08:
+                state["t"] = now
+                try:
+                    QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents)
+                except Exception:
+                    pass
+            if token != self._live_preview_token or not self.isVisible():
+                raise GenerationCancelled("Prévia substituída por outra mais nova.")
+        return pump
+
     def _update_live_preview(self) -> None:
         if self._loading or self._op is not None or not self.isVisible():
+            return
+        if getattr(self, "_live_preview_busy", False):
+            # Já há uma prévia calculando: tenta de novo quando ela terminar.
+            self._live_preview_timer.start()
             return
         token = self._live_preview_token
         kind = self._kind()
@@ -4095,10 +4248,21 @@ class OperationDialog(QtWidgets.QDialog):
         temp = _PreviewOperation(self._doc, kind, setup_obj, tool_obj, params,
                                  copy.deepcopy(self._geometry) if isinstance(self._geometry, dict) else {},
                                  self.name_edit.text().strip() or "Prévia", self._family)
+        from . import toolpath as _tpmod
+        self._live_preview_busy = True
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.BusyCursor)
         try:
+            _tpmod.set_progress_callback(self._preview_pump(token))
             result = generate_operation(temp)
         except Exception as exc:
             result = {"ok": False, "error": str(exc)}
+        finally:
+            try:
+                _tpmod.set_progress_callback(None)
+            except Exception:
+                pass
+            QtWidgets.QApplication.restoreOverrideCursor()
+            self._live_preview_busy = False
         if token != self._live_preview_token or self._op is not None or not self.isVisible():
             return
         if not result.get("ok") or not result.get("moves"):
@@ -4121,6 +4285,20 @@ class OperationDialog(QtWidgets.QDialog):
             )
         except Exception:
             pass
+
+    def _on_feed_rate_edited(self, value: float) -> None:
+        """Usuário digitou o avanço em mm/min: recalcula o avanço por dente."""
+        if self._loading:
+            return
+        tool_data = self._get_tool_data()
+        rpm_eff = op.effective_rpm(self._collect_params(), tool_data)
+        try:
+            flutes = max(1, int((tool_data or {}).get("flutes", 1) or 1))
+        except Exception:
+            flutes = 1
+        if rpm_eff <= 0:
+            return
+        self.fz_spin.setValue(max(0.0, float(value)) / float(rpm_eff * flutes))
 
     def _on_changed(self, *_args: Any) -> None:
         if self._loading:
@@ -4177,8 +4355,19 @@ class OperationDialog(QtWidgets.QDialog):
             self.tool_card.setText("Nenhuma ferramenta selecionada. Use “Inserir ferramenta…” para abrir o gerenciador.")
             self.apply_tool_btn.setEnabled(False)
 
+        rpm_eff = op.effective_rpm(params, tool_data)
+        try:
+            flutes = max(1, int((tool_data or {}).get("flutes", 1) or 1))
+        except Exception:
+            flutes = 1
+        fz_val = float(params.get("cutting", {}).get("feed_per_tooth", 0.0) or 0.0)
+        self.feed_rate_spin.blockSignals(True)
+        self.feed_rate_spin.setValue(round(float(summary["feed_rate"])))
+        self.feed_rate_spin.blockSignals(False)
+        self.feed_rate_spin.setEnabled(rpm_eff > 0)
         self.feed_rate_label.setText(
-            f"{summary['feed_rate']:.0f} mm/min" if summary["feed_rate"] > 0 else "— (informe rotação, canais e avanço)"
+            f"Vf = {fz_val:.4g} mm/dente × {flutes} canais × {rpm_eff} rpm = {summary['feed_rate']:.0f} mm/min"
+            if summary["feed_rate"] > 0 else "— (informe rotação, canais e avanço por dente)"
         )
         self.passes_count_label.setText(
             f"{summary['passes']} passe(s) · profundidade total {summary['total_depth']:.2f} mm"
@@ -4459,6 +4648,12 @@ class OperationDialog(QtWidgets.QDialog):
         for idx, ref in enumerate(self._contour_refs()):
             target, ok = self._ref_display_text(ref)
             prefix_txt = "Pocket / Contour" if kind == "mill_adaptive" else "Principal"
+            if kind == "mill_adaptive":
+                found = self._adaptive_side_of_ref(ref)
+                if found is not None:
+                    gi, side = found
+                    prefix_txt = f"Pocket / Contour {gi + 1}"
+                    target = f"{target}  —  {op.BOUNDARY_SIDES.get(side, side)}"
             item = QtWidgets.QListWidgetItem(f"{prefix_txt}: {target}")
             if not ok:
                 item.setForeground(QtGui.QColor("#C0273A"))
@@ -4517,7 +4712,8 @@ class OperationDialog(QtWidgets.QDialog):
         refs = self._extra_group_refs("check")
         for idx, ref in enumerate(refs):
             target, ok = self._ref_display_text(ref)
-            item = QtWidgets.QListWidgetItem(f"Check: {target}")
+            side = CHECK_SIDE_LABELS.get(self._check_side_of_ref(ref), "")
+            item = QtWidgets.QListWidgetItem(f"Check: {target}  —  {side}")
             if not ok:
                 item.setForeground(QtGui.QColor("#C0273A"))
             item.setData(QtCore.Qt.UserRole, ("check", idx, [ref[0], ref[1]]))
@@ -4624,7 +4820,8 @@ class OperationDialog(QtWidgets.QDialog):
         is_lathe_thread = kind == "lathe_thread"
         gform = getattr(self, "_geometry_form", None)
         for attr, visible in (("side_combo", is_contour_like or is_wire),
-                              ("boundary_side_combo", is_pocket or is_adaptive),
+                              # Adaptive: lado por contorno (na seleção), sem combo global.
+                              ("boundary_side_combo", is_pocket),
                               ("direction_combo", is_contour_like or is_pocket or is_circle or is_wire
                                or is_3d_parallel or is_3d_waterline or is_3d_horizontal or is_3d_scallop or is_3d_rest),
                               ("compensation_combo", is_contour_like),
@@ -4694,6 +4891,8 @@ class OperationDialog(QtWidgets.QDialog):
         for attr in ("pre_drill_entry_check", "pre_drill_depth_spin"):
             self._set_row_visible(pform, getattr(self, attr, None),
                                   is_contour_like or is_pocket or is_adaptive)
+        for attr in ("chamfer_width_spin", "chamfer_tip_offset_spin"):
+            self._set_row_visible(pform, getattr(self, attr, None), kind == "mill_chamfer_2d")
         for attr in ("taper_angle_spin", "tabs_check", "tab_mode_combo", "tab_count_spin",
                      "tab_positions_edit", "tab_width_spin", "tab_height_spin", "tab_angle_spin",
                      "tab_shape_combo"):
@@ -4739,9 +4938,11 @@ class OperationDialog(QtWidgets.QDialog):
         for group in (getattr(self, "_lead_in_group", None), getattr(self, "_lead_out_group", None)):
             if group is not None:
                 group.setVisible(lead_visible)
-        for group in (getattr(self, "_retract_group", None), getattr(self, "_link_feed_group", None)):
-            if group is not None:
-                group.setVisible(not (is_lathe or is_wire))
+        retract_group = getattr(self, "_retract_group", None)
+        if retract_group is not None:
+            retract_group.setVisible(not (is_lathe or is_wire))
+        for w in getattr(self, "_link_feed_widgets", ()):
+            self._set_tool_row_visible(w, not (is_lathe or is_wire))
         if hasattr(self, "_points_group"):
             self._points_group.setVisible(is_contour_like or is_drill)
             self._points_group.setTitle(
@@ -5132,7 +5333,7 @@ class OperationDialog(QtWidgets.QDialog):
         if chain_mode == "open":
             contour_data["chain_mode"] = "open"
         self._geometry["contour"] = contour_data
-        self._geometry.pop("adaptive_contours", None)
+        self._normalize_adaptive_contours()
         self._refresh_geometry_list()
         self._on_changed()
 
@@ -5215,32 +5416,127 @@ class OperationDialog(QtWidgets.QDialog):
             return
         try:
             if self._live_multi_contour:
-                pending_refs = self._expand_adaptive_selection(self._live_refs)
-                pending_groups = self._adaptive_contour_groups(pending_refs)
-                pending_labels = [self._adaptive_group_label(group) for group in pending_groups]
-                item_label = "geometria" if self._live_group == "check" else "contorno"
+                with_sides = self._live_group_has_sides()
                 mini.set_items(
                     [self._adaptive_group_label(item["refs"]) for item in self._live_contour_groups],
-                    " · ".join(pending_labels),
+                    "",
                     pending_label="Seleção atual",
+                    sides=[item.get("side") for item in self._live_contour_groups]
+                    if with_sides else None,
+                    on_side_changed=self._on_live_contour_side_changed if with_sides else None,
+                    side_labels=CHECK_SIDE_LABELS if self._live_group == "check" else None,
                 )
-                count = len(self._live_contour_groups)
-                pending_can_finish = (
-                    bool(pending_groups)
-                    and not (
-                        self._kind() == "mill_adaptive"
-                        and self._live_group == "primary"
-                    )
-                )
-                mini.set_state(
-                    count,
-                    count_text=f"{count} {item_label}(s)",
-                    can_accept=bool(count or pending_can_finish),
-                )
+                self._update_live_buttons()
             else:
                 mini.set_state(len(self._live_refs))
         except Exception:
             pass
+
+    # ---------------------------------------------------- lado por contorno
+    def _live_group_has_sides(self) -> bool:
+        group = str(getattr(self, "_live_group", ""))
+        if group == "check":
+            return True  # evitar dentro / evitar fora
+        return self._kind() == "mill_adaptive" and group == "primary"
+
+    def _check_side_groups(self) -> list[dict[str, Any]]:
+        """Geometrias a evitar com o lado (evitar dentro/fora), coerentes com as refs."""
+        refs = [[str(r[0]), str(r[1])] for r in self._extra_group_refs("check")
+                if isinstance(r, (list, tuple)) and len(r) == 2]
+        block = self._geometry.get("check") if isinstance(self._geometry, dict) else None
+        saved = block.get("groups") if isinstance(block, dict) else None
+        present = {tuple(r) for r in refs}
+        groups: list[dict[str, Any]] = []
+        used: set[tuple[str, str]] = set()
+        for item in saved if isinstance(saved, list) else []:
+            if not isinstance(item, dict):
+                continue
+            grefs = [[str(r[0]), str(r[1])] for r in item.get("refs") or []
+                     if isinstance(r, (list, tuple)) and len(r) == 2
+                     and tuple(map(str, r)) in present and tuple(map(str, r)) not in used]
+            if grefs:
+                side = str(item.get("side") or "inside")
+                groups.append({"refs": grefs, "side": side if side in ("inside", "outside") else "inside"})
+                used.update(tuple(r) for r in grefs)
+        remaining = [r for r in refs if tuple(r) not in used]
+        for group in self._adaptive_contour_groups(remaining):
+            groups.append({"refs": group, "side": "inside"})
+        return groups
+
+    def _check_side_of_ref(self, ref: list[str]) -> str:
+        block = self._geometry.get("check") if isinstance(self._geometry, dict) else None
+        for item in (block.get("groups") if isinstance(block, dict) else None) or []:
+            if isinstance(item, dict) and [str(ref[0]), str(ref[1])] in [
+                [str(r[0]), str(r[1])] for r in item.get("refs") or []
+            ]:
+                return str(item.get("side") or "inside")
+        return "inside"
+
+    def _default_boundary_side(self) -> str:
+        try:
+            side = str(self.boundary_side_combo.currentData() or "inside")
+        except Exception:
+            side = "inside"
+        return side if side in ("inside", "outside") else "inside"
+
+    def _adaptive_side_groups(self) -> list[dict[str, Any]]:
+        """Contornos do Adaptive com o lado de cada um, coerentes com a geometria.
+
+        Mantém o lado dos contornos que continuam selecionados, descarta os que
+        saíram e dá o lado padrão ("Lado da área usinada") aos novos.
+        """
+        geo = self._geometry if isinstance(self._geometry, dict) else {}
+        refs = [[str(r[0]), str(r[1])] for r in self._contour_refs()
+                if isinstance(r, (list, tuple)) and len(r) == 2]
+        present = {tuple(r) for r in refs}
+        groups: list[dict[str, Any]] = []
+        used: set[tuple[str, str]] = set()
+        saved = geo.get("adaptive_contours")
+        for item in saved if isinstance(saved, list) else []:
+            if not isinstance(item, dict):
+                continue
+            grefs = [[str(r[0]), str(r[1])] for r in item.get("refs") or []
+                     if isinstance(r, (list, tuple)) and len(r) == 2
+                     and tuple(map(str, r)) in present and tuple(map(str, r)) not in used]
+            if not grefs:
+                continue
+            side = str(item.get("side") or "inside")
+            groups.append({"refs": grefs, "side": side if side in ("inside", "outside") else "inside"})
+            used.update(tuple(r) for r in grefs)
+        remaining = [r for r in refs if tuple(r) not in used]
+        default = self._default_boundary_side()
+        for group in self._adaptive_contour_groups(remaining):
+            groups.append({"refs": group, "side": default})
+        return groups
+
+    def _normalize_adaptive_contours(self) -> None:
+        """Grava ``adaptive_contours`` (refs + lado) a partir da geometria atual."""
+        if not isinstance(self._geometry, dict):
+            return
+        if self._kind() != "mill_adaptive":
+            self._geometry.pop("adaptive_contours", None)
+            return
+        groups = self._adaptive_side_groups()
+        if groups:
+            self._geometry["adaptive_contours"] = groups
+        else:
+            self._geometry.pop("adaptive_contours", None)
+
+    def _adaptive_side_of_ref(self, ref: list[str]) -> tuple[int, str] | None:
+        saved = self._geometry.get("adaptive_contours") if isinstance(self._geometry, dict) else None
+        for gi, item in enumerate(saved if isinstance(saved, list) else []):
+            if isinstance(item, dict) and [str(ref[0]), str(ref[1])] in [
+                [str(r[0]), str(r[1])] for r in item.get("refs") or []
+            ]:
+                return gi, str(item.get("side") or "inside")
+        return None
+
+    def _on_live_contour_side_changed(self, index: int, side: str) -> None:
+        if not 0 <= int(index) < len(self._live_contour_groups):
+            return
+        self._live_contour_groups[int(index)]["side"] = side if side in ("inside", "outside") else "inside"
+        self._apply_live_preview_refs(self._adaptive_live_refs(include_current=False))
+        self._update_live_buttons()
 
     def _expand_adaptive_selection(self, refs: list[Any]) -> list[list[str]]:
         clean = [[str(r[0]), str(r[1])] for r in refs or []
@@ -5339,6 +5635,11 @@ class OperationDialog(QtWidgets.QDialog):
                     if detected:
                         effective = [[str(r[0]), str(r[1])] for r in detected]
             self._geometry[group] = {"refs": effective, "auto": bool(auto and group == "wall_geometry")}
+            if group == "check" and getattr(self, "_live_selecting", False) and self._live_multi_contour:
+                self._geometry[group]["groups"] = [
+                    {"refs": [list(r) for r in g["refs"]], "side": str(g.get("side") or "inside")}
+                    for g in self._live_contour_groups
+                ]
             self._refresh_geometry_list()
             self._update_geometry_info()
             self._on_changed()
@@ -5385,7 +5686,12 @@ class OperationDialog(QtWidgets.QDialog):
             contour_data["chain_mode"] = "open"
         self._geometry["contour"] = contour_data
         if kind == "mill_adaptive" and self._live_group == "primary":
-            self._geometry.pop("adaptive_contours", None)
+            if getattr(self, "_live_selecting", False) and self._live_multi_contour:
+                self._geometry["adaptive_contours"] = [
+                    {"refs": [list(r) for r in g["refs"]], "side": str(g.get("side") or "inside")}
+                    for g in self._live_contour_groups
+                ]
+            self._normalize_adaptive_contours()
         if kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
             self._set_combo(self.boundary_mode_combo, "selection")
         self._refresh_geometry_list()
@@ -5423,8 +5729,16 @@ class OperationDialog(QtWidgets.QDialog):
         if self._live_multi_contour and self._live_highlight_refs:
             highlighted = {tuple(ref) for ref in self._live_highlight_refs}
             refs = [ref for ref in refs if tuple(ref) not in highlighted]
+        if self._live_multi_contour and not getattr(self, "_live_armed", False):
+            # Seleção ainda não armada: cliques no 3D não entram na lista.
+            self._live_refs = []
+            return
         if refs != self._live_refs:
             self._live_refs = [list(r) for r in refs]
+            if self._live_multi_contour and refs:
+                # Armado pelo "+ Adicionar": o clique vira o próximo item da lista.
+                self._add_live_contour()
+                return
             preview_refs = self._adaptive_live_refs() if self._live_multi_contour else refs
             self._apply_live_preview_refs(preview_refs)
             self._refresh_selection_mini_bar()
@@ -5449,6 +5763,53 @@ class OperationDialog(QtWidgets.QDialog):
             return
         self._apply_live_preview_refs(self._adaptive_live_refs(include_current=False))
 
+    def _live_missing_side(self) -> int | None:
+        """Índice do contorno que ainda não tem Dentro/Fora escolhido."""
+        if not self._live_group_has_sides():
+            return None
+        for i, item in enumerate(self._live_contour_groups):
+            if item.get("side") not in ("inside", "outside"):
+                return i
+        return None
+
+    def _arm_live_contour(self) -> None:
+        """Botão "+ Adicionar": o próximo clique no 3D entra na lista."""
+        if not self._live_selecting or not self._live_multi_contour:
+            return
+        missing = self._live_missing_side()
+        if missing is not None:
+            self._set_status(f"Escolha Dentro ou Fora do contorno {missing + 1} antes de adicionar outro.", "warn")
+            return
+        self._live_highlight_refs = []
+        try:
+            self._gui.Selection.clearSelection()
+        except Exception:
+            pass
+        self._live_refs = []
+        self._live_armed = True
+        noun = "a geometria" if self._live_group == "check" else "o contorno"
+        self._set_status(f"Clique no 3D para escolher {noun} (face, contorno de sketch ou linhas do Draft).", "info")
+        self._update_live_buttons()
+
+    def _update_live_buttons(self) -> None:
+        mini = getattr(self, "_selection_mini", None)
+        if mini is None or not self._live_multi_contour:
+            return
+        item_label = "geometria" if self._live_group == "check" else "contorno"
+        missing = self._live_missing_side()
+        count = len(self._live_contour_groups)
+        if getattr(self, "_live_armed", False):
+            mini.set_add_state(False, f"Clique no 3D para escolher o {item_label}…" if item_label == "contorno"
+                               else "Clique no 3D para escolher a geometria…")
+        elif missing is not None:
+            mini.set_add_state(False, f"+ Adicionar {item_label}",
+                               f"Escolha Dentro ou Fora do contorno {missing + 1} primeiro.")
+        else:
+            mini.set_add_state(True, f"+ Adicionar {item_label}",
+                               f"Ativa a seleção: o próximo clique no 3D entra na lista.")
+        mini.set_state(count, count_text=f"{count} {item_label}(s)",
+                       can_accept=bool(count) and missing is None and not getattr(self, "_live_armed", False))
+
     def _add_live_contour(self) -> None:
         if not self._live_selecting or not self._live_multi_contour:
             return
@@ -5465,7 +5826,10 @@ class OperationDialog(QtWidgets.QDialog):
         for group in pending:
             if any(tuple(ref) in known for ref in group):
                 continue
-            self._live_contour_groups.append({"refs": group})
+            entry: dict[str, Any] = {"refs": group}
+            if self._live_group_has_sides():
+                entry["side"] = None  # escolhido na linha antes do próximo
+            self._live_contour_groups.append(entry)
             known.update(tuple(ref) for ref in group)
             added += 1
         self._live_highlight_refs = []
@@ -5474,11 +5838,15 @@ class OperationDialog(QtWidgets.QDialog):
         except Exception:
             pass
         self._live_refs = []
+        if added:
+            self._live_armed = False
         self._apply_live_preview_refs(self._adaptive_live_refs(include_current=False))
         self._refresh_selection_mini_bar()
-        if added:
+        if added and self._live_group_has_sides():
+            self._set_status(f"Contorno {len(self._live_contour_groups)} adicionado: escolha Dentro ou Fora na linha.", "info")
+        elif added:
             noun = "geometria(s)" if self._live_group == "check" else "contorno(s)"
-            self._set_status(f"{added} {noun} adicionado(s). Selecione outro ou conclua.", "info")
+            self._set_status(f"{added} {noun} adicionado(s). Use + Adicionar para outro ou conclua.", "info")
         else:
             noun = "geometria" if self._live_group == "check" else "contorno"
             self._set_status(f"Essa {noun} já está na lista.", "warn")
@@ -5533,10 +5901,17 @@ class OperationDialog(QtWidgets.QDialog):
         )
         self._live_highlight_refs = []
         if self._live_multi_contour:
-            self._live_contour_groups = [
-                {"refs": group}
-                for group in self._adaptive_contour_groups(existing)
-            ]
+            if self._live_group_has_sides():
+                source = self._check_side_groups() if self._live_group == "check" else self._adaptive_side_groups()
+                self._live_contour_groups = [
+                    {"refs": [list(r) for r in g["refs"]], "side": g["side"]}
+                    for g in source
+                ]
+            else:
+                self._live_contour_groups = [
+                    {"refs": group}
+                    for group in self._adaptive_contour_groups(existing)
+                ]
             self._live_refs = []
             try:
                 self._gui.Selection.clearSelection()
@@ -5547,6 +5922,8 @@ class OperationDialog(QtWidgets.QDialog):
             self._preload_gui_selection(existing)
             self._live_refs = [list(r) for r in existing]
         self._live_backup_geometry = copy.deepcopy(self._live_backup_geometry)
+        # Fluxo passo a passo: com lista, nada fica ativo até "+ Adicionar".
+        self._live_armed = not self._live_multi_contour
         self._live_selecting = True
         self._live_orig_modality = self.windowModality()
         try:
@@ -5570,10 +5947,11 @@ class OperationDialog(QtWidgets.QDialog):
             title, hint,
             on_accept=lambda: self._finish_live_selection(apply=True),
             on_cancel=lambda: self._finish_live_selection(apply=False),
-            on_add_item=self._add_live_contour if self._live_multi_contour else None,
+            on_add_item=self._arm_live_contour if self._live_multi_contour else None,
             on_remove_item=self._remove_live_contour if self._live_multi_contour else None,
             on_item_selected=self._highlight_live_contour if self._live_multi_contour else None,
             item_label="geometria" if self._live_group == "check" else "contorno",
+            auto_add=False,
         )
         self._refresh_selection_mini_bar()
         try:
@@ -5597,8 +5975,21 @@ class OperationDialog(QtWidgets.QDialog):
         self._live_timer.stop()
         self._live_selecting = False
         multi_contour = self._live_multi_contour
+        self._live_contour_groups_done = None
         if multi_contour:
             refs = self._adaptive_live_refs()
+            if self._live_group_has_sides():
+                done = [
+                    {"refs": [list(r) for r in g["refs"]], "side": str(g.get("side") or "inside")}
+                    for g in self._live_contour_groups
+                ]
+                # Seleção pendente (não guardada com +) entra com o lado padrão.
+                pending = self._adaptive_contour_groups(self._expand_adaptive_selection(self._live_refs))
+                known = {tuple(r) for g in done for r in g["refs"]}
+                for grp in pending:
+                    if not any(tuple(r) in known for r in grp):
+                        done.append({"refs": grp, "side": self._default_boundary_side()})
+                self._live_contour_groups_done = done
         else:
             refs = [list(r) for r in self._live_refs]
         group = str(getattr(self, "_live_group", "primary") or "primary")
@@ -5638,8 +6029,17 @@ class OperationDialog(QtWidgets.QDialog):
                 group=(group if group in EXTRA_GEOMETRY_GROUPS or group == "stock_boundary" else "primary"),
                 chain_mode=chain,
             )
+            if group == "check" and isinstance(self._geometry, dict) and isinstance(self._geometry.get("check"), dict):
+                live_groups = getattr(self, "_live_contour_groups_done", None)
+                if live_groups is not None:
+                    self._geometry["check"]["groups"] = live_groups
+                self._refresh_geometry_list()
             if group == "primary" and self._kind() == "mill_adaptive" and isinstance(self._geometry, dict):
-                self._geometry.pop("adaptive_contours", None)
+                live_groups = getattr(self, "_live_contour_groups_done", None)
+                if live_groups is not None:
+                    self._geometry["adaptive_contours"] = live_groups
+                self._normalize_adaptive_contours()
+                self._refresh_geometry_list()
         elif not apply:
             self._geometry = copy.deepcopy(self._live_backup_geometry or self._geometry)
             self._refresh_geometry_list()
@@ -5981,6 +6381,10 @@ class OperationDialog(QtWidgets.QDialog):
                 dlg.raise_()
         except Exception:
             pass
+        now = time.monotonic()
+        if now - getattr(self, "_progress_pump_t", 0.0) < 0.05:
+            return
+        self._progress_pump_t = now
         try:
             if dlg.isVisible():
                 # Com o diálogo visível (modal), processa cliques para o botão
@@ -6073,7 +6477,10 @@ class OperationDialog(QtWidgets.QDialog):
                 self.created_operation = operation
             else:
                 operation = self._op
+                old_setup = getattr(operation, "Setup", None)
                 operation.Setup = setup_obj
+                if old_setup is not setup_obj:
+                    camdoc.refresh_setup_tree(old_setup, setup_obj)
                 operation.Tool = tool_obj
                 operation.Proxy.set_parameters(operation, params)
                 if name != operation.Label:

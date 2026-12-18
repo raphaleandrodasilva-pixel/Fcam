@@ -656,15 +656,14 @@ class SetupDialog(QtWidgets.QDialog):
     def _attach_user_defaults(self) -> None:
         scope = "setup"
         names = user_defaults.input_attribute_names(self, exclude=self._NO_USER_DEFAULT)
-        user_defaults.attach_attributes(self, names, scope)
+        user_defaults.register_attributes(self, names, scope)
         for key, widgets in self._setup_height_widgets.items():
-            try:
-                user_defaults.attach(
-                    [(f"height_{key}_from", widgets["from"]), (f"height_{key}_offset", widgets["offset"])],
-                    scope, anchor=widgets["offset"], owner=self,
-                )
-            except Exception:
-                pass
+            user_defaults.register(
+                self,
+                [(f"height_{key}_from", widgets["from"]), (f"height_{key}_offset", widgets["offset"])],
+                scope, anchor=widgets["offset"],
+            )
+        user_defaults.install_buttons(self, self.tabs)
 
     def _new_form(self) -> QtWidgets.QFormLayout:
         form = QtWidgets.QFormLayout()
