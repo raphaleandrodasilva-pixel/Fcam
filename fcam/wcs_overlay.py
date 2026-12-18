@@ -38,6 +38,19 @@ def _active_view_graph() -> tuple[Any, Any]:
         return None, None
 
 
+def remove_named_children(root: Any, name: str) -> None:
+    """Remove do grafo raiz todos os nós com este nome (inclui sobras de reload)."""
+    if root is None:
+        return
+    try:
+        for i in range(root.getNumChildren() - 1, -1, -1):
+            child = root.getChild(i)
+            if child is not None and child.getName().getString() == name:
+                root.removeChild(i)
+    except Exception:
+        pass
+
+
 def _remove_active() -> None:
     sep = _ACTIVE.get("sep")
     root = _ACTIVE.get("root")
@@ -46,6 +59,9 @@ def _remove_active() -> None:
             root.removeChild(sep)
         except Exception:
             pass
+    if root is None:
+        _view, root = _active_view_graph()
+    remove_named_children(root, "FcamWCSOverlay")
     _ACTIVE.update({"sep": None, "root": None, "setup": None})
 
 
@@ -81,7 +97,11 @@ def _add_axis(sep: Any, p0: tuple[float, float, float], p1: tuple[float, float, 
     p1h1 = (bx - px * r, by - py * r, bz - pz * r)
     p1h2 = (bx + qx * r, by + qy * r, bz + qz * r)
     p1h3 = (bx - qx * r, by - qy * r, bz - qz * r)
-    pts = [p0, (ax, ay, az), p1h0, (ax, ay, az), p1h1, (ax, ay, az), p1h2, (ax, ay, az), p1h3]
+    tip = (ax, ay, az)
+    # 5 segmentos independentes (haste + 4 riscos da ponta) = 10 pontos.
+    # Faltava o último ponto: o SoLineSet lia um vértice inexistente e
+    # desenhava uma linha longa "a mais" saindo da ponta.
+    pts = [p0, tip, p1h0, tip, p1h1, tip, p1h2, tip, p1h3, tip]
     sub = coin.SoSeparator()
     mat = coin.SoMaterial()
     mat.diffuseColor.setValue(float(color[0]), float(color[1]), float(color[2]))

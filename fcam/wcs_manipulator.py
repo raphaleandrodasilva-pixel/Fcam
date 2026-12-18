@@ -1,12 +1,10 @@
 """Manipulador dinâmico do WCS no viewport (estilo "WCS dinâmico" do NX).
 
 Alças desenhadas sobre a tríade do WCS:
-  - setas X/Y/Z (as próprias linhas da tríade): arrastar move a origem ao
-    longo daquele eixo, em passos de 1 mm;
-  - esferas entre dois eixos: arrastar gira o WCS em torno do terceiro eixo,
-    em passos de 15°;
-  - esfera laranja na origem: arrastar move a origem no plano da tela
-    (passos de 1 mm em cada eixo do WCS).
+  - setas X/Y/Z: arrastar move a origem ao longo daquele eixo;
+  - esferas nos arcos: arrastar gira o WCS em torno do terceiro eixo;
+  - esfera laranja na origem: arrastar move a origem no plano da tela.
+Os incrementos (mm e graus) vêm de ``get_state`` e são ajustáveis no editor.
 
 O manipulador não grava nada no documento: ele chama ``on_change(origin_offset,
 rotation)`` e o diálogo do WCS atualiza os campos (OK grava, Cancelar descarta).
@@ -51,7 +49,8 @@ class WcsManipulator:
 
     def __init__(self, get_state: Callable[[], dict[str, Any]],
                  on_change: Callable[[Any, Any], None]) -> None:
-        # get_state() -> {"base": Vector, "offset": Vector, "rotation": Rotation, "length": float}
+        # get_state() -> {"base": Vector, "offset": Vector, "rotation": Rotation, "length": float,
+        #                 "step_mm": float, "step_deg": float}  (passo 0 = livre)
         #   origem no mundo = base + offset
         self._get_state = get_state
         self._on_change = on_change
@@ -127,6 +126,9 @@ class WcsManipulator:
             except Exception:
                 pass
         self._sep = None
+        if self._root is not None:
+            from .wcs_overlay import remove_named_children
+            remove_named_children(self._root, "FcamWCSManipulator")
 
     def refresh(self) -> None:
         """Redesenha as alças na posição/rotação atuais do WCS."""
@@ -226,7 +228,30 @@ class WcsManipulator:
             sub.addChild(txt)
             sep.addChild(sub)
 
+        def shaft(axis: str) -> None:
+            vec = fr["axes"][axis]
+            p0 = fr["origin"]
+            p1 = fr["origin"] + vec * fr["length"]
+            sub = coin.SoSeparator()
+            mat = coin.SoMaterial()
+            col = _AXIS_COLORS[axis]
+            mat.diffuseColor.setValue(*col)
+            mat.emissiveColor.setValue(col[0] * 0.5, col[1] * 0.5, col[2] * 0.5)
+            sub.addChild(mat)
+            ds = coin.SoDrawStyle()
+            ds.lineWidth.setValue(3.0)
+            sub.addChild(ds)
+            co = coin.SoCoordinate3()
+            co.point.setValues(0, 2, [(float(p0.x), float(p0.y), float(p0.z)),
+                                      (float(p1.x), float(p1.y), float(p1.z))])
+            sub.addChild(co)
+            ls = coin.SoLineSet()
+            ls.numVertices.setValue(2)
+            sub.addChild(ls)
+            sep.addChild(sub)
+
         for axis in ("x", "y", "z"):
+            shaft(axis)
             arc(axis)
             cone(axis)
             label(axis)
@@ -349,6 +374,8 @@ class WcsManipulator:
             "offset": App.Vector(st["offset"]),
             "rotation": App.Rotation(st["rotation"]),
             "axes": {k: App.Vector(v) for k, v in fr["axes"].items()},
+            "step_mm": float(st.get("step_mm", TRANSLATE_STEP) or 0.0),
+            "step_deg": float(st.get("step_deg", ROTATE_STEP) or 0.0),
         }
         kind, axis = handle[0], handle[1:]
         if kind == "t":
@@ -387,7 +414,7 @@ class WcsManipulator:
             s = self._closest_on_axis(drag["origin"], a, p, d)
             if s is None:
                 return
-            offset = drag["offset"] + a * _snap(s - drag["s0"], TRANSLATE_STEP)
+            offset = drag["offset"] + a * _snap(s - drag["s0"], drag["step_mm"])
         elif kind == "r":
             c = drag["axes"][axis]
             hit = self._plane_hit(drag["origin"], c, p, d)
@@ -397,7 +424,7 @@ class WcsManipulator:
             if v0.Length < 1e-9 or v1.Length < 1e-9:
                 return
             ang = math.degrees(math.atan2(c.dot(v0.cross(v1)), v0.dot(v1)))
-            ang = _snap(ang, ROTATE_STEP)
+            ang = _snap(ang, drag["step_deg"])
             rotation = App.Rotation(c, ang).multiply(drag["rotation"])
         else:
             hit = self._plane_hit(drag["origin"], drag["n"], p, d)
@@ -408,7 +435,7 @@ class WcsManipulator:
             snapped = App.Vector(0, 0, 0)
             for k in ("x", "y", "z"):
                 a = drag["axes"][k]
-                snapped = snapped + a * _snap(delta.dot(a), TRANSLATE_STEP)
+                snapped = snapped + a * _snap(delta.dot(a), drag["step_mm"])
             offset = drag["offset"] + snapped
         last = drag.get("last")
         key = (round(offset.x, 6), round(offset.y, 6), round(offset.z, 6), tuple(round(q, 9) for q in rotation.Q))

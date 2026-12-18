@@ -22,6 +22,23 @@ from .program_settings import WCS_CHOICES
 from .tool_manager import app_style, apply_dark_palette
 
 
+_STEP_PARAMS = "User parameter:BaseApp/Preferences/Mod/Fcam/WCS"
+
+
+def _load_step(name: str, default: float) -> float:
+    try:
+        return float(App.ParamGet(_STEP_PARAMS).GetFloat(name, default))
+    except Exception:
+        return default
+
+
+def _save_step(name: str, value: float) -> None:
+    try:
+        App.ParamGet(_STEP_PARAMS).SetFloat(name, float(value))
+    except Exception:
+        pass
+
+
 class WcsDialog(QtWidgets.QDialog):
     def __init__(self, setup: Any, freecad_gui: Any | None = None, parent: Any | None = None):
         super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.WindowTitleHint | QtCore.Qt.WindowCloseButtonHint)
@@ -79,9 +96,26 @@ class WcsDialog(QtWidgets.QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
+        inc = QtWidgets.QWidget()
+        inc_row = QtWidgets.QHBoxLayout(inc)
+        inc_row.setContentsMargins(0, 0, 0, 0)
+        self.step_mm = self._spin(0, 1000, " mm")
+        self.step_mm.setValue(_load_step("StepMM", 1.0))
+        self.step_mm.setToolTip("Passo ao arrastar as setas ou a esfera laranja. 0 = livre.")
+        self.step_deg = self._spin(0, 180, "°")
+        self.step_deg.setValue(_load_step("StepDeg", 15.0))
+        self.step_deg.setToolTip("Passo ao arrastar as esferas de rotação. 0 = livre.")
+        inc_row.addWidget(QtWidgets.QLabel("Mover"))
+        inc_row.addWidget(self.step_mm, 1)
+        inc_row.addWidget(QtWidgets.QLabel("Girar"))
+        inc_row.addWidget(self.step_deg, 1)
+        self.step_mm.valueChanged.connect(lambda v: _save_step("StepMM", v))
+        self.step_deg.valueChanged.connect(lambda v: _save_step("StepDeg", v))
+        form.addRow("Incremento", inc)
+
         hint = QtWidgets.QLabel(
-            "Arraste no 3D: setas movem a origem (1 mm), esferas entre os eixos giram (15°), "
-            "esfera laranja move a origem no plano da tela."
+            "Arraste no 3D: setas movem a origem, esferas nos arcos giram, "
+            "esfera laranja move a origem no plano da tela (passos do Incremento; 0 = livre)."
         )
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
@@ -137,6 +171,8 @@ class WcsDialog(QtWidgets.QDialog):
             "offset": self._origin(),
             "rotation": self._rotation(),
             "length": max(8.0, min(30.0, max(dims) * 0.22)),  # mesmo tamanho da tríade
+            "step_mm": float(self.step_mm.value()),
+            "step_deg": float(self.step_deg.value()),
         }
 
     def _on_manipulated(self, offset: Any, rotation: Any) -> None:
@@ -182,14 +218,20 @@ class WcsDialog(QtWidgets.QDialog):
             def __getattr__(self, name: str) -> Any:
                 return overrides[name] if name in overrides else getattr(base, name)
 
+        manip = getattr(self, "_manipulator", None)
         try:
             from . import wcs_overlay
-            wcs_overlay.show_wcs(_Preview())
+            if manip is not None:
+                # O manipulador desenha eixos, cones e origem; a tríade simples
+                # por baixo duplicaria as linhas (pontas e cruz da origem).
+                wcs_overlay.hide_wcs()
+            else:
+                wcs_overlay.show_wcs(_Preview())
         except Exception:
             pass
-        if getattr(self, "_manipulator", None) is not None:
+        if manip is not None:
             try:
-                self._manipulator.refresh()
+                manip.refresh()
             except Exception:
                 pass
 
