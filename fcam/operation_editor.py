@@ -1366,6 +1366,7 @@ class OperationDialog(QtWidgets.QDialog):
         self._build_heights_tab()
         self._build_passes_tab()
         self._build_linking_tab()
+        self._wrap_tabs_in_scroll()
         body.addWidget(self.tabs, 1)
 
         right = QtWidgets.QWidget()
@@ -1414,6 +1415,29 @@ class OperationDialog(QtWidgets.QDialog):
         cancel_btn.clicked.connect(self.reject)
         footer.addWidget(cancel_btn)
         root.addLayout(footer)
+
+    def _wrap_tabs_in_scroll(self) -> None:
+        """Coloca as abas sem rolagem dentro de um QScrollArea.
+
+        Sem isso, quando o painel é mais baixo que o formulário, o Qt comprime
+        as linhas e os campos/checkboxes ficam sobrepostos (aba Passes).
+        """
+        current = self.tabs.currentIndex()
+        for i in range(self.tabs.count()):
+            page = self.tabs.widget(i)
+            if isinstance(page, QtWidgets.QScrollArea) or page.findChild(QtWidgets.QScrollArea) is not None:
+                continue
+            text = self.tabs.tabText(i)
+            icon = self.tabs.tabIcon(i)
+            self.tabs.removeTab(i)
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+            scroll.setWidget(page)
+            self.tabs.insertTab(i, scroll, icon, text)
+        self.tabs.setCurrentIndex(max(0, current))
 
     # ---------------------------------------------------------------- abas
     def _build_tool_tab(self) -> None:

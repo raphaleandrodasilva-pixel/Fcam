@@ -1017,17 +1017,33 @@ class ToolpathTest(unittest.TestCase):
         self.assertTrue(any(m["type"] == "link" for m in spiral_r["moves"]), spiral_r["moves"][:8])
         self.assertNotEqual(base_r["moves"], spiral_r["moves"])
         self.assertNotEqual(spiral_r["moves"], morph_r["moves"])
-        # Fronteira do bruto selecionada: contorno 20x12 (WCS) exclui o laço externo (24x14) e mantém o interno.
+        # Contorno do bruto (Fusion "Stock contours"): usina a interseção cavidade ∩ contorno.
+        # Contorno 20x12 (WCS) dentro da cavidade 30x20: o centro da ferramenta chega até o
+        # contorno (sem sobrar material) e nenhum laço é descartado.
         area = self.doc.addObject("Part::Feature", "BrutoCavidade")
         area.Shape = Part.makePlane(20.0, 12.0, App.Vector(20.0, 14.0, 10.0))
         self.doc.recompute()
         _, sb_r = make(extra_geom={"stock_boundary": {"refs": [["BrutoCavidade", "Face1"]]}})
         self.assertTrue(sb_r["ok"], sb_r.get("error"))
-        self.assertTrue(any("fora da fronteira do bruto" in w for w in sb_r["warnings"]), sb_r["warnings"])
-        for m in sb_r["moves"]:
-            if m["type"] in ("cut", "ramp", "plunge"):
-                self.assertTrue(-10.0 - 1e-3 <= m["x"] <= 10.0 + 1e-3, m)
-                self.assertTrue(-6.0 - 1e-3 <= m["y"] <= 6.0 + 1e-3, m)
+        self.assertFalse(any("omitido" in w for w in sb_r["warnings"]), sb_r["warnings"])
+        cuts = [m for m in sb_r["moves"] if m["type"] in ("cut", "ramp", "plunge")]
+        for m in cuts:
+            self.assertTrue(-10.0 - 1e-3 <= m["x"] <= 10.0 + 1e-3, m)
+            self.assertTrue(-6.0 - 1e-3 <= m["y"] <= 6.0 + 1e-3, m)
+        self.assertAlmostEqual(max(m["x"] for m in cuts), 10.0, places=2)
+        self.assertAlmostEqual(min(m["y"] for m in cuts), -6.0, places=2)
+        # Contorno do bruto cruzando a parede da cavidade (x de 0 a 25 no WCS, além da parede x=15):
+        # do lado da parede a ferramenta respeita a parede (x <= 12); do lado aberto vai até x=0.
+        area2 = self.doc.addObject("Part::Feature", "BrutoCavidade2")
+        area2.Shape = Part.makePlane(25.0, 40.0, App.Vector(30.0, 0.0, 10.0))
+        self.doc.recompute()
+        _, sb2 = make(extra_geom={"stock_boundary": {"refs": [["BrutoCavidade2", "Face1"]]}})
+        self.assertTrue(sb2["ok"], sb2.get("error"))
+        cuts2 = [m for m in sb2["moves"] if m["type"] in ("cut", "ramp", "plunge")]
+        self.assertTrue(cuts2)
+        self.assertAlmostEqual(max(m["x"] for m in cuts2), 12.0, places=2)
+        self.assertAlmostEqual(min(m["x"] for m in cuts2), 0.0, places=2)
+        self.assertAlmostEqual(max(m["y"] for m in cuts2), 7.0, places=2)
 
         # Facear: ângulo do passe e extensão além do bruto.
         params = opp.default_parameters(tool6.Proxy.get_tool_data(tool6), tpv.stock_context_for_setup(self.setup))

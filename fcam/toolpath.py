@@ -893,6 +893,75 @@ def offset_contour(points: list[tuple[float, float]], offset: float) -> list[tup
     return _ccw(best)
 
 
+def _wire_loop_points(wire: Any) -> list[tuple[float, float]]:
+    """Pontos XY de um wire fechado, preservando vértices de arestas retas."""
+    pts: list[tuple[float, float]] = []
+    for edge in getattr(wire, "OrderedEdges", None) or wire.Edges:
+        curve = type(getattr(edge, "Curve", None)).__name__
+        if curve in ("Line", "LineSegment"):
+            raw = [edge.Vertexes[0].Point, edge.Vertexes[-1].Point]
+            if pts and (abs(raw[0].x - pts[-1][0]) > 1e-6 or abs(raw[0].y - pts[-1][1]) > 1e-6):
+                raw.reverse()
+        else:
+            raw = list(edge.discretize(Deflection=0.05))
+            if pts and len(raw) > 1:
+                d0 = (raw[0].x - pts[-1][0]) ** 2 + (raw[0].y - pts[-1][1]) ** 2
+                d1 = (raw[-1].x - pts[-1][0]) ** 2 + (raw[-1].y - pts[-1][1]) ** 2
+                if d1 < d0:
+                    raw.reverse()
+        pts.extend((float(p.x), float(p.y)) for p in raw)
+    return _clean_loop(pts)
+
+
+def intersect_region_with_stock_contour(boundary: list[tuple[float, float]],
+                                        islands: list[list[tuple[float, float]]],
+                                        stock_contour: list[tuple[float, float]],
+                                        grow: float) -> list[dict[str, Any]]:
+    """Fusion "Stock contours": material a remover = seleção ∩ contorno do bruto.
+
+    O contorno do bruto é expandido por ``grow`` (raio + sobremetal) para que,
+    no lado aberto, o centro da ferramenta chegue até o contorno; nos lados de
+    parede da cavidade a interseção mantém a parede original. Retorna uma lista
+    de regiões ``{"boundary", "islands"}`` (laços internos do resultado viram ilhas).
+    """
+    try:
+        import FreeCAD as App
+        import Part
+    except Exception as exc:  # pragma: no cover
+        raise ToolpathError(f"FreeCAD Part indisponível: {exc}") from exc
+
+    def face_of(loop: list[tuple[float, float]]) -> Any:
+        lp = _ccw(loop)
+        return Part.Face(Part.makePolygon([App.Vector(x, y, 0.0) for x, y in lp + [lp[0]]]))
+
+    pocket = face_of(boundary)
+    for isl in islands:
+        pocket = pocket.cut(face_of(isl))
+    stock_face = face_of(stock_contour)
+    if grow > 1e-9:
+        try:
+            stock_face = stock_face.makeOffset2D(float(grow), 2)
+        except Exception as exc:
+            raise ToolpathError(f"Não foi possível expandir o contorno do bruto: {exc}") from exc
+    common = pocket.common(stock_face)
+    regions: list[dict[str, Any]] = []
+    for face in getattr(common, "Faces", []) or []:
+        if float(face.Area) < 1e-6:
+            continue
+        outer = _wire_loop_points(face.OuterWire)
+        if len(outer) < 3:
+            continue
+        inner: list[list[tuple[float, float]]] = []
+        for w in face.Wires:
+            if w.isSame(face.OuterWire):
+                continue
+            pts = _wire_loop_points(w)
+            if len(pts) >= 3:
+                inner.append(pts)
+        regions.append({"boundary": _ccw(outer), "islands": inner})
+    return regions
+
+
 def _quad_bezier(p0: tuple[float, float], ctrl: tuple[float, float], p1: tuple[float, float], steps: int = 8) -> list[tuple[float, float]]:
     pts = []
     for i in range(steps + 1):
@@ -2946,6 +3015,23 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 stock_boundary_poly = candidates[0]
         except ToolpathError as exc:
             warnings.append(f"Fronteira do bruto selecionada não pôde ser lida: {exc}")
+    boundary_side_cfg = str(geometry_cfg.get("boundary_side", "inside") or "inside")
+    if stock_boundary_poly is not None and boundary_side_cfg != "outside":
+        # Fusion: contorno do bruto = onde há material; usina a interseção
+        # (recorta/abre a cavidade em vez de descartar laços).
+        clipped_regions: list[dict[str, Any]] = []
+        for region in regions:
+            for piece in intersect_region_with_stock_contour(
+                    list(region["boundary"]), [list(i) for i in region.get("islands", [])],
+                    stock_boundary_poly, clearance_margin):
+                new_region = dict(region)
+                new_region.update(piece)
+                clipped_regions.append(new_region)
+        if not clipped_regions:
+            raise ToolpathError("O contorno do bruto selecionado não cruza nenhuma cavidade selecionada.")
+        if len(clipped_regions) < len(regions):
+            warnings.append("Cavidade sem interseção com o contorno do bruto foi ignorada.")
+        regions = clipped_regions
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
@@ -3081,20 +3167,6 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 if best:
                     lp = lp[best:] + lp[:best]
             scheduled.append(lp)
-        if stock_boundary_poly is not None:
-            kept_loops = []
-            for lp in scheduled:
-                if all(_point_in_polygon(pt, stock_boundary_poly) for pt in lp):
-                    kept_loops.append(lp)
-                else:
-                    warnings.append(
-                        f"{prefix}: um laço ficou fora da fronteira do bruto selecionada e foi omitido."
-                    )
-            scheduled = kept_loops
-            if not scheduled:
-                raise ToolpathError(
-                    f"{prefix}: nenhum laço da cavidade ficou dentro da fronteira do bruto selecionada."
-                )
         target_bottom = _effective_bottom(top, floor_z, stock_axial, "cavidade")
         levels = _depth_levels(
             top, target_bottom, multiple, max_stepdown,

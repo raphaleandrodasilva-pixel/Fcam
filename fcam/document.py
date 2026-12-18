@@ -1298,6 +1298,18 @@ class FcamOperationViewProvider(_BaseViewProvider):
         super().attach(vobj)
 
     def getIcon(self) -> str:
+        # Estilo Fusion: ícone do tipo da operação + selo de estado no canto.
+        try:
+            obj = getattr(self, "Object", None)
+            kind_icon = operations.op_icon_name(getattr(obj, "Kind", "") if obj is not None else "")
+            status = self._status_icon()
+            badge = status if status.startswith("status_") else None
+            from .icons import badged_icon_path
+            path = badged_icon_path(kind_icon, badge)
+            if path:
+                return path
+        except Exception:
+            pass
         try:
             return icon_path(self._status_icon())
         except Exception:
@@ -1348,6 +1360,14 @@ class FcamOperationViewProvider(_BaseViewProvider):
         return self._open_editor()
 
     def updateData(self, fp: Any, prop: str) -> None:
+        # Atualiza o ícone (tipo + selo de estado) na árvore quando o estado muda.
+        if prop in ("Status", "Suppressed", "Kind"):
+            try:
+                vobj = getattr(fp, "ViewObject", None)
+                if vobj is not None:
+                    vobj.signalChangeIcon()
+            except Exception:
+                pass
         return None
 
     def detach(self, vobj: Any) -> None:
@@ -1392,9 +1412,33 @@ class FcamOperationViewProvider(_BaseViewProvider):
                 menu.removeAction(action)
         except Exception:
             pass
-        edit_action = menu.addAction("Editar operação")
+        def _icon(name: str) -> Any:
+            try:
+                return QtGui.QIcon(icon_path(name))
+            except Exception:
+                return QtGui.QIcon()
+
+        def _run(cmd: str) -> None:
+            try:
+                import FreeCADGui as _Gui
+                _Gui.Selection.clearSelection()
+                _Gui.Selection.addSelection(self.Object)
+                _Gui.runCommand(cmd, 0)
+            except Exception:
+                pass
+
+        # Bloco 1 (Fusion): Editar · Gerar · Simular · Pós-processar
+        edit_action = menu.addAction(_icon("fcam_operation"), "Editar operação")
         edit_action.setShortcut(QtGui.QKeySequence("Ctrl+E"))
         edit_action.triggered.connect(lambda _checked=False: self._open_editor())
+        regen_action = menu.addAction(_icon("status_ok"), "Regenerar trajetória")
+        regen_action.triggered.connect(lambda _checked=False: self._regenerate_operation())
+        sim_action = menu.addAction(_icon("simulate"), "Simular")
+        sim_action.triggered.connect(lambda _checked=False: _run("Fcam_Simulate"))
+        post_action = menu.addAction(_icon("tools_export"), "Pós-processar…")
+        post_action.triggered.connect(lambda _checked=False: _run("Fcam_PostFanuc"))
+        menu.addSeparator()
+        # Bloco 2: Duplicar · Derivar · Mover
         dup_action = menu.addAction("Duplicar operação")
         dup_action.setShortcut(QtGui.QKeySequence("Ctrl+D"))
         dup_action.triggered.connect(lambda _checked=False: self._duplicate_operation())
@@ -1423,13 +1467,6 @@ class FcamOperationViewProvider(_BaseViewProvider):
             down_action.triggered.connect(lambda _checked=False: self._move_order(1))
         except Exception:
             pass
-        log_action = menu.addAction("Ver log / avisos…")
-        log_action.triggered.connect(lambda _checked=False: self._show_operation_log())
-        regen_action = menu.addAction("Regenerar trajetória")
-        regen_action.triggered.connect(lambda _checked=False: self._regenerate_operation())
-        suppressed = bool(getattr(self.Object, "Suppressed", False)) if self.Object is not None else False
-        sup_action = menu.addAction("Reativar operação" if suppressed else "Suprimir operação")
-        sup_action.triggered.connect(lambda _checked=False: self._toggle_suppressed())
         # E4: mover para outro Setup compatível do mesmo trabalho.
         candidates: list[Any] = []
         try:
@@ -1461,7 +1498,16 @@ class FcamOperationViewProvider(_BaseViewProvider):
                     )
         except Exception:
             pass
-        delete_action = menu.addAction("Excluir operação")
+        menu.addSeparator()
+        # Bloco 3: Suprimir · Log
+        suppressed = bool(getattr(self.Object, "Suppressed", False)) if self.Object is not None else False
+        sup_action = menu.addAction(_icon("status_warning"),
+                                    "Reativar operação" if suppressed else "Suprimir operação")
+        sup_action.triggered.connect(lambda _checked=False: self._toggle_suppressed())
+        log_action = menu.addAction("Ver log / avisos…")
+        log_action.triggered.connect(lambda _checked=False: self._show_operation_log())
+        menu.addSeparator()
+        delete_action = menu.addAction(_icon("status_error"), "Excluir operação")
         delete_action.setShortcut(QtGui.QKeySequence("Delete"))
         delete_action.triggered.connect(lambda _checked=False: self._delete_operation())
         return True

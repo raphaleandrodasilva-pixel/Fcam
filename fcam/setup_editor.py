@@ -491,10 +491,11 @@ class SetupPreview(QtWidgets.QWidget):
 
         # ----------------------------------------------------- eixos WCS
         start, _ = proj(*origin)
+        wcs_axes = self._data.get("wcs_axes") or ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
         axes = (
-            ((1.0, 0.0, 0.0), "#E8573A", "X"),
-            ((0.0, 1.0, 0.0), "#1B9E63", "Y"),
-            ((0.0, 0.0, 1.0), "#0B84FF", "Z"),
+            (tuple(wcs_axes[0]), "#E8573A", "X"),
+            (tuple(wcs_axes[1]), "#1B9E63", "Y"),
+            (tuple(wcs_axes[2]), "#0B84FF", "Z"),
         )
         axis_len = 27.0
         for (ax, ay, az), color, label in axes:
@@ -1445,6 +1446,21 @@ class SetupDialog(QtWidgets.QDialog):
             if code == 2 and self._pending_pick:
                 _kind, key = self._pending_pick
                 self._pending_pick = None
+                if _kind in ("wcs_z", "wcs_x"):
+                    is_z = _kind == "wcs_z"
+                    res = pick_face_nonmodal(
+                        self._doc, self._gui, parent=None,
+                        title="Alinhar Z à face" if is_z else "Alinhar X à aresta",
+                        hint=("Clique na face cuja normal será o eixo Z do WCS e conclua." if is_z
+                              else "Clique na aresta que define a direção X do WCS e conclua."),
+                        element="Face" if is_z else "Edge",
+                    )
+                    if res:
+                        if is_z:
+                            self._align_wcs_z_to_face_ref(list(res["ref"]))
+                        else:
+                            self._align_wcs_x_to_edge_ref(list(res["ref"]))
+                    continue
                 parent = None
                 if self._gui is not None and hasattr(self._gui, "getMainWindow"):
                     try:
@@ -1541,6 +1557,17 @@ class SetupDialog(QtWidgets.QDialog):
             else:
                 widgets["z"].setText("Z = — mm")
 
+    def _wcs_axes_tuples(self) -> tuple[tuple[float, float, float], ...]:
+        try:
+            rot = self._wcs_rotation()
+            out = []
+            for v in (App.Vector(1, 0, 0), App.Vector(0, 1, 0), App.Vector(0, 0, 1)):
+                w = rot.multVec(v)
+                out.append((float(w.x), float(w.y), float(w.z)))
+            return tuple(out)
+        except Exception:
+            return ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+
     def _wcs_rotation(self) -> Any:
         return App.Rotation(float(self.wcs_rz.value()), float(self.wcs_ry.value()), float(self.wcs_rx.value()))
 
@@ -1552,7 +1579,17 @@ class SetupDialog(QtWidgets.QDialog):
             self._loading = False
         self._on_changed()
 
-    def _selected_face_normal_global(self) -> tuple[float, float, float] | None:
+    @staticmethod
+    def _element_from_ref(doc: Any, ref: Any) -> Any | None:
+        """Face/aresta em coordenadas globais (o Shape do objeto já inclui o Placement)."""
+        try:
+            obj = doc.getObject(str(ref[0]))
+            return obj.Shape.getElement(str(ref[1]))
+        except Exception:
+            return None
+
+    def _selected_ref(self, prefix: str) -> list[str] | None:
+        """Pré-seleção do viewport (feita antes de clicar no botão)."""
         try:
             import FreeCADGui as Gui  # type: ignore
             sel = Gui.Selection.getSelectionEx()
@@ -1560,91 +1597,82 @@ class SetupDialog(QtWidgets.QDialog):
             sel = []
         for item in sel or []:
             obj = getattr(item, "Object", None)
-            names = list(getattr(item, "SubElementNames", []) or [])
-            shape = getattr(obj, "Shape", None)
-            if obj is None or shape is None or not names:
-                continue
-            for name in names:
-                if not str(name).startswith("Face"):
-                    continue
-                try:
-                    idx = int(str(name)[4:]) - 1
-                    face = shape.Faces[idx]
-                    u0, u1, v0, v1 = face.ParameterRange
-                    n = face.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
-                    n = obj.Placement.Rotation.multVec(n)
-                    L = n.Length
-                    if L > 1e-9:
-                        return (float(n.x / L), float(n.y / L), float(n.z / L))
-                except Exception:
-                    continue
+            for name in list(getattr(item, "SubElementNames", []) or []):
+                if obj is not None and str(name).startswith(prefix):
+                    return [obj.Name, str(name)]
         return None
 
-    def _selected_edge_dir_global(self) -> tuple[float, float, float] | None:
-        try:
-            import FreeCADGui as Gui  # type: ignore
-            sel = Gui.Selection.getSelectionEx()
-        except Exception:
-            sel = []
-        for item in sel or []:
-            obj = getattr(item, "Object", None)
-            names = list(getattr(item, "SubElementNames", []) or [])
-            shape = getattr(obj, "Shape", None)
-            if obj is None or shape is None or not names:
-                continue
-            for name in names:
-                if not str(name).startswith("Edge"):
-                    continue
-                try:
-                    idx = int(str(name)[4:]) - 1
-                    edge = shape.Edges[idx]
-                    p0, p1 = edge.Vertexes[0].Point, edge.Vertexes[-1].Point
-                    d = p1 - p0
-                    d = obj.Placement.Rotation.multVec(d)
-                    L = d.Length
-                    if L > 1e-9:
-                        return (float(d.x / L), float(d.y / L), float(d.z / L))
-                except Exception:
-                    continue
+    def _request_pick(self, kind: str, prefix: str) -> list[str] | None:
+        """Usa a pré-seleção; senão pausa o diálogo modal para escolher no viewport."""
+        ref = self._selected_ref(prefix)
+        if ref is not None:
+            return ref
+        self._pending_pick = (kind, None)
+        self.done(2)
         return None
 
-    def _align_wcs_z_to_selected_face(self) -> None:
-        normal = self._selected_face_normal_global()
-        if normal is None:
-            QtWidgets.QMessageBox.information(
-                self, "Alinhar Z à face", "Selecione uma face no modelo (viewport) e tente novamente."
-            )
-            return
-        try:
-            rot = App.Rotation(App.Vector(0.0, 0.0, 1.0), App.Vector(*normal))
-            eu = rot.toEuler()
-            self._loading = True
-            try:
-                self.wcs_rz.setValue(float(eu[0])); self.wcs_ry.setValue(float(eu[1])); self.wcs_rx.setValue(float(eu[2]))
-            finally:
-                self._loading = False
-            self._on_changed()
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Alinhar Z à face", str(exc))
-
-    def _align_wcs_x_to_selected_edge(self) -> None:
-        direction = self._selected_edge_dir_global()
-        if direction is None:
-            QtWidgets.QMessageBox.information(
-                self, "Alinhar X à aresta", "Selecione uma aresta no modelo (viewport) e tente novamente."
-            )
-            return
-        ang = math.degrees(math.atan2(direction[1], direction[0]))
+    def _apply_wcs_axes(self, x_dir: Any, z_dir: Any) -> None:
+        rot = App.Rotation(x_dir, App.Vector(0.0, 0.0, 0.0), z_dir, "ZXY")
+        yaw, pitch, roll = rot.toEuler()
         self._loading = True
         try:
-            self.wcs_rx.setValue(0.0); self.wcs_ry.setValue(0.0); self.wcs_rz.setValue(ang)
+            self.wcs_rz.setValue(float(yaw)); self.wcs_ry.setValue(float(pitch)); self.wcs_rx.setValue(float(roll))
         finally:
             self._loading = False
         self._on_changed()
 
+    @staticmethod
+    def _project_on_plane(v: Any, n: Any) -> Any:
+        return v - n * v.dot(n)
+
+    def _align_wcs_z_to_selected_face(self) -> None:
+        ref = self._request_pick("wcs_z", "Face")
+        if ref is not None:
+            self._align_wcs_z_to_face_ref(ref)
+
+    def _align_wcs_z_to_face_ref(self, ref: list[str]) -> None:
+        face = self._element_from_ref(self._doc, ref)
+        try:
+            u0, u1, v0, v1 = face.ParameterRange
+            n = face.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
+            n.normalize()
+            # Mantém o X atual (projetado no plano da face); se degenerar, usa X ou Y globais.
+            cur_x = self._wcs_rotation().multVec(App.Vector(1.0, 0.0, 0.0))
+            x_dir = self._project_on_plane(cur_x, n)
+            for cand in (App.Vector(1.0, 0.0, 0.0), App.Vector(0.0, 1.0, 0.0)):
+                if x_dir.Length > 1e-6:
+                    break
+                x_dir = self._project_on_plane(cand, n)
+            x_dir.normalize()
+            self._apply_wcs_axes(x_dir, n)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Alinhar Z à face", f"Face inválida: {exc}")
+
+    def _align_wcs_x_to_selected_edge(self) -> None:
+        ref = self._request_pick("wcs_x", "Edge")
+        if ref is not None:
+            self._align_wcs_x_to_edge_ref(ref)
+
+    def _align_wcs_x_to_edge_ref(self, ref: list[str]) -> None:
+        edge = self._element_from_ref(self._doc, ref)
+        try:
+            d = edge.Vertexes[-1].Point - edge.Vertexes[0].Point
+            z_dir = self._wcs_rotation().multVec(App.Vector(0.0, 0.0, 1.0))
+            x_dir = self._project_on_plane(d, z_dir)
+            if x_dir.Length < 1e-6:
+                QtWidgets.QMessageBox.information(
+                    self, "Alinhar X à aresta",
+                    "A aresta é paralela ao eixo Z do WCS; escolha uma aresta no plano XY do WCS.")
+                return
+            x_dir.normalize()
+            self._apply_wcs_axes(x_dir, z_dir)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Alinhar X à aresta", f"Aresta inválida: {exc}")
+
     def _on_changed(self, *_args: Any) -> None:
         if self._loading:
             return
+        self._live_wcs_preview()
         stock = self._compute_stock()
         self._sync_origin_combo(stock)
         self._refresh_setup_heights(stock)
@@ -1657,6 +1685,7 @@ class SetupDialog(QtWidgets.QDialog):
             origin_key=self._origin_key,
             part_mesh=self._get_part_mesh(),
             relative_top=(float(self.top_offset_spin.value()) if stock.get("mode") == "RelativeBox" else None),
+            wcs_axes=self._wcs_axes_tuples(),
         )
         if stock.get("valid"):
             if stock["mode"] == "Cylinder":
@@ -1801,6 +1830,40 @@ class SetupDialog(QtWidgets.QDialog):
 
     def reject(self) -> None:
         super().reject()
+        # Cancelou: volta a tríade para o WCS salvo no Setup.
+        try:
+            from . import wcs_overlay
+            if self._setup is not None:
+                wcs_overlay.show_wcs(self._setup)
+            else:
+                wcs_overlay.hide_wcs()
+        except Exception:
+            pass
+
+    def _live_wcs_preview(self) -> None:
+        """Mostra no viewport a tríade com a origem/rotação que estão no diálogo."""
+        try:
+            from . import wcs_overlay
+        except Exception:
+            return
+        base = self._setup
+        overrides = {
+            "WCSOrigin": App.Vector(float(self.wcs_x.value()), float(self.wcs_y.value()), float(self.wcs_z.value())),
+            "WCSRotation": self._wcs_rotation(),
+        }
+
+        class _Preview:
+            def __getattr__(self, name: str) -> Any:
+                if name in overrides:
+                    return overrides[name]
+                if base is None:
+                    raise AttributeError(name)
+                return getattr(base, name)
+
+        try:
+            wcs_overlay.show_wcs(_Preview())
+        except Exception:
+            pass
 
 
 def new_setup_dialog(doc: Any, job: Any, *, default_model: Any | None = None,

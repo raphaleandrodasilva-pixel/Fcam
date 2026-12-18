@@ -89,11 +89,14 @@ class FacePickBar(QtWidgets.QDialog):
             if shape is None or getattr(obj, "Shape", None).isNull():
                 continue
             for sub in getattr(sel, "SubElementNames", []) or []:
-                if not str(sub).startswith("Face"):
+                if not str(sub).startswith(getattr(self, "_element", "Face")):
                     continue
                 try:
                     face = shape.getElement(str(sub))
-                    z = _face_z(face)
+                    try:
+                        z = _face_z(face)
+                    except Exception:
+                        z = 0.0
                     return {
                         "ref": [obj.Name, str(sub)],
                         "z": round(float(z), 4),
@@ -106,7 +109,7 @@ class FacePickBar(QtWidgets.QDialog):
     def _poll(self) -> None:
         res = self.selected_face()
         self.done_btn.setEnabled(res is not None)
-        self.info_label.setText(res["label"] if res else "Nenhuma face selecionada")
+        self.info_label.setText(res["label"] if res else ("Nenhuma face selecionada" if getattr(self, "_element", "Face") == "Face" else "Nenhuma aresta selecionada"))
 
     def _accept_if_face(self) -> None:
         res = self.selected_face()
@@ -128,7 +131,8 @@ class FacePickBar(QtWidgets.QDialog):
 
 
 def pick_face_nonmodal(doc: Any, freecad_gui: Any, parent: QtWidgets.QWidget | None = None,
-                       title: str = "Selecionar face", hint: str | None = None) -> dict[str, Any] | None:
+                       title: str = "Selecionar face", hint: str | None = None,
+                       element: str = "Face") -> dict[str, Any] | None:
     """Abre a barra e espera uma face sem bloquear o viewport. None = cancelado."""
     if freecad_gui is None or not hasattr(freecad_gui, "getMainWindow"):
         return None
@@ -142,6 +146,9 @@ def pick_face_nonmodal(doc: Any, freecad_gui: Any, parent: QtWidgets.QWidget | N
         kwargs["hint"] = hint
     kwargs["parent"] = None
     bar = FacePickBar(doc, **kwargs)
+    bar._element = str(element or "Face")
+    if bar._element != "Face":
+        bar.info_label.setText("Nenhuma aresta selecionada")
     loop = QtCore.QEventLoop()
     bar.finished.connect(loop.exit)
     bar.show()
