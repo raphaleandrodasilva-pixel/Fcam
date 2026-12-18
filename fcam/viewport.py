@@ -340,7 +340,14 @@ def _add_contour_indicator(doc: Any, group: Any, operation: Any, moves: list[dic
         aobj = doc.addObject("Part::Feature", "FcamPreviewArrows")
         aobj.Label = camdoc._unique_plain_label(doc, "Sentido de corte")
         aobj.Shape = ashape
-        _set_view_style(aobj, (1.0, 0.42, 0.0), 2.8)
+        try:
+            if not hasattr(aobj, "FcamInvertDirection"):
+                aobj.addProperty("App::PropertyBool", "FcamInvertDirection", "Fcam",
+                                 "Clique na seta no viewport para inverter o sentido do contorno")
+            aobj.FcamInvertDirection = True
+        except Exception:
+            pass
+        _set_view_style(aobj, (1.0, 0.42, 0.0), 3.4)
         group.addObject(aobj)
         created.append(aobj)
 

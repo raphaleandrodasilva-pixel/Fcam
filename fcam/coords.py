@@ -145,15 +145,20 @@ def validate_setup_frame(setup: Any) -> None:
         )
 
 
-def context_for_setup(setup: Any) -> dict[str, float]:
-    """Mesmo contrato de ``toolpath.stock_context_for_setup``, em um só lugar."""
-    validate_setup_frame(setup)
+def stock_definition_for_setup(setup: Any) -> dict[str, Any]:
+    """Define a geometria global do estoque (uma única fonte para UI, simulação e pós).
+
+    Coincide com as alturas de WCS de ``context_for_setup``: topo/base globais,
+    centro XY no centro da caixa do modelo e dimensões efetivas do Setup.
+    """
     height = float(getattr(setup, "StockHeight", 20.0)) if setup is not None else 20.0
+    length = float(getattr(setup, "StockLength", 100.0)) if setup is not None else 100.0
+    width = float(getattr(setup, "StockWidth", 100.0)) if setup is not None else 100.0
+    diameter = float(getattr(setup, "StockDiameter", 0.0) or 0.0) if setup is not None else 0.0
     mode = str(getattr(setup, "StockMode", "FixedBox") or "FixedBox") if setup is not None else "FixedBox"
-    wcs = getattr(setup, "WCSOrigin", None) if setup is not None else None
-    wcs_x = float(wcs.x) if wcs is not None else 0.0
-    wcs_y = float(wcs.y) if wcs is not None else 0.0
-    wcs_z = float(wcs.z) if wcs is not None else 0.0
+    stock_type = str(getattr(setup, "StockType", "Box") or "Box") if setup is not None else "Box"
+    if height <= 0.0:
+        height = 20.0
     model = getattr(setup, "Model", None) if setup is not None else None
     shape = getattr(model, "Shape", None) if model is not None else None
     cx = cy = 0.0
@@ -167,20 +172,49 @@ def context_for_setup(setup: Any) -> dict[str, float]:
         except Exception:
             valid = False
     if valid and box is not None:
-        cx = (box.XMin + box.XMax) / 2.0
-        cy = (box.YMin + box.YMax) / 2.0
+        cx = (float(box.XMin) + float(box.XMax)) / 2.0
+        cy = (float(box.YMin) + float(box.YMax)) / 2.0
         zmin, zmax = float(box.ZMin), float(box.ZMax)
-        zlen = zmax - zmin
+        zlen = max(0.0, zmax - zmin)
         if mode == "RelativeBox":
             top_offset = float(getattr(setup, "StockTopOffset", 0.0) or 0.0)
-            stock_top_model = zmax + top_offset
+            stock_top_global = zmax + top_offset
         else:
-            stock_top_model = (zmin + zmax) / 2.0 + height / 2.0
-        model_top_stock = zmax - stock_top_model
+            stock_top_global = (zmin + zmax) / 2.0 + height / 2.0
+        model_top_stock = zmax - stock_top_global
     else:
         zlen = height
-        stock_top_model = 0.0
+        stock_top_global = 0.0
         model_top_stock = 0.0
+    bottom_global = stock_top_global - height
+    cylinder = mode == "Cylinder" or stock_type == "Cylinder"
+    if cylinder and diameter <= 0.0:
+        diameter = max(length, width, 0.0)
+    return {
+        "mode": mode, "stock_type": stock_type, "cylinder": cylinder,
+        "model_valid": valid,
+        "center_x": cx, "center_y": cy,
+        "length": length, "width": width, "height": height, "diameter": diameter,
+        "zlen": zlen,
+        "stock_top_global": stock_top_global,
+        "stock_bottom_global": bottom_global,
+        "model_top_stock": model_top_stock,
+    }
+
+
+def context_for_setup(setup: Any) -> dict[str, float]:
+    """Mesmo contrato de ``toolpath.stock_context_for_setup``, em um só lugar."""
+    validate_setup_frame(setup)
+    d = stock_definition_for_setup(setup)
+    height = float(d["height"])
+    wcs = getattr(setup, "WCSOrigin", None) if setup is not None else None
+    wcs_x = float(wcs.x) if wcs is not None else 0.0
+    wcs_y = float(wcs.y) if wcs is not None else 0.0
+    wcs_z = float(wcs.z) if wcs is not None else 0.0
+    cx, cy = float(d["center_x"]), float(d["center_y"])
+    zlen = float(d["zlen"])
+    stock_top_model = float(d["stock_top_global"])
+    model_top_stock = float(d["model_top_stock"])
     origin_x = cx + wcs_x
     origin_y = cy + wcs_y
     origin_z = stock_top_model + wcs_z
@@ -198,6 +232,31 @@ def context_for_setup(setup: Any) -> dict[str, float]:
         "rotation": rot,
         "rotation_identity": is_identity_matrix(rot),
     }
+
+
+def stock_shape_for_setup(setup: Any, ctx: dict[str, float] | None = None) -> Any:
+    """Constrói o sólido do estoque global a partir da definição única do Setup."""
+    try:
+        import FreeCAD as App
+        import Part
+    except Exception:
+        return None
+    try:
+        d = stock_definition_for_setup(setup)
+        height = float(d["height"])
+        cx, cy = float(d["center_x"]), float(d["center_y"])
+        bottom = float(d["stock_bottom_global"])
+        if d["cylinder"]:
+            dia = float(d["diameter"]) or max(float(d["length"]), float(d["width"]))
+            if dia <= 0.0:
+                return None
+            return Part.makeCylinder(dia / 2.0, height, App.Vector(cx, cy, bottom))
+        length, width = float(d["length"]), float(d["width"])
+        if length <= 0.0 or width <= 0.0:
+            return None
+        return Part.makeBox(length, width, height, App.Vector(cx - length / 2.0, cy - width / 2.0, bottom))
+    except Exception:
+        return None
 
 
 def to_wcs_xy(x: float, y: float, ctx: dict[str, float]) -> tuple[float, float]:

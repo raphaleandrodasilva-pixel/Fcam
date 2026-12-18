@@ -33,36 +33,8 @@ def shape_mesh(shape: Any, tolerance: float = 0.5) -> tuple[list[tuple[float, fl
 
 
 def stock_shape_for_setup(setup: Any, ctx: dict[str, float] | None = None) -> Any | None:
-    try:
-        model = getattr(setup, "Model", None)
-        shape = getattr(model, "Shape", None) if model is not None else None
-        if shape is None or shape.isNull():
-            return None
-        box = shape.BoundBox
-        cx, cy = (box.XMin + box.XMax) / 2.0, (box.YMin + box.YMax) / 2.0
-        mode = str(getattr(setup, "StockMode", "FixedBox") or "FixedBox")
-        length = float(getattr(setup, "StockLength", box.XLength + 4.0) or box.XLength + 4.0)
-        width = float(getattr(setup, "StockWidth", box.YLength + 4.0) or box.YLength + 4.0)
-        height = float(getattr(setup, "StockHeight", box.ZLength + 2.0) or box.ZLength + 2.0)
-        if mode == "RelativeBox":
-            top = box.ZMax + float(getattr(setup, "StockTopOffset", 0.0) or 0.0)
-            bottom = box.ZMin - float(getattr(setup, "StockBottomOffset", 0.0) or 0.0)
-            length = box.XLength + 2.0 * float(getattr(setup, "StockSideOffset", 0.0) or 0.0)
-            width = box.YLength + 2.0 * float(getattr(setup, "StockSideOffset", 0.0) or 0.0)
-            height = max(0.1, top - bottom)
-        elif mode == "Cylinder" or str(getattr(setup, "StockType", "Box")) == "Cylinder":
-            top = (box.ZMin + box.ZMax) / 2.0 + height / 2.0
-        else:
-            top = (box.ZMin + box.ZMax) / 2.0 + height / 2.0
-        bottom = top - height
-        if mode == "Cylinder" or str(getattr(setup, "StockType", "Box")) == "Cylinder":
-            dia = float(getattr(setup, "StockDiameter", 0.0) or min(length, width) or 0.0)
-            if dia <= 0.0:
-                dia = max(length, width)
-            return Part.makeCylinder(dia / 2.0, height, App.Vector(cx, cy, bottom))
-        return Part.makeBox(length, width, height, App.Vector(cx - length / 2.0, cy - width / 2.0, bottom))
-    except Exception:
-        return None
+    from .. import coords as coord
+    return coord.stock_shape_for_setup(setup, ctx)
 
 
 def _rgba(color: tuple[float, float, float], transparency: float = 0.0) -> Any:

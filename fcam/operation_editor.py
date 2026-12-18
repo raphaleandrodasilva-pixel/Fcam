@@ -435,6 +435,12 @@ class ContourSelectionBar(QtWidgets.QDialog):
                 continue
             if getattr(obj, "Shape", None) is None:
                 continue
+            if (str(getattr(obj, "Name", "")).startswith("FcamPreview")
+                    or bool(getattr(obj, "FcamInvertDirection", False))):
+                continue
+            if (str(getattr(obj, "Name", "")).startswith("FcamPreview")
+                    or bool(getattr(obj, "FcamInvertDirection", False))):
+                continue
             type_id = str(getattr(obj, "TypeId", ""))
             subs = [str(s) for s in (getattr(sel, "SubElementNames", []) or [])]
             if type_id.startswith("Sketcher::"):
@@ -708,6 +714,60 @@ class _ContourDirectionWidget(QtWidgets.QWidget):
         super().mousePressEvent(event)
 
 
+class SelectionMiniBar(QtWidgets.QDialog):
+    """Mini-barra flutuante sobre o viewport durante a seleção (estilo Fusion)."""
+
+    def __init__(self, parent: Any, title: str, hint: str, *, on_accept: Any, on_cancel: Any,
+                 on_invert: Any):
+        super().__init__(parent, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint)
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+        self.setObjectName("FcamSelectionMiniBar")
+        self.setStyleSheet(
+            app_style() +
+            "QDialog#FcamSelectionMiniBar { background:#FFFFFF; border:1px solid #B8C6D6; border-radius:8px; }"
+        )
+        apply_dark_palette(self)
+        self.setFixedWidth(640)
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(12, 9, 12, 9)
+        root.setSpacing(5)
+        top = QtWidgets.QHBoxLayout()
+        top.setSpacing(8)
+        self.title_label = QtWidgets.QLabel(title)
+        self.title_label.setStyleSheet("font-weight:700; color:#14212F; font-size:13px;")
+        top.addWidget(self.title_label)
+        self.count_label = QtWidgets.QLabel("0 selecionado(s)")
+        self.count_label.setStyleSheet("color:#0B5FB8; font-weight:600; font-size:12px;")
+        top.addWidget(self.count_label)
+        top.addStretch(1)
+        self.invert_btn = QtWidgets.QPushButton("↻ horário")
+        self.invert_btn.setToolTip("Clique para inverter o sentido do contorno.")
+        self.invert_btn.clicked.connect(on_invert)
+        top.addWidget(self.invert_btn)
+        self.accept_btn = QtWidgets.QPushButton("Concluir seleção")
+        self.accept_btn.setObjectName("Primary")
+        self.accept_btn.setIcon(QtGui.QIcon(icon_path("status_ok")))
+        self.accept_btn.clicked.connect(on_accept)
+        top.addWidget(self.accept_btn)
+        self.cancel_btn = QtWidgets.QPushButton("Cancelar")
+        self.cancel_btn.clicked.connect(on_cancel)
+        top.addWidget(self.cancel_btn)
+        root.addLayout(top)
+        self.hint_label = QtWidgets.QLabel(hint)
+        self.hint_label.setObjectName("Muted")
+        self.hint_label.setWordWrap(True)
+        root.addWidget(self.hint_label)
+        style_all_combos(self)
+
+    def set_state(self, count: int, clockwise: bool, side_label: str, direction_label: str) -> None:
+        self.count_label.setText(f"{int(count)} selecionado(s)")
+        self.invert_btn.setText("↻ horário" if clockwise else "↺ anti-horário")
+        self.invert_btn.setToolTip(
+            f"Lado: {side_label} · Sentido: {direction_label}. Clique para inverter o sentido do contorno."
+        )
+        self.accept_btn.setEnabled(bool(count))
+
+
 class OperationDialog(QtWidgets.QDialog):
     """Cria ou edita uma operação de fresamento com prévia e validação ao vivo."""
 
@@ -743,17 +803,24 @@ class OperationDialog(QtWidgets.QDialog):
         self._auto_name = ""
         self._geometry: dict[str, Any] = {}
         self._selection_bar: Any | None = None
-        self._pending_select = False
-        self._in_exec = False
         self._select_target = "contour"
         self._live_selecting = False
         self._live_refs: list[list[str]] = []
         self._live_orig_modal = False
+        self._live_orig_modality = QtCore.Qt.NonModal
+        self._live_orig_geometry: Any | None = None
         self._live_backup_geometry: dict[str, Any] = {}
+        self._live_target = "contour"
+        self._live_group = "primary"
+        self._live_chain_mode: str | None = None
+        self._selection_mini: SelectionMiniBar | None = None
         self._live_timer = QtCore.QTimer(self)
         self._live_timer.setInterval(150)
         self._live_timer.timeout.connect(self._poll_live_selection)
-        self._pending_pick: Any | None = None
+        self._view_action_timer = QtCore.QTimer(self)
+        self._view_action_timer.setInterval(130)
+        self._view_action_timer.timeout.connect(self._poll_viewport_direction_action)
+        self._view_action_timer.start()
         self._point_widgets: dict[str, dict[str, Any]] = {}
         self._point_refs: dict[str, dict[str, Any]] = {}
         self._height_face_data: dict[str, dict[str, Any]] = {}
@@ -813,66 +880,26 @@ class OperationDialog(QtWidgets.QDialog):
         except Exception:
             pass
 
-    # ====================================================== ciclo modal + seleção
-    def exec_(self) -> int:
-        """Executa o painel de forma modal, liberando o viewport durante a seleção.
-
-        “Selecionar no modelo” fecha o painel com código 2; o wrapper abre a
-        barra de seleção não modal (o usuário gira/zoom/seleciona no viewport),
-        aplica a seleção e reabre este painel com os campos preservados.
-        """
-        self._in_exec = True
+    # ====================================================== seleção fluida
+    def _run_dialog_unblocked(self, fn: Any) -> Any:
+        """Executa um seletor não modal sem fechar o painel (temporariamente não modal)."""
+        old_modality = self.windowModality()
         try:
-            while True:
-                code = super().exec_()
-                if code == 2 and self._pending_select:
-                    self._pending_select = False
-                    result = self._run_contour_selection()
-                    if result is not None:
-                        self._apply_selection_options(result)
-                        self._apply_selected_contour_refs(
-                            result.get("refs") or [],
-                            group=str(result.get("group") or "primary"),
-                            chain_mode=str(result.get("selection_mode") or ""),
-                        )
-                    else:
-                        self._extra_replace_index = None
-                        self._extra_replace_group = None
-                    continue
-                if code == 2 and self._pending_pick:
-                    pick_kind, key = self._pending_pick
-                    self._pending_pick = None
-                    if pick_kind == "point":
-                        res = pick_point_nonmodal(
-                            self._doc, self._gui, parent=None,
-                            title="Ponto de entrada" if key == "entry" else "Ponto de saída",
-                            hint="Clique no ponto do modelo desejado (o ponto é convertido para coordenadas do WCS) e conclua.",
-                        )
-                        self._apply_point_pick(key, res)
-                    elif pick_kind == "lathe_trim":
-                        res = pick_point_nonmodal(
-                            self._doc, self._gui, parent=None,
-                            title="Início do trecho do perfil" if key == "start" else "Fim do trecho do perfil",
-                            hint="Clique no perfil do modelo no ponto de início/fim do trecho e conclua.",
-                        )
-                        self._apply_profile_trim_pick(key, res)
-                    elif pick_kind == "wire_sync":
-                        res = pick_point_nonmodal(
-                            self._doc, self._gui, parent=None,
-                            title="Ponto de sincronismo (4 eixos)",
-                            hint="Clique no ponto dos perfis que deve sincronizar o perfil superior e o inferior e conclua.",
-                        )
-                        self._apply_wire_sync_pick(res)
-                    else:
-                        res = pick_face_nonmodal(
-                            self._doc, self._gui, parent=None, title="Face para a altura",
-                            hint="Clique na face do modelo que define a altura (o Z da face é usado como referência) e conclua.",
-                        )
-                        self._apply_height_face_pick(key, res)
-                    continue
-                return code
+            self.setWindowModality(QtCore.Qt.NonModal)
+        except Exception:
+            pass
+        try:
+            return fn()
         finally:
-            self._in_exec = False
+            try:
+                self.setWindowModality(old_modality)
+            except Exception:
+                pass
+            try:
+                self.raise_()
+                self.activateWindow()
+            except Exception:
+                pass
 
     def _selection_bar_texts(self) -> tuple[str, str]:
         kind = self._kind()
@@ -980,12 +1007,10 @@ class OperationDialog(QtWidgets.QDialog):
         )
 
     def _pick_face_keep_open(self, key: str) -> None:
-        res = pick_face_nonmodal(
+        res = self._run_dialog_unblocked(lambda: pick_face_nonmodal(
             self._doc, self._gui, parent=None, title="Face para a altura",
             hint="Clique na face do modelo que define a altura (o Z da face é usado como referência) e conclua.",
-        )
-        self.raise_()
-        self.activateWindow()
+        ))
         self._apply_height_face_pick(key, res)
 
     def _apply_height_face_pick(self, key: str, res: dict[str, Any] | None) -> None:
@@ -1054,32 +1079,6 @@ class OperationDialog(QtWidgets.QDialog):
                 pass
         self._update_arrow_button()
         self._on_changed()
-
-    def _run_contour_selection(self) -> dict[str, Any] | None:
-        title, hint = self._selection_bar_texts()
-        opts = self._selection_options_snapshot()
-        grp = str(opts.get("group", "primary") or "primary")
-        if grp == "stock_boundary":
-            existing = self._stock_boundary_refs()
-        elif grp in EXTRA_GEOMETRY_GROUPS:
-            existing = self._extra_group_refs(grp)
-        else:
-            existing = self._selection_refs()
-        bar = ContourSelectionBar(
-            self._doc, existing, parent=None, freecad_gui=self._gui,
-            title=title, hint=hint, kind=self._kind(), options=opts,
-        )
-        loop = QtCore.QEventLoop()
-        bar.finished.connect(loop.exit)
-        bar.show()
-        bar.raise_()
-        bar.activateWindow()
-        if loop.exec_() != int(QtWidgets.QDialog.Accepted) and bar.result() != int(QtWidgets.QDialog.Accepted):
-            bar.deleteLater()
-            return None
-        result = bar.selected_result()
-        bar.deleteLater()
-        return result
 
     def _apply_selected_contour_refs(self, refs: list[Any], *, live: bool = False,
                                      group: str = "primary", chain_mode: str | None = None) -> None:
@@ -2343,17 +2342,11 @@ class OperationDialog(QtWidgets.QDialog):
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("A escolha de ponto no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
             return
-        if self.isModal() or getattr(self, "_in_exec", False):
-            self._pending_pick = ("point", which)
-            self.done(2)
-            return
-        res = pick_point_nonmodal(
+        res = self._run_dialog_unblocked(lambda: pick_point_nonmodal(
             self._doc, self._gui, parent=None,
             title="Ponto de entrada" if which == "entry" else "Ponto de saída",
             hint="Clique no ponto do modelo desejado (o ponto é convertido para coordenadas do WCS) e conclua.",
-        )
-        self.raise_()
-        self.activateWindow()
+        ))
         self._apply_point_pick(which, res)
 
     def _apply_point_pick(self, which: str, res: dict[str, Any] | None) -> None:
@@ -2648,6 +2641,12 @@ class OperationDialog(QtWidgets.QDialog):
             tools = [t for t in tools if self._tool_compatible(t)]
             selected_setup = job.ActiveSetup if job.ActiveSetup in setups else (setups[0] if setups else None)
             selected_tool = tools[-1] if tools else None
+            last_tool = str(getattr(job, "LastTool", "") or "")
+            if last_tool:
+                for candidate in tools:
+                    if candidate.Name == last_tool:
+                        selected_tool = candidate
+                        break
             self._populate_setups(selected_setup)
             self._populate_tools(selected_tool.Name if selected_tool is not None else None)
             self.kind_combo.blockSignals(True)
@@ -3004,11 +3003,6 @@ class OperationDialog(QtWidgets.QDialog):
             self._height_face_data.pop(key, None)
             self._set_height_face_text(widgets["from"], None)
             self._on_height_field_changed(key)
-            return
-        # Escolher/trocar a face: fecha o painel modal e abre o seletor no viewport.
-        if (self.isModal() or getattr(self, "_in_exec", False)) and self._gui is not None and hasattr(self._gui, "getMainWindow"):
-            self._pending_pick = ("op_height", key)
-            self.done(2)
             return
         if self._gui is not None and hasattr(self._gui, "getMainWindow"):
             self._pick_face_keep_open(key)
@@ -4120,6 +4114,7 @@ class OperationDialog(QtWidgets.QDialog):
             self._set_combo(self.direction_combo, new_value)
         self._refresh_contour_direction_widgets()
         self._update_arrow_button()
+        self._refresh_selection_mini_bar()
         self._on_changed()
 
     def _refresh_geometry_list(self) -> None:
@@ -4723,18 +4718,11 @@ class OperationDialog(QtWidgets.QDialog):
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("A escolha no modelo só está disponível na interface gráfica do FreeCAD.", "warn")
             return
-        # Painel modal fecha com código 2 e o seletor não modal abre no viewport.
-        if getattr(self, "_in_exec", False) or self.isModal():
-            self._pending_pick = ("lathe_trim", which)
-            self.done(2)
-            return
-        res = pick_point_nonmodal(
+        res = self._run_dialog_unblocked(lambda: pick_point_nonmodal(
             self._doc, self._gui, parent=None,
             title="Início do trecho do perfil" if which == "start" else "Fim do trecho do perfil",
             hint="Clique no perfil do modelo no ponto de início/fim do trecho e conclua.",
-        )
-        self.raise_()
-        self.activateWindow()
+        ))
         self._apply_profile_trim_pick(which, res)
 
     def _apply_profile_trim_pick(self, which: str, res: dict[str, Any] | None) -> None:
@@ -4802,17 +4790,11 @@ class OperationDialog(QtWidgets.QDialog):
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("O clique no modelo só está disponível na interface gráfica do FreeCAD.", "warn")
             return
-        if getattr(self, "_in_exec", False) or self.isModal():
-            self._pending_pick = ("wire_sync", "sync")
-            self.done(2)
-            return
-        res = pick_point_nonmodal(
+        res = self._run_dialog_unblocked(lambda: pick_point_nonmodal(
             self._doc, self._gui, parent=None,
             title="Ponto de sincronismo (4 eixos)",
             hint="Clique no ponto dos perfis que deve sincronizar o perfil superior e o inferior e conclua.",
-        )
-        self.raise_()
-        self.activateWindow()
+        ))
         self._apply_wire_sync_pick(res)
 
     def _apply_wire_sync_pick(self, res: dict[str, Any] | None) -> None:
@@ -4914,40 +4896,279 @@ class OperationDialog(QtWidgets.QDialog):
                         refs.append(ref)
         return refs
 
+    def _preload_gui_selection(self, refs: list[Any]) -> None:
+        if self._gui is None:
+            return
+        try:
+            self._gui.Selection.clearSelection()
+        except Exception:
+            pass
+        for ref in refs or []:
+            try:
+                if isinstance(ref, (list, tuple)) and len(ref) == 2:
+                    obj = self._doc.getObject(str(ref[0]))
+                    if obj is not None:
+                        self._gui.Selection.addSelection(obj, str(ref[1]))
+            except Exception:
+                pass
+
+    def _dock_dialog_for_selection(self) -> None:
+        try:
+            mw = self._gui.getMainWindow() if self._gui is not None else None
+            if mw is None:
+                return
+            mw_rect = mw.geometry()
+            width = min(620, max(430, int(mw_rect.width() * 0.42)))
+            height = max(420, min(int(self.height()), int(mw_rect.height()) - 90))
+            self.resize(width, height)
+            self.move(mw_rect.x() + mw_rect.width() - width - 12, mw_rect.y() + 56)
+        except Exception:
+            pass
+
+    def _refresh_selection_mini_bar(self) -> None:
+        mini = getattr(self, "_selection_mini", None)
+        if mini is None:
+            return
+        try:
+            cw, side_label, direction_label = self._contour_direction_labels()
+            mini.set_state(len(self._live_refs), cw, side_label, direction_label)
+        except Exception:
+            pass
+
+    def _apply_live_preview_refs(self, refs: list[Any]) -> None:
+        """Atualiza a geometria enquanto o usuário seleciona no viewport."""
+        if not isinstance(self._geometry, dict):
+            self._geometry = {}
+        group = str(getattr(self, "_live_group", "primary") or "primary")
+        clean = [[str(r[0]), str(r[1])] for r in (refs or [])
+                 if isinstance(r, (list, tuple)) and len(r) == 2]
+        if group == "stock_boundary":
+            self._geometry["stock_boundary"] = {"refs": clean}
+            self._refresh_geometry_list()
+            self._update_geometry_info()
+            self._on_changed()
+            self._set_status(
+                f"Fronteira do bruto: {len(clean)} elemento(s) selecionado(s).", "info"
+            )
+            return
+        if group in EXTRA_GEOMETRY_GROUPS:
+            auto = bool(getattr(self, "extra_auto_walls_check", None) is not None and
+                        self.extra_auto_walls_check.isChecked())
+            effective = list(clean)
+            if group == "wall_geometry" and auto:
+                seed = list(clean) or self._extra_group_refs("cut_area") or self._selection_refs()
+                if seed:
+                    try:
+                        detected = auto_wall_refs(self._doc, seed)
+                    except Exception:
+                        detected = []
+                    if detected:
+                        effective = [[str(r[0]), str(r[1])] for r in detected]
+            self._geometry[group] = {"refs": effective, "auto": bool(auto and group == "wall_geometry")}
+            self._refresh_geometry_list()
+            self._update_geometry_info()
+            self._on_changed()
+            label = EXTRA_GEOMETRY_GROUPS.get(group, group)
+            self._set_status(f"{label}: {len(effective)} elemento(s) selecionado(s).", "info")
+            return
+        kind = self._kind()
+        if kind == "mill_drill":
+            holes: list[dict[str, Any]] = []
+            try:
+                holes = detect_holes(self._doc, clean)
+            except Exception:
+                holes = []
+            same = bool(getattr(self, "same_diameter_check", None) is not None and
+                        self.same_diameter_check.isChecked())
+            if same and holes:
+                try:
+                    all_same = detect_same_diameter_holes(self._doc, float(holes[0].get("diameter", 0.0)))
+                    if all_same:
+                        holes = all_same
+                except Exception:
+                    pass
+            self._geometry = {
+                "holes_source": {"refs": clean},
+                "holes": holes,
+                "diameter_min": float(self.diameter_min_spin.value()),
+                "diameter_max": float(self.diameter_max_spin.value()),
+                "same_diameter": same,
+            }
+            self._refresh_geometry_list()
+            self._update_geometry_info()
+            self._on_changed()
+            self._set_status(f"{len(holes)} furo(s) detectado(s).", "info")
+            return
+        if self._live_chain_mode == "open":
+            expanded = clean
+        else:
+            try:
+                expanded = [[str(r[0]), str(r[1])] for r in expand_chain_refs(self._doc, clean)]
+            except Exception:
+                expanded = clean
+        contour_data: dict[str, Any] = {"refs": expanded}
+        if self._live_chain_mode == "open":
+            contour_data["chain_mode"] = "open"
+        self._geometry["contour"] = contour_data
+        if kind == "mill_face" and str(self.boundary_mode_combo.currentData()) != "selection":
+            self._set_combo(self.boundary_mode_combo, "selection")
+        self._refresh_geometry_list()
+        self._update_geometry_info()
+        self._on_changed()
+        self._set_status(
+            f"Seleção ao vivo: {len(expanded)} elemento(s). Conclua ou cancele na mini-barra.",
+            "info",
+        )
+
+    def _poll_viewport_direction_action(self) -> None:
+        """Clique na seta de sentido desenhada no viewport inverte o corte."""
+        try:
+            if not self.isVisible() or self._gui is None:
+                return
+            selection = self._gui.Selection.getSelection()
+        except Exception:
+            return
+        for obj in selection or []:
+            try:
+                if bool(getattr(obj, "FcamInvertDirection", False)):
+                    try:
+                        self._gui.Selection.clearSelection()
+                    except Exception:
+                        pass
+                    self._invert_contour_direction()
+                    return
+            except Exception:
+                continue
+
     def _poll_live_selection(self) -> None:
         if not getattr(self, "_live_selecting", False):
             return
         refs = self._gui_selected_refs()
         if refs != self._live_refs:
             self._live_refs = [list(r) for r in refs]
-            self._apply_selected_contour_refs(refs, live=True)
+            self._apply_live_preview_refs(refs)
+            self._refresh_selection_mini_bar()
+
+    def _start_live_selection(self) -> None:
+        if self._gui is None or not hasattr(self._gui, "getMainWindow"):
+            self._set_status("A seleção no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
+            return
+        if getattr(self, "_live_selecting", False):
+            self._finish_live_selection(apply=True)
+            return
+        self._live_backup_geometry = copy.deepcopy(self._geometry if isinstance(self._geometry, dict) else {})
+        self._live_target = str(getattr(self, "_select_target", "contour") or "contour")
+        if self._live_target in EXTRA_GEOMETRY_GROUPS:
+            self._live_group = self._live_target
+        elif self._live_target == "stock_boundary":
+            self._live_group = "stock_boundary"
+        else:
+            self._live_group = "primary"
+        opts = self._selection_options_snapshot()
+        self._live_chain_mode = str(opts.get("selection_mode") or "") or None
+        if self._live_group == "stock_boundary":
+            existing = self._stock_boundary_refs()
+        elif self._live_group in EXTRA_GEOMETRY_GROUPS:
+            existing = self._extra_group_refs(self._live_group)
+        else:
+            existing = self._selection_refs() if self._kind() != "mill_drill" else self._selection_refs()
+        self._preload_gui_selection(existing)
+        self._live_refs = [list(r) for r in existing]
+        self._live_backup_geometry = copy.deepcopy(self._live_backup_geometry)
+        self._live_selecting = True
+        self._live_orig_modality = self.windowModality()
+        try:
+            self._live_orig_geometry = self.geometry()
+        except Exception:
+            self._live_orig_geometry = None
+        try:
+            self.setWindowModality(QtCore.Qt.NonModal)
+        except Exception:
+            pass
+        self._dock_dialog_for_selection()
+        title, hint = self._selection_bar_texts()
+        try:
+            if self._selection_mini is not None:
+                self._selection_mini.deleteLater()
+        except Exception:
+            pass
+        self._selection_mini = SelectionMiniBar(
+            self._gui.getMainWindow() if hasattr(self._gui, "getMainWindow") else None,
+            title, hint,
+            on_accept=lambda: self._finish_live_selection(apply=True),
+            on_cancel=lambda: self._finish_live_selection(apply=False),
+            on_invert=self._invert_contour_direction,
+        )
+        self._refresh_selection_mini_bar()
+        try:
+            mw = self._gui.getMainWindow()
+            if mw is not None:
+                mr = mw.geometry()
+                self._selection_mini.move(mr.x() + 18, mr.y() + 60)
+        except Exception:
+            pass
+        self._selection_mini.show()
+        self._selection_mini.raise_()
+        self._live_timer.start()
+        self._poll_live_selection()
+        self._refresh_selection_mini_bar()
 
     def _finish_live_selection(self, apply: bool = True) -> None:
         if not self._live_selecting:
             return
         self._live_timer.stop()
         self._live_selecting = False
-        refs = list(self._live_refs)
+        refs = [list(r) for r in self._live_refs]
+        group = str(getattr(self, "_live_group", "primary") or "primary")
+        chain = getattr(self, "_live_chain_mode", None)
+        mini = getattr(self, "_selection_mini", None)
+        self._selection_mini = None
+        if mini is not None:
+            try:
+                mini.hide()
+                mini.deleteLater()
+            except Exception:
+                pass
+        try:
+            self.setWindowModality(getattr(self, "_live_orig_modality", QtCore.Qt.NonModal))
+        except Exception:
+            pass
+        if getattr(self, "_live_orig_geometry", None) is not None:
+            try:
+                self.setGeometry(self._live_orig_geometry)
+            except Exception:
+                pass
         if apply and refs:
-            self._apply_selected_contour_refs(refs, live=False)
+            if group in EXTRA_GEOMETRY_GROUPS:
+                self._select_target = group
+            elif group == "stock_boundary":
+                self._select_target = "stock_boundary"
+            else:
+                self._select_target = "contour"
+            self._apply_selected_contour_refs(
+                refs, live=False,
+                group=(group if group in EXTRA_GEOMETRY_GROUPS or group == "stock_boundary" else "primary"),
+                chain_mode=chain,
+            )
         elif not apply:
             self._geometry = copy.deepcopy(self._live_backup_geometry or self._geometry)
             self._refresh_geometry_list()
             self._update_geometry_info()
             self._on_changed()
+            self._set_status("Seleção cancelada; geometria anterior mantida.", "info")
         else:
-            self._apply_selected_contour_refs(refs, live=False)
+            self._set_status("Nenhum elemento selecionado; geometria anterior mantida.", "warn")
+            self._on_changed()
+        try:
+            self._select_target = "contour"
+        except Exception:
+            pass
         try:
             self.select_contour_btn.setText(
                 "Selecionar faces / furos…" if self._kind() == "mill_drill" else "Selecionar…"
             )
         except Exception:
             pass
-        if self._live_orig_modal:
-            try:
-                self.setModal(True)
-            except Exception:
-                pass
         self.raise_()
         self.activateWindow()
 
@@ -5171,44 +5392,7 @@ class OperationDialog(QtWidgets.QDialog):
         if self._gui is None or not hasattr(self._gui, "getMainWindow"):
             self._set_status("A seleção no viewport só está disponível na interface gráfica do FreeCAD.", "warn")
             return
-        if getattr(self, "_live_selecting", False):
-            self._finish_live_selection(apply=True)
-            return
-        # Fluxo confiável no FreeCAD: o painel modal fecha com código 2, o
-        # seletor não modal trabalha no viewport e o painel reabre depois com a
-        # seleção aplicada (o wrapper exec_() faz o ciclo).
-        if getattr(self, "_in_exec", False) or self.isModal():
-            self._pending_select = True
-            self.done(2)
-            return
-        result = self._run_contour_selection()
-        if result is not None:
-            self._apply_selection_options(result)
-            self._apply_selected_contour_refs(
-                result.get("refs") or [],
-                group=str(result.get("group") or "primary"),
-                chain_mode=str(result.get("selection_mode") or ""),
-            )
-
-    def _on_contour_selection_finished(self, result: int, bar: Any) -> None:
-        refs = []
-        try:
-            if result == QtWidgets.QDialog.Accepted:
-                refs = bar.selected_refs()
-        except Exception:
-            refs = []
-        self._selection_bar = None
-        try:
-            bar.deleteLater()
-        except Exception:
-            pass
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        if result == QtWidgets.QDialog.Accepted:
-            self._apply_selected_contour_refs(refs)
-        else:
-            self._on_changed()
+        self._start_live_selection()
 
     # ================================================ progresso de geração
     def _begin_busy(self, message: str = "Calculando trajetória…") -> None:
@@ -5370,6 +5554,11 @@ class OperationDialog(QtWidgets.QDialog):
                 if name != operation.Label:
                     operation.Label = camdoc._unique_plain_label(self._doc, name)
             operation.Proxy.set_geometry(operation, self._geometry)
+            if tool_obj is not None:
+                try:
+                    self._job.LastTool = str(getattr(tool_obj, "Name", "") or "")
+                except Exception:
+                    pass
             if kind in SUPPORTED_KINDS:
                 from . import toolpath as _tpmod
                 self._begin_busy("Calculando trajetória…")

@@ -16,6 +16,7 @@ from . import document as camdoc
 from . import operation_params as op
 from . import post_profiles as postprof
 from . import coords as coord
+from .program_settings import WCS_CHOICES, apply_program_options, program_options_from_setup
 from .face_picker import pick_face_nonmodal
 from .icons import icon_path
 from .tool_manager import app_style, apply_dark_palette, style_all_combos
@@ -750,7 +751,7 @@ class SetupDialog(QtWidgets.QDialog):
         wcs_form.setVerticalSpacing(7)
         self.wcs_name_combo = QtWidgets.QComboBox()
         self.wcs_name_combo.setEditable(True)
-        for name in ("G54", "G55", "G56", "G57", "G58", "G59"):
+        for name in WCS_CHOICES:
             self.wcs_name_combo.addItem(name)
         self.wcs_name_combo.currentTextChanged.connect(self._on_changed)
         wcs_form.addRow("Offset", self.wcs_name_combo)
@@ -1117,9 +1118,9 @@ class SetupDialog(QtWidgets.QDialog):
                 "wire_zero_z": float(getattr(setup, "WireZeroZ", 0.0) or 0.0),
                 "wire_guide_upper": float(getattr(setup, "WireGuideUpperZ", 30.0)),
                 "wire_guide_lower": float(getattr(setup, "WireGuideLowerZ", -25.0)),
-                "program": int(getattr(setup, "ProgramNumber", 1001) or 1001),
-                "program_unit": str(getattr(setup, "ProgramUnit", "mm") or "mm"),
-                "comment": str(getattr(setup, "ProgramComment", "") or ""),
+                "program": int(program_options_from_setup(setup)["program_number"]),
+                "program_unit": str(program_options_from_setup(setup)["unit"]),
+                "comment": str(program_options_from_setup(setup)["comment"]),
                 "tolerance_finish": op.setup_tolerances(setup)[0],
                 "tolerance_rough": op.setup_tolerances(setup)[1],
             }
@@ -1774,10 +1775,11 @@ class SetupDialog(QtWidgets.QDialog):
             setup.WireZeroZ = float(self.wire_zero_z_spin.value())
             setup.WireGuideUpperZ = float(self.wire_guide_upper_spin.value())
             setup.WireGuideLowerZ = float(self.wire_guide_lower_spin.value())
-            setup.ProgramNumber = int(self.program_number_spin.value())
-            setup.ProgramComment = self.program_comment_edit.text().strip()
-            if hasattr(setup, "ProgramUnit"):
-                setup.ProgramUnit = str(self.program_unit_combo.currentData() or "mm")
+            apply_program_options(setup, {
+                "program_number": int(self.program_number_spin.value()),
+                "comment": self.program_comment_edit.text().strip(),
+                "unit": str(self.program_unit_combo.currentData() or "mm"),
+            })
             setup.DefaultTolerance = float(self.tolerance_finish_spin.value())
             setup.RoughingTolerance = float(self.tolerance_rough_spin.value())
             if hasattr(setup, "PostProcessor"):

@@ -11,57 +11,26 @@ except ImportError:  # pragma: no cover
 
 from . import post_profiles as postprof
 from .icons import icon_path
+from .program_settings import (UNITS, WCS_CHOICES, apply_program_options,
+                               program_options_from_setup)
 from .tool_manager import app_style, apply_dark_palette, style_all_combos
-
-WCS_CHOICES = ["G54", "G55", "G56", "G57", "G58", "G59"]
-UNITS = {"mm": "Milímetros (G21)", "in": "Polegadas (G20)"}
 
 
 def post_options_from_setup(setup: Any | None = None, *, label: str = "") -> dict[str, Any]:
     """Valores padrão do diálogo a partir do Setup (sem GUI, testável)."""
-    try:
-        number = int(getattr(setup, "ProgramNumber", 0) or 0)
-    except Exception:
-        number = 0
-    if not number:
-        digits = "".join(ch for ch in str(label or "") if ch.isdigit())
-        number = int(digits[:4]) if digits else 1001
-    number = max(1, min(9999, number))
-    comment = str(getattr(setup, "ProgramComment", "") or "").strip() or str(label or "")
-    wcs = str(getattr(setup, "WCSName", "G54") or "G54").strip().upper()
-    if wcs not in WCS_CHOICES:
-        wcs = "G54"
-    unit = str(getattr(setup, "ProgramUnit", "mm") or "mm").strip().lower()
-    if unit not in UNITS:
-        unit = "mm"
+    options = program_options_from_setup(setup, label=label)
     try:
         safe_z = float(getattr(setup, "SafeZ", 10.0))
     except Exception:
         safe_z = 10.0
-    return {
-        "program_number": number,
-        "comment": comment,
-        "wcs": wcs,
-        "unit": unit,
-        "safe_z": safe_z,
-    }
+    options["safe_z"] = safe_z
+    return options
 
 
 def apply_post_options(setup: Any | None, options: dict[str, Any]) -> None:
     if setup is None or not isinstance(options, dict):
         return
-    try:
-        setup.ProgramNumber = max(1, min(9999, int(options.get("program_number", 1001))))
-    except Exception:
-        pass
-    if hasattr(setup, "ProgramComment"):
-        setup.ProgramComment = str(options.get("comment", "") or "").strip()
-    wcs = str(options.get("wcs", "G54") or "").upper()
-    if wcs in WCS_CHOICES and hasattr(setup, "WCSName"):
-        setup.WCSName = wcs
-    unit = str(options.get("unit", "mm") or "mm").lower()
-    if unit in UNITS and hasattr(setup, "ProgramUnit"):
-        setup.ProgramUnit = unit
+    apply_program_options(setup, options)
     try:
         if hasattr(setup, "SafeZ"):
             setup.SafeZ = float(options.get("safe_z", getattr(setup, "SafeZ", 10.0)))

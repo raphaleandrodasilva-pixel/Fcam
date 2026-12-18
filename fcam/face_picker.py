@@ -1,8 +1,9 @@
 """Seletor de uma face no viewport (para alturas e furação).
 
 A barra é não modal para o usuário girar/dar zoom e clicar na face no
-FreeCAD. É usada pelos painéis modais depois de fechá-los temporariamente
-com done(2), ou diretamente em testes por pick_face_nonmodal().
+FreeCAD. Os painéis Fcam a chamam mantendo o diálogo aberto e apenas
+desativando a modalidade durante a escolha (sem fechar/reabrir), ou
+diretamente em testes por pick_face_nonmodal().
 """
 
 from __future__ import annotations

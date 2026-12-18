@@ -14,6 +14,7 @@ e criam também os ViewProviders quando o FreeCAD está com GUI.
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any
 
@@ -87,12 +88,13 @@ class FcamJob:
     def _ensure_props(obj: Any) -> None:
         if not hasattr(obj, "ActiveSetup"):
             obj.addProperty("App::PropertyLink", "ActiveSetup", "Fcam", "Setup ativo do trabalho")
-        if not hasattr(obj, "Post"):
-            obj.addProperty("App::PropertyString", "Post", "Fcam", "Pós-processador (fase posterior)")
-            obj.Post = ""
         if not hasattr(obj, "Notes"):
             obj.addProperty("App::PropertyString", "Notes", "Fcam", "Observações do trabalho")
             obj.Notes = ""
+        if not hasattr(obj, "LastTool"):
+            obj.addProperty("App::PropertyString", "LastTool", "Fcam",
+                            "Última ferramenta usada (preset da próxima operação)")
+            obj.LastTool = ""
 
     def execute(self, obj: Any) -> None:
         return None
@@ -1396,6 +1398,33 @@ class FcamOperationViewProvider(_BaseViewProvider):
         dup_action = menu.addAction("Duplicar operação")
         dup_action.setShortcut(QtGui.QKeySequence("Ctrl+D"))
         dup_action.triggered.connect(lambda _checked=False: self._duplicate_operation())
+        # Derived Operations (Fusion): outra estratégia da mesma família mantendo parâmetros.
+        try:
+            current_kind = str(getattr(self.Object, "Kind", "") or "")
+            family = operations.op_family(current_kind)
+            derive_menu = None
+            for kind_key, spec in operations.OP_TYPES.items():
+                if (kind_key == current_kind or operations.op_family(kind_key) != family
+                        or not operations.is_implemented(kind_key)):
+                    continue
+                if derive_menu is None:
+                    derive_menu = menu.addMenu("Derivar como")
+                act = derive_menu.addAction(str(spec.get("label", kind_key)))
+                act.triggered.connect(
+                    lambda _checked=False, k=kind_key: self._derive_operation(k)
+                )
+        except Exception:
+            pass
+        # Reordenar operação entre as irmãs do mesmo Setup.
+        try:
+            up_action = menu.addAction("Mover para cima")
+            up_action.triggered.connect(lambda _checked=False: self._move_order(-1))
+            down_action = menu.addAction("Mover para baixo")
+            down_action.triggered.connect(lambda _checked=False: self._move_order(1))
+        except Exception:
+            pass
+        log_action = menu.addAction("Ver log / avisos…")
+        log_action.triggered.connect(lambda _checked=False: self._show_operation_log())
         regen_action = menu.addAction("Regenerar trajetória")
         regen_action.triggered.connect(lambda _checked=False: self._regenerate_operation())
         suppressed = bool(getattr(self.Object, "Suppressed", False)) if self.Object is not None else False
@@ -1435,6 +1464,80 @@ class FcamOperationViewProvider(_BaseViewProvider):
         delete_action = menu.addAction("Excluir operação")
         delete_action.setShortcut(QtGui.QKeySequence("Delete"))
         delete_action.triggered.connect(lambda _checked=False: self._delete_operation())
+        return True
+
+    def _derive_operation(self, kind: str) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            derive_operation(self.Object.Document, self.Object, str(kind))
+            return True
+        except Exception as exc:
+            try:
+                import FreeCAD as App
+                App.Console.PrintWarning(f"Fcam: não foi possível derivar a operação: {exc}\n")
+                QtWidgets.QMessageBox.warning(None, "Derivar operação", str(exc))
+            except Exception:
+                pass
+            return False
+
+    def _move_order(self, delta: int) -> bool:
+        if self.Object is None:
+            return False
+        ok = move_operation_order(self.Object, int(delta))
+        if ok:
+            try:
+                doc = self.Object.Document
+                for obj in doc.Objects:
+                    vo = getattr(obj, "ViewObject", None)
+                    if vo is not None:
+                        try:
+                            vo.update()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        return ok
+
+    def _operation_log_text(self) -> str:
+        obj = self.Object
+        if obj is None:
+            return ""
+        lines = [
+            f"Operação: {getattr(obj, 'Label', '')}",
+            f"Tipo: {operations.op_type_label(str(getattr(obj, 'Kind', '') or ''))}",
+            f"Estado: {getattr(obj, 'Status', 'Rascunho')}",
+            f"Mensagem: {getattr(obj, 'StatusMessage', '') or '(sem mensagem)'}",
+        ]
+        try:
+            data = _loads(str(getattr(obj, "ToolpathJson", "[]") or "[]"), {})
+            if isinstance(data, dict):
+                warns = list(data.get("warnings") or [])
+                if warns:
+                    lines.append("\nAvisos da trajetória:")
+                    lines.extend(f"• {w}" for w in warns)
+                lc = data.get("link_counts")
+                if isinstance(lc, dict) and lc:
+                    lines.append("Ligações: " + ", ".join(f"{k}={v}" for k, v in lc.items()))
+                if data.get("retract_policy_reason"):
+                    lines.append(f"Retração: {data.get('retract_policy_reason')}")
+        except Exception:
+            pass
+        return "\n".join(lines)
+
+    def _show_operation_log(self) -> bool:
+        if self.Object is None:
+            return False
+        try:
+            from PySide6 import QtWidgets
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtWidgets  # type: ignore
+        if QtWidgets.QApplication.instance() is None:
+            return False
+        QtWidgets.QMessageBox.information(
+            None, f"FCam — Log de {getattr(self.Object, 'Label', 'operação')}",
+            self._operation_log_text(),
+        )
         return True
 
     def _toggle_suppressed(self) -> bool:
@@ -1607,7 +1710,7 @@ def ensure_job(doc: Any) -> Any:
     return job
 
 
-def create_job(doc: Any, label: str | None = None, post: str = "") -> Any:
+def create_job(doc: Any, label: str | None = None) -> Any:
     obj = doc.addObject("App::DocumentObjectGroupPython", "FcamJob")
     FcamJob(obj)
     if label:
@@ -1616,7 +1719,6 @@ def create_job(doc: Any, label: str | None = None, post: str = "") -> Any:
         # "Trabalho CAM", "Trabalho CAM 2", ...
         used = {o.Label for o in doc.Objects if _is_job(o) and o is not obj}
         obj.Label = "Trabalho CAM" if "Trabalho CAM" not in used else _unique_numbered_label(doc, "Trabalho CAM")
-    obj.Post = post
     _attach_view_provider(obj, FcamJobViewProvider())
     doc.recompute()
     return obj
@@ -1747,6 +1849,10 @@ def add_operation(
         obj.Setup = setup_obj
     if tool is not None:
         obj.Tool = tool
+        try:
+            job.LastTool = str(getattr(tool, "Name", "") or "")
+        except Exception:
+            pass
     if parameters:
         obj.Proxy.set_parameters(obj, parameters)
     job.addObject(obj)
@@ -2027,6 +2133,94 @@ def move_operation_to_setup(operation: Any, setup: Any) -> dict[str, Any]:
         "error": str(result.get("error", "") or ""),
     }
     return out
+
+
+def derive_operation(doc: Any, operation: Any, new_kind: str, label: str | None = None) -> Any:
+    """Deriva a operação para outra estratégia da mesma família preservando ferramenta/parâmetros/geometria."""
+    if not _is_operation(operation):
+        raise TypeError("Objeto não é uma operação CAM.")
+    if not operations.is_valid_kind(new_kind):
+        raise ValueError(f"Tipo de operação desconhecido: {new_kind!r}")
+    old_kind = str(getattr(operation, "Kind", "") or "")
+    old_family = operations.op_family(old_kind)
+    new_family = operations.op_family(new_kind)
+    if old_family != new_family:
+        raise ValueError("Derivar só é permitido para estratégias da mesma família (fresamento, torno ou fio).")
+    job = next((o for o in getattr(operation, "InList", []) if _is_job(o)), None) or ensure_job(doc)
+    base_label = label or f"{getattr(operation, 'Label', 'Operação')} → {operations.op_type_label(new_kind)}"
+    try:
+        params = copy.deepcopy(operation.Proxy.get_parameters(operation))
+    except Exception:
+        params = {}
+    if isinstance(params, dict):
+        params.pop("cutting", None)  # reaplica defaults da ferramenta (preset/F&V)
+    new_op = add_operation(
+        doc, new_kind, job=job,
+        setup=getattr(operation, "Setup", None),
+        tool=getattr(operation, "Tool", None),
+        label=base_label,
+        parameters=params,
+    )
+    try:
+        new_op.Proxy.set_geometry(new_op, operation.Proxy.get_geometry(operation))
+    except Exception:
+        pass
+    # Copia ajustes específicos não presentes no dicionário bruto (resolvidos)
+    try:
+        p2 = new_op.Proxy.get_parameters(new_op)
+        p2["cutting"] = copy.deepcopy(operation.Proxy.get_parameters(operation).get("cutting", {}))
+        new_op.Proxy.set_parameters(new_op, p2)
+    except Exception:
+        pass
+    if hasattr(operation, "PatternOffsetX"):
+        try:
+            new_op.PatternOffsetX = float(operation.PatternOffsetX)
+            new_op.PatternOffsetY = float(operation.PatternOffsetY)
+        except Exception:
+            pass
+    regenerate_operation(new_op)
+    return new_op
+
+
+def move_operation_order(operation: Any, delta: int) -> bool:
+    """Reordena a operação entre as irmãs do mesmo Setup (delta -1 sobe, +1 desce)."""
+    if not _is_operation(operation):
+        return False
+    doc = operation.Document
+    job = next((o for o in getattr(operation, "InList", []) if _is_job(o)), None) or find_job(doc)
+    if job is None:
+        return False
+    try:
+        group = list(getattr(job, "Group", []) or [])
+        setup = getattr(operation, "Setup", None)
+        indices = [i for i, o in enumerate(group)
+                   if _is_operation(o) and getattr(o, "Setup", None) is setup]
+        if operation not in [group[i] for i in indices]:
+            return False
+        pos = indices.index(next(i for i in indices if group[i] is operation))
+        target_pos = pos + int(delta)
+        if target_pos < 0 or target_pos >= len(indices):
+            return False
+        i, j = indices[pos], indices[target_pos]
+        group[i], group[j] = group[j], group[i]
+        try:
+            job.Group = group
+        except Exception:
+            # Alternativa: remover e readicionar na ordem desejada.
+            for o in list(getattr(job, "Group", []) or []):
+                try:
+                    job.removeObject(o)
+                except Exception:
+                    pass
+            for o in group:
+                try:
+                    job.addObject(o)
+                except Exception:
+                    pass
+        doc.recompute()
+        return True
+    except Exception:
+        return False
 
 
 def delete_operation(operation: Any) -> bool:

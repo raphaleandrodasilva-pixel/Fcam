@@ -70,3 +70,28 @@ confiabilidade (Marcos 0–3), mantendo compatibilidade com `.FCStd` antigos.
   a compensação é aplicada nas coordenadas lineares.
 - A ajustagem por arrastar/gizmo no viewport e a compensação de cinemática
   4/5 eixos real ficam para perfis dedicados futuros.
+
+
+## Execução das Fases 1–2 (e início da Fase 3)
+- **Fase 1 — seleção fluida:** removido o ciclo `exec_()`/`code 2` para seleção.
+  O painel continua aberto e não modal durante a seleção, é reposicionado ao
+  lado do viewport, a geometria é atualizada ao vivo e uma mini-barra flutuante
+  oferece Concluir, Inverter sentido e Cancelar. Os seletores de ponto/face
+  (alturas, entrada/saída, trecho do perfil e sincronismo do fio) também rodam
+  sem fechar o painel. A seta de sentido no viewport tem a propriedade
+  `FcamInvertDirection` e um clique nela inverte o corte; objetos de prévia são
+  ignorados na seleção de geometria.
+- **Fase 2 — redundâncias:** removido o código morto de `tool_manager.py`
+  (o tema vem só de `theme.py`); removido o simulador 2D legado
+  (`fcam/simulation.py`) com o núcleo de estatísticas movido para
+  `fcam/sim/stats.py`; `Job.Post` legado removido; campos de programa/WCS/unidade
+  centralizados em `fcam/program_settings.py`; geometria do estoque centralizada
+  em `coords.stock_definition_for_setup` / `coords.stock_shape_for_setup`.
+- **Fase 3 — início:** `derive_operation` (Derivar como), `move_operation_order`
+  (Mover para cima/baixo), log/avisos por operação e `Job.LastTool` para lembrar
+  a última ferramenta usada. Ainda pendentes nesta fase: Silhouette, arrastar
+  na árvore, agrupar por ferramenta na saída, templates de conjuntos de operações
+  e estoque "From solid"; fixação com distância de evitação (Fase 4) segue
+  pendente.
+- Testes novos: `tests/test_phase3.py`; `ui_smoke` atualizado para o fluxo de
+  mini-barra e seleção sem `done(2)`.

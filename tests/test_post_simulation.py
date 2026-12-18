@@ -14,7 +14,7 @@ import Part  # noqa: E402
 from fcam import document as camdoc  # noqa: E402
 from fcam import operation_params as opp  # noqa: E402
 from fcam import post  # noqa: E402
-from fcam import simulation  # noqa: E402
+from fcam.sim import stats as simulation  # noqa: E402
 from fcam import toolpath as tpv  # noqa: E402
 from fcam.library import ToolCatalog  # noqa: E402
 

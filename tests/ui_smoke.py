@@ -939,7 +939,6 @@ def main_stage_ui():
     import copy
     import json as _json
     from fcam.operation_editor import OperationDialog
-    from fcam.simulation import SimulationDialog
 
     warnings = []
     QtWidgets.QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[2] if len(a) > 2 else ""))
@@ -1136,11 +1135,11 @@ def main_stage_ui():
         edit_drill.show()
         app.processEvents()
         assert edit_drill.simulate_btn.isEnabled() and edit_drill.post_btn.isEnabled()
-        # Janela de simulação funciona sem travar o viewport offscreen.
-        sim = SimulationDialog(op)
-        assert sim._moves and sim._stats["ok"], sim._stats
-        sim.set_index(min(3, len(sim._moves) - 1))
-        sim.close()
+        # Simulação 3D é a janela real (playback); aqui garantimos as estatísticas do núcleo
+        # que ela usa, sem abrir o diálogo 2D legado.
+        from fcam.sim import stats as _simstats
+        _stats = _simstats.simulate_operation(op)
+        assert _stats["moves"] and _stats["ok"], _stats
         edit_drill.close()
     finally:
         if doc.Name in App.listDocuments():
@@ -1447,25 +1446,41 @@ def main_p1_live_selection_and_linking_visibility():
             assert not dialog.kind_label.isVisible() and not dialog.setup_label.isVisible()
             assert dialog.name_edit.width() > 300
             class Sel:
-                refs = []
+                def __init__(self):
+                    self.refs = []
                 def getSelectionEx(self):
                     return [types.SimpleNamespace(Object=box, SubElementNames=list(self.refs))]
+                def clearSelection(self):
+                    self.refs = []
+                def addSelection(self, _obj, sub):
+                    self.refs.append(str(sub))
             sel = Sel()
             dialog._gui = types.SimpleNamespace(Selection=sel, getMainWindow=lambda: None)
             assert dialog.isVisible()
-            # No fluxo modal (exec_), selecionar fecha com código 2 e abre o
-            # seletor não modal no viewport; o wrapper reabre o painel depois.
-            dialog._in_exec = True
+            # Seleção fluida: painel permanece aberto (não fecha/reabre) e uma
+            # mini-barra flutuante controla aceitar/inverter/cancelar no viewport.
             dialog._on_select_contour()
             app.processEvents()
-            assert dialog._pending_select is True
-            assert dialog.result() == 2
-            # Simula o retorno do seletor não modal e a aplicação da seleção.
-            dialog._pending_select = False
-            dialog._in_exec = False
-            dialog._apply_selected_contour_refs([["Bloco", "Edge1"]])
-            dialog.show()
+            assert dialog._live_selecting is True
+            assert dialog._selection_mini is not None
+            assert dialog.isVisible() and dialog.result() != 2
+            # Simula o clique no modelo no viewport.
+            sel.refs = ["Edge1"]
+            dialog._poll_live_selection()
             app.processEvents()
+            assert dialog._live_refs == [["Bloco", "Edge1"]], dialog._live_refs
+            assert "1 selecionado" in dialog._selection_mini.count_label.text()
+            if dialog._selection_mini.invert_btn.isEnabled():
+                dir_before = str(dialog.direction_combo.currentData() or "climb")
+                dialog._selection_mini.invert_btn.click()
+                app.processEvents()
+                assert str(dialog.direction_combo.currentData() or "climb") != dir_before
+                dialog._selection_mini.invert_btn.click()
+                app.processEvents()
+            dialog._selection_mini.accept_btn.click()
+            app.processEvents()
+            assert dialog._live_selecting is False
+            assert dialog._selection_mini is None
             n1 = dialog.contour_list.count()
             # Lista de contornos traz direção visível e botão de inverter em cada item.
             if n1 >= 1:

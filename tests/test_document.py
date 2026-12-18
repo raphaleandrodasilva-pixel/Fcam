@@ -30,9 +30,9 @@ class DocumentTest(unittest.TestCase):
         return self.catalog.all_tools()[index]
 
     def test_create_full_tree(self):
-        job = camdoc.create_job(self.doc, post="Fanuc")
+        job = camdoc.create_job(self.doc)
         self.assertEqual(job.Label, "Trabalho CAM")
-        self.assertEqual(job.Post, "Fanuc")
+        self.assertFalse(hasattr(job, "Post"))
         setup = camdoc.add_setup(self.doc, job, stock=(80, 60, 15), wcs_name="G55", wcs_origin=(1, 2, 3))
         self.assertEqual(setup.Label, "Setup 1")
         self.assertEqual(job.ActiveSetup, setup)
@@ -169,7 +169,7 @@ class DocumentTest(unittest.TestCase):
         self.assertEqual(op.Status, "Erro")
 
     def test_save_and_reopen_keeps_proxies_and_data(self):
-        job = camdoc.create_job(self.doc, post="Fanuc")
+        job = camdoc.create_job(self.doc)
         camdoc.add_setup(self.doc, job, stock=(80, 60, 15))
         tool_data = self._catalog_tool(1)
         tool = camdoc.add_tool(self.doc, tool_data, job)
@@ -183,7 +183,7 @@ class DocumentTest(unittest.TestCase):
         job2 = camdoc.find_job(self.doc)
         self.assertIsNotNone(job2)
         self.assertEqual(job2.Label, "Trabalho CAM")
-        self.assertEqual(job2.Post, "Fanuc")
+        self.assertFalse(hasattr(job2, "Post"))
         setups = camdoc.job_setups(job2)
         tools = camdoc.job_tools(job2)
         ops = camdoc.job_operations(job2)

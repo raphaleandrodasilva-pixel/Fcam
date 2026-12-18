@@ -85,13 +85,18 @@ limitação):
   cônico, marcador de canto no viewport e aviso/confirmacão para G-code
   incompleto (no-core sem retalho).
 - **Ações de operação:** menu de contexto com Editar, Duplicar (Ctrl+D),
-  Regenerar, Excluir e **Mover para setup** (somente setups compatíveis;
-  recalcula no WCS novo e avisa se falhar, marcando Erro).
+  **Derivar como** (outra estratégia da mesma família mantendo parâmetros e
+  geometria), **Mover para cima/baixo**, **Ver log/avisos**, Regenerar, Excluir,
+  **Mover para setup** (somente setups compatíveis; recalcula no WCS novo e
+  avisa se falhar, marcando Erro) e mover para pasta. A seleção de geometria é
+  feita sem fechar o painel: o editor fica não modal, a geometria atualiza ao
+  vivo e uma mini-barra flutuante permite aceitar, inverter o sentido ou
+  cancelar; a seta de sentido no viewport também é clicável.
 - **Gerenciador de ferramentas** completo: biblioteca padrão + do usuário,
   favoritas, busca, criar/duplicar/editar/excluir/importar/exportar, abas
   Geral/Geometria/Suporte/Dados de corte, prévia 2D, validação e **Inserir no
   documento**.
-- **Simulação 3D** com painel flutuante: mostrar ferramenta/haste/suporte/
+- **Simulação 3D** única (o simulador 2D legado foi removido) com painel flutuante: mostrar ferramenta/haste/suporte/
   peça/bruto, bruto sólido/transparente/oculto, trajetória toda/até a
   posição/oculta, rápidos, alcance por operação ou todas do setup, barra de
   reprodução com velocidade 0,25×–50×, barra de informação e remoção de
