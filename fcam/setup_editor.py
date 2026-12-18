@@ -1603,10 +1603,8 @@ class SetupDialog(QtWidgets.QDialog):
         return None
 
     def _request_pick(self, kind: str, prefix: str) -> list[str] | None:
-        """Usa a pré-seleção; senão pausa o diálogo modal para escolher no viewport."""
-        ref = self._selected_ref(prefix)
-        if ref is not None:
-            return ref
+        """Sempre abre a barra de seleção (fluxo do Fusion): pausa o diálogo modal."""
+        self._clear_viewport_selection()
         self._pending_pick = (kind, None)
         self.done(2)
         return None
