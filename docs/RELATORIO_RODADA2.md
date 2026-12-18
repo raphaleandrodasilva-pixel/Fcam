@@ -74,9 +74,10 @@ confiabilidade (Marcos 0–3), mantendo compatibilidade com `.FCStd` antigos.
 
 ## Execução das Fases 1–2 (e início da Fase 3)
 - **Fase 1 — seleção fluida:** removido o ciclo `exec_()`/`code 2` para seleção.
-  O painel continua aberto e não modal durante a seleção, é reposicionado ao
-  lado do viewport, a geometria é atualizada ao vivo e uma mini-barra flutuante
-  oferece Concluir, Inverter sentido e Cancelar. Os seletores de ponto/face
+  O painel agora executa em laço modeless próprio (sem bloquear o viewport em
+  nenhum momento), fica aberto e é reposicionado ao lado do viewport na
+  seleção; a geometria é atualizada ao vivo e uma mini-barra flutuante oferece
+  Concluir, Inverter sentido e Cancelar. Os seletores de ponto/face
   (alturas, entrada/saída, trecho do perfil e sincronismo do fio) também rodam
   sem fechar o painel. A seta de sentido no viewport tem a propriedade
   `FcamInvertDirection` e um clique nela inverte o corte; objetos de prévia são

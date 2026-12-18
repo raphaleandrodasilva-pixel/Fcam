@@ -438,9 +438,6 @@ class ContourSelectionBar(QtWidgets.QDialog):
             if (str(getattr(obj, "Name", "")).startswith("FcamPreview")
                     or bool(getattr(obj, "FcamInvertDirection", False))):
                 continue
-            if (str(getattr(obj, "Name", "")).startswith("FcamPreview")
-                    or bool(getattr(obj, "FcamInvertDirection", False))):
-                continue
             type_id = str(getattr(obj, "TypeId", ""))
             subs = [str(s) for s in (getattr(sel, "SubElementNames", []) or [])]
             if type_id.startswith("Sketcher::"):
@@ -881,6 +878,35 @@ class OperationDialog(QtWidgets.QDialog):
             pass
 
     # ====================================================== seleção fluida
+    def exec_(self) -> int:
+        """Executa o painel como janela modeless (viewport sempre acessível, estilo Fusion).
+
+        Diferente de QDialog.exec_() modal, o painel não bloqueia o viewport nem
+        a árvore; a seleção e os pickers funcionam sem fechar/reabrir o painel.
+        """
+        if getattr(self, "_exec_running", False):
+            return int(super().exec_())
+        self._exec_running = True
+        loop = QtCore.QEventLoop()
+        try:
+            self.finished.connect(loop.quit)
+        except Exception:
+            pass
+        try:
+            self.setModal(False)
+            self.setWindowModality(QtCore.Qt.NonModal)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            loop.exec_()
+            return int(self.result())
+        finally:
+            self._exec_running = False
+            try:
+                self.finished.disconnect(loop.quit)
+            except Exception:
+                pass
+
     def _run_dialog_unblocked(self, fn: Any) -> Any:
         """Executa um seletor não modal sem fechar o painel (temporariamente não modal)."""
         old_modality = self.windowModality()
