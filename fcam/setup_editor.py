@@ -1611,7 +1611,18 @@ class SetupDialog(QtWidgets.QDialog):
         self.done(2)
         return None
 
+    @staticmethod
+    def _clear_viewport_selection() -> None:
+        # Sem isso o próximo clique em "Z à face"/"X à aresta" reaproveitaria a
+        # mesma seleção e não abriria a barra para escolher outra.
+        try:
+            import FreeCADGui as Gui  # type: ignore
+            Gui.Selection.clearSelection()
+        except Exception:
+            pass
+
     def _apply_wcs_axes(self, x_dir: Any, z_dir: Any) -> None:
+        self._clear_viewport_selection()
         rot = App.Rotation(x_dir, App.Vector(0.0, 0.0, 0.0), z_dir, "ZXY")
         yaw, pitch, roll = rot.toEuler()
         self._loading = True
