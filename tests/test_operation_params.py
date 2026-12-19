@@ -272,5 +272,55 @@ class OperationParamsTest(unittest.TestCase):
         self.assertEqual(summary_no_tool["feed_rate"], 0.0)
 
 
+class ParameterIssuesTest(unittest.TestCase):
+    """Erros com o campo de origem e avisos de coerência (W_PARAM)."""
+
+    def setUp(self):
+        self.tool = models.normalize_tool(sample_tool())
+        self.params = op.default_parameters(self.tool)
+
+    def test_errors_carry_field(self):
+        self.params["passes"]["stepover"] = -1.0
+        self.params["linking"]["ramp_type"] = "linear"
+        self.params["linking"]["ramp_angle"] = 80.0
+        errors = op.validate_parameters(self.params, self.tool)
+        self.assertIsInstance(errors, list)
+        fields = errors.by_field()
+        self.assertIn("passes.stepover", fields)
+        self.assertIn("linking.ramp_angle", fields)
+        self.assertEqual(len(errors.fields), len(errors))
+        self.assertTrue(all(isinstance(e, str) for e in errors))
+        self.assertEqual(op.validate_parameters(op.default_parameters(self.tool), self.tool), [])
+
+    def test_height_error_field(self):
+        self.params["heights"]["top"] = {"from": "stock_top", "offset": -20.0, "override": True}
+        self.params["heights"]["bottom"] = {"from": "stock_top", "offset": -10.0, "override": True}
+        errors = op.validate_parameters(self.params, self.tool)
+        self.assertIn("heights.bottom", errors.by_field())
+
+    def test_coherence_warnings(self):
+        p = self.params
+        self.assertEqual(list(op.parameter_warnings(p, self.tool, kind="mill_pocket_2d")), [])
+        p["passes"]["stepover"] = 12.0                     # > Ø10
+        p["passes"]["multiple_depths"] = True
+        p["passes"]["max_stepdown"] = 30.0                 # > corte 25
+        p["heights"]["top"] = {"from": "stock_top", "offset": 0.0, "override": True}
+        p["heights"]["bottom"] = {"from": "stock_top", "offset": -40.0, "override": True}
+        p["passes"]["stock_to_leave_axial"] = 50.0
+        p["linking"]["ramp_type"] = "helix"
+        p["linking"]["helix_diameter"] = 0.5
+        p["cutting"]["rpm"] = 0
+        w = op.parameter_warnings(p, self.tool, {"stock_top": 0.0, "stock_bottom": -50.0},
+                                  kind="mill_pocket_2d")
+        fields = w.by_field()
+        for f in ("passes.stepover", "passes.max_stepdown", "heights.bottom",
+                  "passes.stock_to_leave_axial", "linking.helix_diameter", "cutting.rpm"):
+            self.assertIn(f, fields, list(w))
+        self.assertIn("40 mm", fields["heights.bottom"][0])
+        # Passo lateral não se aplica a contorno; torno/fio não recebem avisos de fresa.
+        self.assertNotIn("passes.stepover", op.parameter_warnings(p, self.tool, kind="mill_contour_2d").by_field())
+        self.assertEqual(list(op.parameter_warnings(p, self.tool, kind="wire_contour")), [])
+
+
 if __name__ == "__main__":
     unittest.main()

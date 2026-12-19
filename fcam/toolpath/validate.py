@@ -28,6 +28,7 @@ E_GOUGE = "E_GOUGE"            # ferramenta invade a peça (parede, ilha ou fund
 W_GOUGE = "W_GOUGE"            # idem, como aviso (modelo pode não ter a feição; 3D em correção)
 W_BELOW_STOCK = "W_BELOW_STOCK"  # corte muito abaixo do fundo do bruto
 W_ABOVE_CLEARANCE = "W_ABOVE_CLEARANCE"  # corte acima do plano de segurança
+W_PARAM = "W_PARAM"            # parâmetros incoerentes entre si ou com a ferramenta
 
 MESSAGES = {
     E_EMPTY: "A trajetória não tem movimentos.",
@@ -45,6 +46,7 @@ MESSAGES = {
     W_BELOW_STOCK: ("Corte {depth:.2f} mm abaixo do fundo do bruto (Z {z:.3f}) no movimento {move}: "
                     "confira mesa e fixação."),
     W_ABOVE_CLEARANCE: "Movimento de corte acima do plano de segurança (Z {z:.3f}) no movimento {move}.",
+    W_PARAM: "{text}",
 }
 
 
@@ -209,6 +211,18 @@ def validate_operation_result(operation: Any, result: dict[str, Any],
                 report["ok"] = False
             else:
                 report["warnings"].extend(gouges)
+    if family == "milling":
+        try:
+            pw = op.parameter_warnings(p, tool, ctx, kind=kind, setup=getattr(operation, "Setup", None))
+        except Exception:
+            pw = []
+        report["checked"].append(W_PARAM)
+        for field, text in zip(getattr(pw, "fields", [""] * len(pw)), pw):
+            item = _issue(W_PARAM, "warning", text=text)
+            item["field"] = field
+            report["warnings"].append(item)
+        if pw:
+            report["counts"][W_PARAM] = len(pw)
     return report
 
 

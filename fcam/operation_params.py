@@ -930,11 +930,33 @@ def resolved_heights(params: dict[str, Any], ctx: dict[str, float],
     return {key: resolve_height(heights[key], ctx) for key in _HEIGHT_KEYS}
 
 
+class IssueList(list):
+    """Lista de mensagens (str) com o campo de origem de cada uma em ``fields``."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.fields: list[str] = [""] * len(self)
+
+    def add(self, field: str, message: str) -> None:
+        self.append(message)
+        self.fields.append(str(field or ""))
+
+    def by_field(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for field, msg in zip(self.fields, self):
+            out.setdefault(field, []).append(msg)
+        return out
+
+
 def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = None,
                         stock_context: dict[str, float] | None = None,
                         *, require_tool: bool = True, setup: Any | None = None) -> list[str]:
-    """Valida os parâmetros; devolve a lista de erros (vazia = válido)."""
-    errors: list[str] = []
+    """Valida os parâmetros; devolve a lista de erros (vazia = válido).
+
+    A lista é uma ``IssueList``: continua sendo uma lista de textos, mas
+    ``errors.fields[i]`` diz qual campo ("grupo.chave") causou o erro i.
+    """
+    errors = IssueList()
     ctx = default_stock_context()
     if stock_context:
         ctx.update({k: float(v) for k, v in stock_context.items() if k in ctx or k in ("origin_x", "origin_y", "origin_z")})
@@ -945,352 +967,423 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
     linking = params.get("linking", {})
 
     if require_tool and not tool:
-        errors.append("Selecione uma ferramenta para a operação.")
+        errors.add("tool", "Selecione uma ferramenta para a operação.")
     if geometry.get("side") not in SIDES:
-        errors.append("Lado do contorno inválido.")
+        errors.add("geometry.side", "Lado do contorno inválido.")
     if geometry.get("direction") not in DIRECTIONS:
-        errors.append("Sentido de corte inválido.")
+        errors.add("geometry.direction", "Sentido de corte inválido.")
     if geometry.get("compensation") not in COMPENSATION_TYPES:
-        errors.append("Tipo de compensação inválido.")
+        errors.add("geometry.compensation", "Tipo de compensação inválido.")
     if geometry.get("boundary_mode", "stock") not in BOUNDARY_MODES:
-        errors.append("Fronteira inválida.")
+        errors.add("geometry.boundary_mode", "Fronteira inválida.")
     if geometry.get("tool_position", "inside") not in TOOL_POSITIONS:
-        errors.append("Posição da ferramenta na fronteira inválida.")
+        errors.add("geometry.tool_position", "Posição da ferramenta na fronteira inválida.")
     if geometry.get("boundary_side", "inside") not in BOUNDARY_SIDES:
-        errors.append("Lado da boundary inválido (dentro ou fora da área).")
+        errors.add("geometry.boundary_side", "Lado da boundary inválido (dentro ou fora da área).")
     try:
         if not math.isfinite(float(geometry.get("boundary_offset", 0.0))):
             raise ValueError
     except (TypeError, ValueError):
-        errors.append("O offset adicional da fronteira precisa ser um número válido.")
+        errors.add("geometry.boundary_offset", "O offset adicional da fronteira precisa ser um número válido.")
 
     if int(cutting.get("rpm", 0)) < 0:
-        errors.append("A rotação não pode ser negativa.")
+        errors.add("cutting.rpm", "A rotação não pode ser negativa.")
     if float(cutting.get("feed_per_tooth", 0.0)) < 0.0:
-        errors.append("O avanço por dente não pode ser negativo.")
+        errors.add("cutting.feed_per_tooth", "O avanço por dente não pode ser negativo.")
     if float(cutting.get("plunge_feed", 0.0)) < 0.0:
-        errors.append("O avanço de mergulho não pode ser negativo.")
+        errors.add("cutting.plunge_feed", "O avanço de mergulho não pode ser negativo.")
     if float(cutting.get("ramp_feed", 0.0)) < 0.0:
-        errors.append("O avanço de rampa não pode ser negativo.")
+        errors.add("cutting.ramp_feed", "O avanço de rampa não pode ser negativo.")
     for key, label in (("lead_in_feed", "entrada"), ("lead_out_feed", "saída"),
                        ("retract_feed", "retração"), ("transition_feed", "transição")):
         if float(cutting.get(key, 0.0) or 0.0) < 0.0:
-            errors.append(f"O avanço de {label} não pode ser negativo.")
+            errors.add(f"cutting.{key}", f"O avanço de {label} não pode ser negativo.")
     if cutting.get("coolant") not in COOLANTS:
-        errors.append("Refrigeração inválida.")
+        errors.add("cutting.coolant", "Refrigeração inválida.")
     if cutting.get("speed_mode", "rpm") not in ("rpm", "surface_speed"):
-        errors.append("Modo de velocidade inválido.")
+        errors.add("cutting.speed_mode", "Modo de velocidade inválido.")
     if float(cutting.get("surface_speed", 0.0) or 0.0) < 0.0:
-        errors.append("A velocidade de corte não pode ser negativa.")
+        errors.add("cutting.surface_speed", "A velocidade de corte não pode ser negativa.")
 
     if passes.get("multiple_depths") and float(passes.get("max_stepdown", 0.0)) <= 0.0:
-        errors.append("A profundidade máxima por passe precisa ser maior que zero.")
+        errors.add("passes.max_stepdown", "A profundidade máxima por passe precisa ser maior que zero.")
     if float(passes.get("max_stepdown", 0.0)) < 0.0:
-        errors.append("A profundidade máxima por passe não pode ser negativa.")
+        errors.add("passes.max_stepdown", "A profundidade máxima por passe não pode ser negativa.")
     if not (0.0 <= float(passes.get("steep_angle", 45.0) or 45.0) <= 89.0):
-        errors.append("O ângulo do Aço e raso precisa estar entre 0° e 89°.")
+        errors.add("passes.steep_angle", "O ângulo do Aço e raso precisa estar entre 0° e 89°.")
     if float(passes.get("stepover", 0.0)) < 0.0:
-        errors.append("O passo lateral não pode ser negativo.")
+        errors.add("passes.stepover", "O passo lateral não pode ser negativo.")
     if float(passes.get("stock_to_leave_radial", 0.0)) < 0.0:
-        errors.append("O sobremetal radial não pode ser negativo.")
+        errors.add("passes.stock_to_leave_radial", "O sobremetal radial não pode ser negativo.")
     if float(passes.get("stock_to_leave_axial", 0.0)) < 0.0:
-        errors.append("O sobremetal axial não pode ser negativo.")
+        errors.add("passes.stock_to_leave_axial", "O sobremetal axial não pode ser negativo.")
     if int(passes.get("finish_passes", 0)) < 0:
-        errors.append("O número de passes de acabamento não pode ser negativo.")
+        errors.add("passes.finish_passes", "O número de passes de acabamento não pode ser negativo.")
     if int(passes.get("finish_passes", 0)) > 20:
-        errors.append("Use no máximo 20 passes de acabamento.")
+        errors.add("passes.finish_passes", "Use no máximo 20 passes de acabamento.")
     if float(passes.get("finish_stepover", 0.0)) < 0.0:
-        errors.append("O passo de acabamento não pode ser negativo.")
+        errors.add("passes.finish_stepover", "O passo de acabamento não pode ser negativo.")
     if int(passes.get("bottom_finish_passes", 0)) < 0:
-        errors.append("O número de passes de acabamento no fundo não pode ser negativo.")
+        errors.add("passes.bottom_finish_passes", "O número de passes de acabamento no fundo não pode ser negativo.")
     if int(passes.get("bottom_finish_passes", 0)) > 20:
-        errors.append("Use no máximo 20 passes de acabamento no fundo.")
+        errors.add("passes.bottom_finish_passes", "Use no máximo 20 passes de acabamento no fundo.")
     if int(passes.get("radial_rough_passes", 1)) < 1:
-        errors.append("A quantidade de passes radiais de desbaste precisa ser pelo menos 1.")
+        errors.add("passes.radial_rough_passes", "A quantidade de passes radiais de desbaste precisa ser pelo menos 1.")
     if float(passes.get("radial_rough_stepover", 0.0)) < 0.0:
-        errors.append("O passo radial de desbaste não pode ser negativo.")
+        errors.add("passes.radial_rough_stepover", "O passo radial de desbaste não pode ser negativo.")
     if passes.get("depth_order", "by_region") not in DEPTH_ORDERS:
-        errors.append("Ordem de profundidade inválida.")
+        errors.add("passes.depth_order", "Ordem de profundidade inválida.")
     if float(passes.get("tolerance", 0.01)) < 0.0:
-        errors.append("A tolerância não pode ser negativa.")
+        errors.add("passes.tolerance", "A tolerância não pode ser negativa.")
     if int(passes.get("smoothing", 0)) < 0:
-        errors.append("A suavização não pode ser negativa.")
+        errors.add("passes.smoothing", "A suavização não pode ser negativa.")
     if passes.get("tab_mode", "count") not in TAB_MODES:
-        errors.append("Modo de posição das abas inválido.")
+        errors.add("passes.tab_mode", "Modo de posição das abas inválido.")
     if passes.get("tab_shape", "rect") not in TAB_SHAPES:
-        errors.append("Forma das abas inválida.")
+        errors.add("passes.tab_shape", "Forma das abas inválida.")
     if int(passes.get("tab_count", 4)) < 0:
-        errors.append("A quantidade de abas não pode ser negativa.")
+        errors.add("passes.tab_count", "A quantidade de abas não pode ser negativa.")
     if float(passes.get("bore_diameter", 0.0)) < 0.0:
-        errors.append("O diâmetro do Bore não pode ser negativo.")
+        errors.add("passes.bore_diameter", "O diâmetro do Bore não pode ser negativo.")
     if float(passes.get("bore_pitch", 1.0)) <= 0.0:
-        errors.append("O passo helicoidal do Bore precisa ser maior que zero.")
+        errors.add("passes.bore_pitch", "O passo helicoidal do Bore precisa ser maior que zero.")
     if passes.get("bore_pitch_mode", "pitch") == "angle" and not (
             0.0 < float(passes.get("bore_ramp_angle", 3.0)) < 89.0):
-        errors.append("O ângulo da rampa do Bore precisa estar entre 0 e 89°.")
+        errors.add("passes.bore_ramp_angle", "O ângulo da rampa do Bore precisa estar entre 0 e 89°.")
     if float(passes.get("bore_depth", 0.0)) < 0.0:
-        errors.append("A profundidade do Bore não pode ser negativa.")
+        errors.add("passes.bore_depth", "A profundidade do Bore não pode ser negativa.")
     if passes.get("circle_mode", "hole") not in CIRCLE_MODES:
-        errors.append("Modo do Circular inválido.")
+        errors.add("passes.circle_mode", "Modo do Circular inválido.")
     if passes.get("circle_descent", "levels") not in CIRCLE_DESCENTS:
-        errors.append("Descida do Circular inválida.")
+        errors.add("passes.circle_descent", "Descida do Circular inválida.")
     if float(passes.get("circle_diameter", 0.0)) < 0.0:
-        errors.append("O diâmetro do Circular não pode ser negativo.")
+        errors.add("passes.circle_diameter", "O diâmetro do Circular não pode ser negativo.")
     if passes.get("thread_mode", "internal") not in THREAD_MODES:
-        errors.append("Modo da rosca inválido.")
+        errors.add("passes.thread_mode", "Modo da rosca inválido.")
     if float(passes.get("thread_diameter", 0.0)) < 0.0:
-        errors.append("O diâmetro da rosca não pode ser negativo.")
+        errors.add("passes.thread_diameter", "O diâmetro da rosca não pode ser negativo.")
     if float(passes.get("thread_pitch", 1.5)) <= 0.0:
-        errors.append("O passo da rosca precisa ser maior que zero.")
+        errors.add("passes.thread_pitch", "O passo da rosca precisa ser maior que zero.")
     if int(passes.get("thread_starts", 1)) < 1:
-        errors.append("A rosca precisa de pelo menos uma entrada.")
+        errors.add("passes.thread_starts", "A rosca precisa de pelo menos uma entrada.")
     if float(passes.get("engrave_depth", 0.2)) <= 0.0:
-        errors.append("A profundidade de gravação precisa ser maior que zero.")
+        errors.add("passes.engrave_depth", "A profundidade de gravação precisa ser maior que zero.")
     if int(passes.get("engrave_passes", 1)) < 1:
-        errors.append("A gravação precisa de pelo menos um passe.")
+        errors.add("passes.engrave_passes", "A gravação precisa de pelo menos um passe.")
     if float(passes.get("engrave_width", 0.0)) < 0.0:
-        errors.append("A largura de gravação não pode ser negativa.")
+        errors.add("passes.engrave_width", "A largura de gravação não pode ser negativa.")
     if not (1.0 <= float(passes.get("adaptive_load", 40.0)) <= 90.0):
-        errors.append("A carga radial do Adaptive precisa estar entre 1% e 90%.")
+        errors.add("passes.adaptive_load", "A carga radial do Adaptive precisa estar entre 1% e 90%.")
     if float(passes.get("stock_3d", 0.0)) < 0.0:
-        errors.append("O sobremetal 3D não pode ser negativo.")
+        errors.add("passes.stock_3d", "O sobremetal 3D não pode ser negativo.")
     wmin = float(passes.get("waterline_min_slope", 0.0))
     wmax = float(passes.get("waterline_max_slope", 90.0))
     if wmin < 0.0 or wmax > 90.0 or wmin > wmax:
-        errors.append("A faixa de inclinação do waterline precisa estar entre 0° e 90° (mín <= máx).")
+        errors.add("passes.waterline_min_slope", "A faixa de inclinação do waterline precisa estar entre 0° e 90° (mín <= máx).")
     if not (1.0 <= float(passes.get("rough_stepover", 50.0)) <= 90.0):
-        errors.append("O passo do desbaste 3D precisa estar entre 1% e 90% do diâmetro.")
+        errors.add("passes.rough_stepover", "O passo do desbaste 3D precisa estar entre 1% e 90% do diâmetro.")
     if float(passes.get("lathe_hole_depth", 0.0)) < 0.0:
-        errors.append("A profundidade do furo no torno não pode ser negativa.")
+        errors.add("passes.lathe_hole_depth", "A profundidade do furo no torno não pode ser negativa.")
     if float(passes.get("lathe_profile_start_ext", 0.0)) < 0.0 or float(passes.get("lathe_profile_end_ext", 0.0)) < 0.0:
-        errors.append("As extensões do perfil do torno não podem ser negativas.")
+        errors.add("passes.lathe_profile_start_ext", "As extensões do perfil do torno não podem ser negativas.")
     if float(passes.get("lathe_groove_depth", 1.0)) <= 0.0:
-        errors.append("A profundidade do canal do torno precisa ser maior que zero.")
+        errors.add("passes.lathe_groove_depth", "A profundidade do canal do torno precisa ser maior que zero.")
     if float(passes.get("lathe_groove_width", 0.0)) < 0.0:
-        errors.append("A largura do canal do torno não pode ser negativa.")
+        errors.add("passes.lathe_groove_width", "A largura do canal do torno não pode ser negativa.")
     if not (0.0 <= float(passes.get("lathe_groove_overlap", 0.25)) < 1.0):
-        errors.append("A sobreposição do canal precisa estar entre 0% e 100%.")
+        errors.add("passes.lathe_groove_overlap", "A sobreposição do canal precisa estar entre 0% e 100%.")
     if float(passes.get("lathe_groove_peck_depth", 0.0)) < 0.0:
-        errors.append("A profundidade de quebra-cavaco do canal não pode ser negativa.")
+        errors.add("passes.lathe_groove_peck_depth", "A profundidade de quebra-cavaco do canal não pode ser negativa.")
     if not (0.05 <= float(passes.get("lathe_partoff_feed_reduction", 0.5)) <= 1.0):
-        errors.append("A redução de avanço do corte precisa estar entre 5% e 100%.")
+        errors.add("passes.lathe_partoff_feed_reduction", "A redução de avanço do corte precisa estar entre 5% e 100%.")
     if float(passes.get("scallop_height", 0.05)) <= 0.0:
-        errors.append("A altura de crista (scallop) precisa ser maior que zero.")
+        errors.add("passes.scallop_height", "A altura de crista (scallop) precisa ser maior que zero.")
     if not (0.0 <= float(passes.get("pencil_min_angle", 30.0)) <= 180.0):
-        errors.append("O ângulo mínimo do Pencil precisa estar entre 0° e 180°.")
+        errors.add("passes.pencil_min_angle", "O ângulo mínimo do Pencil precisa estar entre 0° e 180°.")
     if float(passes.get("pencil_depth", 0.0)) < 0.0:
-        errors.append("A profundidade do Pencil não pode ser negativa.")
+        errors.add("passes.pencil_depth", "A profundidade do Pencil não pode ser negativa.")
     if float(passes.get("rest_previous_diameter", 0.0)) < 0.0:
-        errors.append("O diâmetro da ferramenta anterior (sobra) não pode ser negativo.")
+        errors.add("passes.rest_previous_diameter", "O diâmetro da ferramenta anterior (sobra) não pode ser negativo.")
     if float(passes.get("rest_threshold", 0.05)) < 0.0:
-        errors.append("O limiar da sobra 3D não pode ser negativo.")
+        errors.add("passes.rest_threshold", "O limiar da sobra 3D não pode ser negativo.")
     if float(passes.get("lathe_thread_length", 20.0)) <= 0.0:
-        errors.append("O comprimento da rosca do torno precisa ser maior que zero.")
+        errors.add("passes.lathe_thread_length", "O comprimento da rosca do torno precisa ser maior que zero.")
     for key, label in (("lathe_thread_finish_passes", "passes de acabamento da rosca"),
                        ("lathe_thread_chamfer", "chanfro da rosca"),
                        ("lathe_thread_spring_passes", "passadas vazias da rosca")):
         if int(passes.get(key, 0)) < 0 or int(passes.get(key, 0)) > 99:
-            errors.append(f"O campo {label} precisa estar entre 0 e 99.")
+            errors.add(f"passes.{key}", f"O campo {label} precisa estar entre 0 e 99.")
     if float(passes.get("tab_width", 4.0)) < 0.0:
-        errors.append("A largura das abas não pode ser negativa.")
+        errors.add("passes.tab_width", "A largura das abas não pode ser negativa.")
     if float(passes.get("tab_height", 2.0)) < 0.0:
-        errors.append("A altura das abas não pode ser negativa.")
+        errors.add("passes.tab_height", "A altura das abas não pode ser negativa.")
     if not (-360.0 <= float(passes.get("tab_angle", 0.0)) <= 360.0):
-        errors.append("O ângulo inicial das abas precisa estar entre -360° e 360°.")
+        errors.add("passes.tab_angle", "O ângulo inicial das abas precisa estar entre -360° e 360°.")
     if not (0.0 <= float(passes.get("taper_angle", 0.0)) < 90.0):
-        errors.append("O ângulo de inclinação (taper) precisa estar entre 0° e 90°.")
+        errors.add("passes.taper_angle", "O ângulo de inclinação (taper) precisa estar entre 0° e 90°.")
     if float(passes.get("open_extension_start", 0.0)) < 0.0:
-        errors.append("A extensão inicial do contorno aberto não pode ser negativa.")
+        errors.add("passes.open_extension_start", "A extensão inicial do contorno aberto não pode ser negativa.")
     if float(passes.get("open_extension_end", 0.0)) < 0.0:
-        errors.append("A extensão final do contorno aberto não pode ser negativa.")
+        errors.add("passes.open_extension_end", "A extensão final do contorno aberto não pode ser negativa.")
     if float(passes.get("rest_tool_diameter", 0.0)) < 0.0:
-        errors.append("O diâmetro da ferramenta anterior (usinagem de sobra) não pode ser negativo.")
+        errors.add("passes.rest_tool_diameter", "O diâmetro da ferramenta anterior (usinagem de sobra) não pode ser negativo.")
     if float(passes.get("finish_depth", 0.0) or 0.0) < 0.0:
-        errors.append("A profundidade de acabamento (Z) não pode ser negativa.")
+        errors.add("passes.finish_depth", "A profundidade de acabamento (Z) não pode ser negativa.")
     if int(passes.get("finish_depth_passes", 0) or 0) < 0:
-        errors.append("Os passes de acabamento (Z) não podem ser negativos.")
+        errors.add("passes.finish_depth_passes", "Os passes de acabamento (Z) não podem ser negativos.")
     if float(passes.get("pocket_corner_radius", 0.0) or 0.0) < 0.0:
-        errors.append("O raio de canto arredondado da cavidade não pode ser negativo.")
+        errors.add("passes.pocket_corner_radius", "O raio de canto arredondado da cavidade não pode ser negativo.")
     if float(passes.get("adaptive_min_radius", 0.0) or 0.0) < 0.0:
-        errors.append("O raio mínimo de corte do Adaptive não pode ser negativo.")
+        errors.add("passes.adaptive_min_radius", "O raio mínimo de corte do Adaptive não pode ser negativo.")
     if float(passes.get("drill_breakthrough", 0.0) or 0.0) < 0.0:
-        errors.append("A profundidade de rompimento da furação não pode ser negativa.")
+        errors.add("passes.drill_breakthrough", "A profundidade de rompimento da furação não pode ser negativa.")
     if float(passes.get("pre_drill_depth", 0.0)) < 0.0:
-        errors.append("A profundidade da pré-furação não pode ser negativa.")
+        errors.add("passes.pre_drill_depth", "A profundidade da pré-furação não pode ser negativa.")
     if float(passes.get("stepover_min", 0.0)) < 0.0:
-        errors.append("O passo lateral mínimo não pode ser negativo.")
+        errors.add("passes.stepover_min", "O passo lateral mínimo não pode ser negativo.")
     if float(passes.get("stepover_max", 0.0)) < 0.0:
-        errors.append("O passo lateral máximo não pode ser negativo.")
+        errors.add("passes.stepover_max", "O passo lateral máximo não pode ser negativo.")
     if (float(passes.get("stepover_max", 0.0)) > 0.0
             and float(passes.get("stepover_min", 0.0)) > float(passes.get("stepover_max", 0.0)) + 1e-9):
-        errors.append("O passo lateral mínimo não pode ser maior que o máximo.")
+        errors.add("passes.stepover_min", "O passo lateral mínimo não pode ser maior que o máximo.")
     if passes.get("pocket_pattern", "offset") not in POCKET_PATTERNS:
-        errors.append("Padrão de cavidade inválido.")
+        errors.add("passes.pocket_pattern", "Padrão de cavidade inválido.")
     if not (-360.0 <= float(passes.get("pass_angle", 0.0)) <= 360.0):
-        errors.append("O ângulo do passe de Facear precisa estar entre -360° e 360°.")
+        errors.add("passes.pass_angle", "O ângulo do passe de Facear precisa estar entre -360° e 360°.")
     if float(passes.get("stock_extension", 2.0)) < 0.0:
-        errors.append("A extensão além do bruto não pode ser negativa.")
+        errors.add("passes.stock_extension", "A extensão além do bruto não pode ser negativa.")
     if float(passes.get("blank_distance", 0.0)) < 0.0:
-        errors.append("A distância do bruto (Blank Distance) não pode ser negativa.")
+        errors.add("passes.blank_distance", "A distância do bruto (Blank Distance) não pode ser negativa.")
     if float(passes.get("wall_stock", 0.0)) < 0.0:
-        errors.append("O sobremetal de parede (Wall Stock) não pode ser negativo.")
+        errors.add("passes.wall_stock", "O sobremetal de parede (Wall Stock) não pode ser negativo.")
     if not (-1000.0 <= float(passes.get("floor_stock", 0.0)) <= 1000.0):
-        errors.append("O sobremetal de fundo (Floor Stock) precisa estar entre -1000 e 1000 mm.")
+        errors.add("passes.floor_stock", "O sobremetal de fundo (Floor Stock) precisa estar entre -1000 e 1000 mm.")
     if passes.get("pass_direction") not in PASS_DIRECTIONS:
-        errors.append("Direção do passe inválida.")
+        errors.add("passes.pass_direction", "Direção do passe inválida.")
     if passes.get("pass_mode") not in PASS_MODES:
-        errors.append("Modo do passe inválido.")
+        errors.add("passes.pass_mode", "Modo do passe inválido.")
     if passes.get("drill_cycle") not in DRILL_CYCLES:
-        errors.append("Ciclo de furação inválido.")
+        errors.add("passes.drill_cycle", "Ciclo de furação inválido.")
     if passes.get("drill_return_plane", "G99") not in DRILL_RETURN_PLANES:
-        errors.append("Plano de retorno da furação inválido (use G98 ou G99).")
+        errors.add("passes.drill_return_plane", "Plano de retorno da furação inválido (use G98 ou G99).")
     if float(passes.get("peck_depth", 0.0)) <= 0.0:
-        errors.append("A profundidade do pica-pau/quebra-cavaco precisa ser maior que zero.")
+        errors.add("passes.peck_depth", "A profundidade do pica-pau/quebra-cavaco precisa ser maior que zero.")
     if float(passes.get("chip_break_retract", 0.0)) < 0.0:
-        errors.append("A retração do quebra-cavaco não pode ser negativa.")
+        errors.add("passes.chip_break_retract", "A retração do quebra-cavaco não pode ser negativa.")
     if float(passes.get("dwell_time", 0.0)) < 0.0:
-        errors.append("O tempo de temporização no fundo não pode ser negativo.")
+        errors.add("passes.dwell_time", "O tempo de temporização no fundo não pode ser negativo.")
     if float(passes.get("ream_allowance", 0.0)) < 0.0:
-        errors.append("A sobremetal de alargamento não pode ser negativa.")
+        errors.add("passes.ream_allowance", "A sobremetal de alargamento não pode ser negativa.")
     if float(passes.get("counterbore_diameter", 0.0)) < 0.0:
-        errors.append("O diâmetro do escareamento não pode ser negativo.")
+        errors.add("passes.counterbore_diameter", "O diâmetro do escareamento não pode ser negativo.")
     if float(passes.get("counterbore_depth", 0.0)) < 0.0:
-        errors.append("A profundidade do escareamento não pode ser negativa.")
+        errors.add("passes.counterbore_depth", "A profundidade do escareamento não pode ser negativa.")
     if int(passes.get("tab_count", 4)) < 0:
-        errors.append("A quantidade de abas não pode ser negativa.")
+        errors.add("passes.tab_count", "A quantidade de abas não pode ser negativa.")
 
     base_heights = heights_from_setup(setup)
     for key in _HEIGHT_KEYS:
         spec = heights.get(key, {}) if isinstance(heights, dict) else {}
         if isinstance(spec, dict) and bool(spec.get("override", True)):
             if spec.get("from") not in HEIGHT_REFERENCES[key]:
-                errors.append(f"{HEIGHT_LABELS[key]}: referência inválida.")
+                errors.add(f"heights.{key}", f"{HEIGHT_LABELS[key]}: referência inválida.")
             elif spec.get("from") == "face" and not (
                 isinstance(spec.get("face_ref"), (list, tuple)) and len(spec.get("face_ref")) == 2
             ):
-                errors.append(f"{HEIGHT_LABELS[key]}: escolha uma face no modelo para esta altura.")
+                errors.add(f"heights.{key}", f"{HEIGHT_LABELS[key]}: escolha uma face no modelo para esta altura.")
         else:
             base = base_heights[key]
             if base.get("from") not in HEIGHT_REFERENCES[key]:
-                errors.append(f"{HEIGHT_LABELS[key]}: referência inválida no padrão do setup.")
+                errors.add(f"heights.{key}", f"{HEIGHT_LABELS[key]}: referência inválida no padrão do setup.")
             elif base.get("from") == "face" and not (
                 isinstance(base.get("face_ref"), (list, tuple)) and len(base.get("face_ref")) == 2
             ):
-                errors.append(f"{HEIGHT_LABELS[key]}: o padrão do setup usa face, mas nenhuma face está escolhida.")
+                errors.add(f"heights.{key}", f"{HEIGHT_LABELS[key]}: o padrão do setup usa face, mas nenhuma face está escolhida.")
     resolved = resolved_heights(params, ctx, setup)
     if resolved["clearance"] < resolved["retract"] - 1e-9:
-        errors.append("A altura de clearance precisa ficar acima ou igual à altura de retração.")
+        errors.add("heights.clearance", "A altura de clearance precisa ficar acima ou igual à altura de retração.")
     if resolved["retract"] < resolved["feed"] - 1e-9:
-        errors.append("A altura de retração precisa ficar acima ou igual à altura de entrada.")
+        errors.add("heights.retract", "A altura de retração precisa ficar acima ou igual à altura de entrada.")
     if resolved["feed"] < resolved["top"] - 1e-9:
-        errors.append("A altura de entrada precisa ficar acima ou igual à altura do topo.")
+        errors.add("heights.feed", "A altura de entrada precisa ficar acima ou igual à altura do topo.")
     if resolved["top"] <= resolved["bottom"] + 1e-9:
-        errors.append("A altura do topo precisa ser maior que a altura do fundo.")
+        errors.add("heights.bottom", "A altura do topo precisa ser maior que a altura do fundo.")
 
     if linking.get("lead_in_type") not in LEAD_TYPES:
-        errors.append("Tipo de entrada (lead-in) inválido.")
+        errors.add("linking.lead_in_type", "Tipo de entrada (lead-in) inválido.")
     if linking.get("lead_out_type") not in LEAD_TYPES:
-        errors.append("Tipo de saída (lead-out) inválido.")
+        errors.add("linking.lead_out_type", "Tipo de saída (lead-out) inválido.")
     if float(linking.get("lead_in_size", 0.0)) < 0.0:
-        errors.append("O tamanho da entrada não pode ser negativo.")
+        errors.add("linking.lead_in_size", "O tamanho da entrada não pode ser negativo.")
     if float(linking.get("lead_out_size", 0.0)) < 0.0:
-        errors.append("O tamanho da saída não pode ser negativo.")
+        errors.add("linking.lead_out_size", "O tamanho da saída não pode ser negativo.")
     if float(linking.get("overlap", 0.0)) < 0.0:
-        errors.append("A sobreposição não pode ser negativa.")
+        errors.add("linking.overlap", "A sobreposição não pode ser negativa.")
     if linking.get("ramp_type") not in RAMP_TYPES:
-        errors.append("Tipo de rampa inválido.")
+        errors.add("linking.ramp_type", "Tipo de rampa inválido.")
     if linking.get("ramp_type") != "none":
         angle = float(linking.get("ramp_angle", 0.0))
         if not (0.0 < angle <= 45.0):
-            errors.append("O ângulo da rampa precisa estar entre 0° e 45°.")
+            errors.add("linking.ramp_angle", "O ângulo da rampa precisa estar entre 0° e 45°.")
         if float(linking.get("ramp_length", 0.0)) < 0.0:
-            errors.append("O comprimento da rampa não pode ser negativo.")
+            errors.add("linking.ramp_length", "O comprimento da rampa não pode ser negativo.")
     if linking.get("ramp_type") == "helix" and float(linking.get("helix_diameter", 0.0)) <= 0.0:
-        errors.append("O diâmetro da hélice precisa ser maior que zero.")
+        errors.add("linking.helix_diameter", "O diâmetro da hélice precisa ser maior que zero.")
     for key, label in (("lead_in_sweep_angle", "entrada"), ("lead_out_sweep_angle", "saída")):
         angle = float(linking.get(key, 90.0))
         if not (1.0 <= angle <= 270.0):
-            errors.append(f"O ângulo de varredura do lead de {label} precisa estar entre 1° e 270°.")
+            errors.add(f"linking.{key}", f"O ângulo de varredura do lead de {label} precisa estar entre 1° e 270°.")
     if float(linking.get("keep_down_distance", 0.0)) < 0.0:
-        errors.append("A distância máxima para permanecer abaixo não pode ser negativa.")
+        errors.add("linking.keep_down_distance", "A distância máxima para permanecer abaixo não pode ser negativa.")
     if float(linking.get("keep_down_lift", 0.0)) < 0.0:
-        errors.append("A altura de levantamento (keep tool down) não pode ser negativa.")
+        errors.add("linking.keep_down_lift", "A altura de levantamento (keep tool down) não pode ser negativa.")
     if linking.get("retract_policy", "full") not in RETRACT_POLICIES:
-        errors.append("Política de retração inválida.")
+        errors.add("linking.retract_policy", "Política de retração inválida.")
     if float(linking.get("safe_distance", 2.0)) < 0.0:
-        errors.append("A distância de segurança não pode ser negativa.")
+        errors.add("linking.safe_distance", "A distância de segurança não pode ser negativa.")
     for which, label in (("entry", "entrada"), ("exit", "saída")):
         point = linking.get(which) or {}
         if point.get("mode") not in ("auto", "absolute", "point"):
-            errors.append(f"Modo do ponto de {label} inválido.")
+            errors.add(f"linking.{which}", f"Modo do ponto de {label} inválido.")
         elif point.get("mode") in ("absolute", "point"):
             for axis in ("x", "y", "z"):
                 try:
                     if not math.isfinite(float(point.get(axis, 0.0))):
                         raise ValueError
                 except (TypeError, ValueError):
-                    errors.append(f"Coordenada {axis.upper()} do ponto de {label} inválida.")
+                    errors.add(f"linking.{which}", f"Coordenada {axis.upper()} do ponto de {label} inválida.")
             if point.get("mode") == "point":
                 ref = point.get("ref")
                 if not (isinstance(ref, (list, tuple)) and len(ref) == 2):
-                    errors.append(
+                    errors.add(f"linking.{which}", 
                         f"Ponto de {label}: escolha um ponto no modelo com “Escolher no modelo…” "
                         "ou use coordenada absoluta."
                     )
     # Fio (erosão)
     if float(passes.get("wire_diameter", 0.25)) <= 0.0:
-        errors.append("O diâmetro do fio precisa ser maior que zero.")
+        errors.add("passes.wire_diameter", "O diâmetro do fio precisa ser maior que zero.")
     if float(passes.get("wire_gap", 0.03)) < 0.0:
-        errors.append("A folga de faísca (gap) do fio não pode ser negativa.")
+        errors.add("passes.wire_gap", "A folga de faísca (gap) do fio não pode ser negativa.")
     if float(passes.get("wire_stock", 0.1)) < 0.0:
-        errors.append("O sobremetal do fio não pode ser negativo.")
+        errors.add("passes.wire_stock", "O sobremetal do fio não pode ser negativo.")
     if int(passes.get("wire_skim_passes", 2)) < 0 or int(passes.get("wire_skim_passes", 2)) > 20:
-        errors.append("As passadas de acabamento do fio precisam estar entre 0 e 20.")
+        errors.add("passes.wire_skim_passes", "As passadas de acabamento do fio precisam estar entre 0 e 20.")
     if float(passes.get("wire_skim_offset", 0.02)) < 0.0:
-        errors.append("O offset das passadas de acabamento do fio não pode ser negativo.")
+        errors.add("passes.wire_skim_offset", "O offset das passadas de acabamento do fio não pode ser negativo.")
     if int(passes.get("wire_offset_number", 1)) < 0 or int(passes.get("wire_offset_number", 1)) > 999:
-        errors.append("O número D do fio precisa estar entre 0 e 999.")
+        errors.add("passes.wire_offset_number", "O número D do fio precisa estar entre 0 e 999.")
     if float(passes.get("wire_feed", 6.0)) <= 0.0:
-        errors.append("O avanço do fio precisa ser maior que zero.")
+        errors.add("passes.wire_feed", "O avanço do fio precisa ser maior que zero.")
     if not str(passes.get("wire_condition", "C1") or "").strip():
-        errors.append("Informe a condição de corte do fio.")
+        errors.add("passes.wire_condition", "Informe a condição de corte do fio.")
     if passes.get("wire_compensation", "control") not in WIRE_COMPENSATIONS:
-        errors.append("Modo de compensação do fio inválido.")
+        errors.add("passes.wire_compensation", "Modo de compensação do fio inválido.")
     if passes.get("wire_taper_mode", "inward") not in WIRE_TAPER_MODES:
-        errors.append("Modo do cônico do fio inválido.")
+        errors.add("passes.wire_taper_mode", "Modo do cônico do fio inválido.")
     if passes.get("wire_taper_reference", "upper") not in WIRE_TAPER_REFS:
-        errors.append("Plano de referência do cônico do fio inválido.")
+        errors.add("passes.wire_taper_reference", "Plano de referência do cônico do fio inválido.")
     if passes.get("wire_corner_treatment", "sharp") not in WIRE_CORNER_TREATMENTS:
-        errors.append("Tratamento de canto do fio inválido.")
+        errors.add("passes.wire_corner_treatment", "Tratamento de canto do fio inválido.")
     if passes.get("wire_entry_type", "line") not in WIRE_ENTRY_TYPES:
-        errors.append("Tipo de entrada do fio inválido.")
+        errors.add("passes.wire_entry_type", "Tipo de entrada do fio inválido.")
     if passes.get("wire_bridge_stop", "M00") not in WIRE_BRIDGE_STOPS:
-        errors.append("Parada programada da ponte do fio inválida.")
+        errors.add("passes.wire_bridge_stop", "Parada programada da ponte do fio inválida.")
     if not (0.0 <= float(passes.get("wire_taper_angle", 0.0)) < 89.0):
-        errors.append("O ângulo do cônico do fio precisa estar entre 0° e 89°.")
+        errors.add("passes.wire_taper_angle", "O ângulo do cônico do fio precisa estar entre 0° e 89°.")
     if not (0.0 < float(passes.get("wire_max_angle", 30.0)) <= 90.0):
-        errors.append("O ângulo máximo da máquina de fio precisa estar entre 0° e 90°.")
+        errors.add("passes.wire_max_angle", "O ângulo máximo da máquina de fio precisa estar entre 0° e 90°.")
     if float(passes.get("wire_nocore_stepover", 2.0)) <= 0.0:
-        errors.append("O passo dos offsets sem retalho precisa ser maior que zero.")
+        errors.add("passes.wire_nocore_stepover", "O passo dos offsets sem retalho precisa ser maior que zero.")
     if int(passes.get("wire_nocore_max_passes", 60)) < 1:
-        errors.append("O número máximo de offsets sem retalho precisa ser pelo menos 1.")
+        errors.add("passes.wire_nocore_max_passes", "O número máximo de offsets sem retalho precisa ser pelo menos 1.")
     if float(passes.get("wire_entry_radius", 2.0)) < 0.0:
-        errors.append("O raio da entrada em arco do fio não pode ser negativo.")
+        errors.add("passes.wire_entry_radius", "O raio da entrada em arco do fio não pode ser negativo.")
     if float(passes.get("wire_bridge_length", 3.0)) < 0.0:
-        errors.append("O comprimento da ponte do fio não pode ser negativo.")
+        errors.add("passes.wire_bridge_length", "O comprimento da ponte do fio não pode ser negativo.")
     for ri, row in enumerate(passes.get("wire_passes", []) or []):
         if not isinstance(row, dict):
-            errors.append(f"Passada {ri + 1} da tabela do fio inválida.")
+            errors.add("passes.wire_passes", f"Passada {ri + 1} da tabela do fio inválida.")
             continue
         if float(row.get("offset", 0.0)) < 0.0:
-            errors.append(f"Passada {ri + 1} do fio: offset não pode ser negativo.")
+            errors.add("passes.wire_passes", f"Passada {ri + 1} do fio: offset não pode ser negativo.")
         if float(row.get("feed", 0.0)) <= 0.0:
-            errors.append(f"Passada {ri + 1} do fio: avanço precisa ser maior que zero.")
+            errors.add("passes.wire_passes", f"Passada {ri + 1} do fio: avanço precisa ser maior que zero.")
         if int(row.get("d_number", 0)) < 0 or int(row.get("d_number", 0)) > 999:
-            errors.append(f"Passada {ri + 1} do fio: número D inválido.")
+            errors.add("passes.wire_passes", f"Passada {ri + 1} do fio: número D inválido.")
         if not str(row.get("condition", "") or "").strip():
-            errors.append(f"Passada {ri + 1} do fio: condição de corte vazia.")
+            errors.add("passes.wire_passes", f"Passada {ri + 1} do fio: condição de corte vazia.")
     return errors
+
+
+_STEPOVER_KINDS = ("mill_pocket_2d", "mill_face", "mill_3d_parallel", "mill_3d_spiral", "mill_3d_radial")
+_DEPTH_KINDS = ("mill_contour_2d", "mill_pocket_2d", "mill_slot", "mill_adaptive", "mill_face", "mill_circle")
+
+
+def parameter_warnings(params: dict[str, Any], tool: dict[str, Any] | None = None,
+                       stock_context: dict[str, float] | None = None, *, kind: str = "",
+                       setup: Any | None = None) -> IssueList:
+    """Avisos de coerência entre campos e com a ferramenta (não bloqueiam a geração).
+
+    Complementa ``validate_parameters`` (valores isolados): aqui entram relações
+    como passo lateral maior que o diâmetro ou profundidade maior que o corte.
+    """
+    warns = IssueList()
+    params = params or {}
+    passes = params.get("passes", {}) or {}
+    cutting = params.get("cutting", {}) or {}
+    linking = params.get("linking", {}) or {}
+    tool = tool or {}
+
+    def num(d: dict[str, Any], key: str, default: float = 0.0) -> float:
+        try:
+            v = float(d.get(key, default) or 0.0)
+            return v if math.isfinite(v) else default
+        except (TypeError, ValueError):
+            return default
+
+    diameter = num(tool, "diameter")
+    flute = num(tool, "flute_length")
+    milling = kind.startswith("mill_")
+    if milling and diameter > 0.0 and kind in _STEPOVER_KINDS:
+        stepover = num(passes, "stepover")
+        if stepover > diameter + 1e-9:
+            warns.add("passes.stepover",
+                      f"Passo lateral {stepover:g} mm maior que o diâmetro da ferramenta ({diameter:g} mm): "
+                      "sobra material entre os passes.")
+    if milling and flute > 0.0 and kind in _DEPTH_KINDS:
+        if passes.get("multiple_depths") and num(passes, "max_stepdown") > flute + 1e-9:
+            warns.add("passes.max_stepdown",
+                      f"Profundidade por passe {num(passes, 'max_stepdown'):g} mm maior que o comprimento "
+                      f"de corte da ferramenta ({flute:g} mm).")
+        try:
+            ctx = default_stock_context()
+            if stock_context:
+                ctx.update({k: float(v) for k, v in stock_context.items()})
+            h = resolved_heights(params, ctx, setup)
+            depth = float(h["top"]) - float(h["bottom"])
+        except Exception:
+            depth = 0.0
+        if depth > flute + 1e-6:
+            warns.add("heights.bottom",
+                      f"Profundidade total {depth:g} mm maior que o comprimento de corte ({flute:g} mm): "
+                      "risco de a haste encostar na parede.")
+        if depth > 0.0 and num(passes, "stock_to_leave_axial") >= depth - 1e-9:
+            warns.add("passes.stock_to_leave_axial",
+                      "O sobremetal axial é maior ou igual à profundidade: nada será cortado no fundo.")
+    if milling and diameter > 0.0 and linking.get("ramp_type") == "helix":
+        hd = num(linking, "helix_diameter")
+        if hd > 0.0 and hd < diameter * 0.1:
+            warns.add("linking.helix_diameter",
+                      f"Diâmetro da hélice ({hd:g} mm) muito pequeno para a ferramenta Ø{diameter:g}: "
+                      "a entrada vira praticamente um mergulho.")
+    if milling and kind in _STEPOVER_KINDS:
+        fs = num(passes, "finish_stepover")
+        if int(num(passes, "finish_passes")) > 0 and fs > 0.0 and fs > num(passes, "stepover") > 0.0:
+            warns.add("passes.finish_stepover", "O passo de acabamento é maior que o passo de desbaste.")
+    if tool and not kind.startswith("wire_") and kind not in ("", "mill_probe"):
+        if num(cutting, "rpm") <= 0.0 and cutting.get("speed_mode", "rpm") == "rpm":
+            warns.add("cutting.rpm", "Rotação zero: o programa sairá sem velocidade de spindle.")
+    return warns
 
 
 def effective_rpm(params: dict[str, Any], tool: dict[str, Any] | None = None) -> int:
