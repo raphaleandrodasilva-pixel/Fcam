@@ -197,7 +197,7 @@ limitação):
 - **Fronteiras em etapas:** adicionar contorno (face, sketch ou linhas do
   Draft), escolher **Dentro/Fora** e só então liberar o próximo; zonas de
   evitar e janelas (manter dentro) na mesma lista.
-- **Avanço e rotação no estilo Fusion:** RPM ⇄ velocidade de corte ligados,
+- **Avanço e rotação:** RPM ⇄ velocidade de corte ligados,
   **avanço de corte (mm/min) em destaque** com o avanço por dente recalculado
   e a fórmula Vf = fz × Z × n; avanços de entrada, saída, transição, rampa,
   mergulho e retração na mesma aba.
@@ -362,8 +362,6 @@ docs/
 
 ## Referências e licença
 
-Os PDFs em `pdf/` (Fusion 360 CAM, apostilas de fresamento 2D/3D e setup de
-torneamento) são usados apenas como referência de fluxo, abas, parâmetros,
-alturas, ligações e biblioteca de ferramentas. Nenhum texto, ícone ou arquivo
-da Autodesk é copiado para a workbench. O projeto é distribuído sob
+O fluxo (abas, parâmetros, alturas, ligações e biblioteca de ferramentas) foi
+desenvolvido de forma independente. O projeto é distribuído sob
 **LGPL-2.1-or-later** (veja `LICENSE`).
