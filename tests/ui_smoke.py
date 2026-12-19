@@ -337,6 +337,15 @@ def main_editors():
             assert not edit_setup._compute_stock()["valid"]
             edit_setup.stock_mode_combo.setCurrentIndex(edit_setup.stock_mode_combo.findData("FixedBox"))
             app.processEvents()
+            # Fixações: adicionar linha, ler de volta e remover.
+            assert edit_setup.fixtures_table.rowCount() == 0
+            edit_setup._add_fixture_row({"object": edit_setup._fixture_candidates()[0][0], "top": 14.0,
+                                         "side_offset": 3.0, "z_offset": 1.5})
+            _fx = edit_setup._collect_fixtures()
+            assert len(_fx) == 1 and _fx[0]["top"] == 14.0 and _fx[0]["side_offset"] == 3.0, _fx
+            edit_setup.fixtures_table.setCurrentCell(0, 1)
+            edit_setup._remove_fixture_row()
+            assert edit_setup._collect_fixtures() == []
             edit_setup.name_edit.setText("Setup Fresamento")
             edit_setup.op_type_combo.setCurrentIndex(edit_setup.op_type_combo.findData("Milling"))
             app.processEvents()

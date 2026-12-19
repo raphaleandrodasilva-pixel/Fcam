@@ -245,4 +245,34 @@ def simulate(operations: list[Any], *, resolution: float = DEFAULT_RESOLUTION,
             result.collisions = [it for it in scanner.scan() if it.get("kind") in ("shank", "holder")]
         except Exception as exc:
             result.warnings.append(f"Checagem de colisão falhou: {exc}")
+    if check_collisions and result.family == "milling":
+        fixture = _fixture_compound(first.get("setup"))
+        if fixture is not None:
+            from . import pathcheck
+            fctx = [dict(c, part_shape=fixture) for c in contexts]
+            fscan = pathcheck.PathCollisionScanner(
+                points, lambda i: fctx[max(0, min(len(fctx) - 1, int(points[i].get("source_op", 0) or 0)))],
+                part_shape=fixture, stride=max(1, int(collision_stride)))
+            try:
+                for it in fscan.scan():
+                    if it.get("kind") in ("cut", "shank", "holder"):
+                        item = dict(it)
+                        item["target"] = "fixação"
+                        item["label"] = f"Fixação: {it.get('label', '')}"
+                        result.collisions.append(item)
+            except Exception as exc:
+                result.warnings.append(f"Checagem de colisão com fixações falhou: {exc}")
     return result
+
+
+def _fixture_compound(setup: Any) -> Any:
+    """Sólidos das fixações do setup (globais), ou None."""
+    try:
+        from ..toolpath.fixtures import fixture_zones
+        shapes = [z["shape"] for z in fixture_zones(setup) if z.get("shape") is not None]
+    except Exception:
+        return None
+    if not shapes:
+        return None
+    import Part
+    return shapes[0] if len(shapes) == 1 else Part.makeCompound(shapes)

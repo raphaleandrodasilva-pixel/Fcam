@@ -52,6 +52,7 @@ HINTS: dict[str, str] = {
     "E_FEED": "informe rotação e avanço (aba Ferramenta/Velocidades).",
     "E_LOOP_OPEN": "isso é um defeito do FCam: informe a operação e os parâmetros usados.",
     "E_GOUGE": "aumente o sobremetal, diminua a tolerância ou use outra estratégia nesta região.",
+    "E_FIXTURE": "isso é um defeito do FCam (o desvio das fixações falhou): informe a operação.",
 }
 
 # (padrão na mensagem, código) — a primeira correspondência vence.

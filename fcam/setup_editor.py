@@ -1048,8 +1048,117 @@ class SetupDialog(QtWidgets.QDialog):
         round_form.setContentsMargins(0, 0, 0, 0)
         round_form.addRow("Arredondar para cima até (mm)", self.round_up_spin)
         layout.addLayout(round_form)
+        self._build_fixtures_group(layout)
         layout.addStretch(1)
         self.tabs.addTab(page, "Estoque")
+
+    # ------------------------------------------------------------ fixações
+    FIXTURE_COLUMNS = ["Objeto", "Topo Z (mm)", "Offset lateral", "Offset Z"]
+
+    def _build_fixtures_group(self, layout: Any) -> None:
+        self.fixtures_group = QtWidgets.QGroupBox("Fixações (as operações de fresa não usinam nestas regiões)")
+        lay = QtWidgets.QVBoxLayout(self.fixtures_group)
+        self.fixtures_table = QtWidgets.QTableWidget(0, len(self.FIXTURE_COLUMNS))
+        self.fixtures_table.setHorizontalHeaderLabels(self.FIXTURE_COLUMNS)
+        self.fixtures_table.verticalHeader().setVisible(False)
+        self.fixtures_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.fixtures_table.setMinimumHeight(110)
+        self.fixtures_table.setToolTip(
+            "Corpo modelado (morsa, grampo) ou contorno fechado (sketch). Topo Z vazio = topo do objeto. "
+            "A ferramenta fica a pelo menos 'offset lateral' da fixação e passa 'offset Z' acima dela."
+        )
+        lay.addWidget(self.fixtures_table)
+        row = QtWidgets.QHBoxLayout()
+        self.fixture_add_btn = QtWidgets.QPushButton("Adicionar fixação")
+        self.fixture_add_btn.clicked.connect(lambda: self._add_fixture_row(None))
+        self.fixture_del_btn = QtWidgets.QPushButton("Remover")
+        self.fixture_del_btn.clicked.connect(self._remove_fixture_row)
+        row.addWidget(self.fixture_add_btn)
+        row.addWidget(self.fixture_del_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        layout.addWidget(self.fixtures_group)
+
+    def _fixture_candidates(self) -> list[tuple[str, str]]:
+        out = []
+        for obj in getattr(self._doc, "Objects", []) or []:
+            shape = getattr(obj, "Shape", None)
+            if shape is None or str(getattr(obj, "TypeId", "")).startswith("App::"):
+                continue
+            try:
+                if shape.isNull() or not (shape.Solids or any(w.isClosed() for w in shape.Wires)):
+                    continue
+            except Exception:
+                continue
+            if getattr(getattr(obj, "Proxy", None), "Type", "").startswith("Fcam::"):
+                continue
+            out.append((obj.Name, str(getattr(obj, "Label", obj.Name))))
+        return out
+
+    def _add_fixture_row(self, item: dict[str, Any] | None) -> None:
+        item = item or {}
+        t = self.fixtures_table
+        r = t.rowCount()
+        t.insertRow(r)
+        combo = QtWidgets.QComboBox()
+        for name, label in self._fixture_candidates():
+            combo.addItem(label, name)
+        if item.get("object"):
+            idx = combo.findData(item["object"])
+            if idx < 0:
+                combo.addItem(f"{item['object']} (não encontrado)", item["object"])
+                idx = combo.count() - 1
+            combo.setCurrentIndex(idx)
+        combo.currentIndexChanged.connect(self._on_changed)
+        t.setCellWidget(r, 0, combo)
+        top = item.get("top")
+        t.setItem(r, 1, QtWidgets.QTableWidgetItem("" if top in (None, "") else f"{float(top):g}"))
+        for col, key, default in ((2, "side_offset", 2.0), (3, "z_offset", 2.0)):
+            spin = QtWidgets.QDoubleSpinBox()
+            spin.setRange(0.0, 500.0)
+            spin.setDecimals(2)
+            spin.setSuffix(" mm")
+            spin.setValue(float(item.get(key, default)))
+            spin.valueChanged.connect(self._on_changed)
+            t.setCellWidget(r, col, spin)
+        self._on_changed()
+
+    def _remove_fixture_row(self) -> None:
+        r = self.fixtures_table.currentRow()
+        if r < 0:
+            r = self.fixtures_table.rowCount() - 1
+        if r >= 0:
+            self.fixtures_table.removeRow(r)
+            self._on_changed()
+
+    def _collect_fixtures(self) -> list[dict[str, Any]]:
+        out = []
+        t = self.fixtures_table
+        for r in range(t.rowCount()):
+            combo = t.cellWidget(r, 0)
+            name = str(combo.currentData() or "") if combo is not None else ""
+            if not name:
+                continue
+            txt = (t.item(r, 1).text() if t.item(r, 1) is not None else "").strip().replace(",", ".")
+            try:
+                top = float(txt) if txt else None
+            except ValueError:
+                top = None
+            out.append({"name": combo.currentText(), "object": name, "top": top,
+                        "side_offset": float(t.cellWidget(r, 2).value()),
+                        "z_offset": float(t.cellWidget(r, 3).value()), "enabled": True})
+        return out
+
+    def _load_fixtures(self) -> None:
+        self.fixtures_table.setRowCount(0)
+        if self._setup is None:
+            return
+        try:
+            from .toolpath.fixtures import load_fixtures
+            for item in load_fixtures(self._setup):
+                self._add_fixture_row(item)
+        except Exception:
+            pass
 
     def _build_heights_tab(self) -> None:
         page = QtWidgets.QWidget()
@@ -1190,6 +1299,7 @@ class SetupDialog(QtWidgets.QDialog):
         if current_stock is not None:
             self.stock_object_combo.setCurrentIndex(max(0, self.stock_object_combo.findData(current_stock.Name)))
         self.stock_object_combo.blockSignals(False)
+        self._load_fixtures()
 
         setup = self._setup
         if setup is None:
@@ -1941,6 +2051,11 @@ class SetupDialog(QtWidgets.QDialog):
             setup.StockMode = mode
             try:
                 setup.StockObject = stock.get("stock_object") if mode == "Solid" else None
+            except Exception:
+                pass
+            try:
+                from .toolpath.fixtures import save_fixtures
+                save_fixtures(setup, self._collect_fixtures())
             except Exception:
                 pass
             setup.OperationType = str(self.op_type_combo.currentData() or "Milling")

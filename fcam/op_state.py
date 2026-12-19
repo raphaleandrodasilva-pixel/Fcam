@@ -85,6 +85,14 @@ def source_objects(operation: Any) -> list[Any]:
     model = getattr(setup, "Model", None) if setup is not None else None
     if model is not None:
         objs.append(model)
+    try:
+        from .toolpath.fixtures import load_fixtures
+        for fx in load_fixtures(setup) if setup is not None else []:
+            fobj = doc.getObject(fx["object"]) if doc is not None else None
+            if fobj is not None and fobj not in objs:
+                objs.append(fobj)
+    except Exception:
+        pass
     stock_obj = getattr(setup, "StockObject", None) if setup is not None else None
     if stock_obj is not None and str(getattr(setup, "StockMode", "")) == "Solid" and stock_obj not in objs:
         objs.append(stock_obj)

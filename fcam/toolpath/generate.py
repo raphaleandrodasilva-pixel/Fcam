@@ -518,6 +518,25 @@ def _refine_3d_gouges(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _apply_fixtures(operation: Any, doc: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Fixações do Setup: remove cortes na zona delas e passa por cima nos deslocamentos."""
+    setup = getattr(operation, "Setup", None)
+    if not str(getattr(setup, "FixturesJson", "") or "").strip("[] "):
+        return result
+    from .fixtures import apply_fixture_avoidance
+    params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    ctx = stock_context_for_setup(setup)
+    heights = op.resolved_heights(params, ctx, setup)
+    tool_obj = getattr(operation, "Tool", None)
+    try:
+        tool = tool_obj.Proxy.get_tool_data(tool_obj) if tool_obj is not None else {}
+    except Exception:
+        tool = {}
+    radius = max(0.0, float(tool.get("diameter", 0.0) or 0.0) / 2.0)
+    return apply_fixture_avoidance(operation, result, retract=float(heights["retract"]),
+                                   clearance=float(heights["clearance"]), tool_radius=radius, doc=doc)
+
+
 def generate_operation(operation: Any) -> dict[str, Any]:
     """Gera e grava a trajetória na operação; nunca levanta exceção."""
     doc = operation.Document
@@ -568,6 +587,8 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             pass
         if kind.startswith("mill_3d_") and kind != "mill_3d_project" and result.get("moves"):
             result = _refine_3d_gouges(operation, result)
+        if kind.startswith("mill_") and result.get("moves"):
+            result = _apply_fixtures(operation, doc, result)
         # Validador central: toda operação passa por ele antes de ficar "Gerada".
         from .validate import validate_operation_result
         try:

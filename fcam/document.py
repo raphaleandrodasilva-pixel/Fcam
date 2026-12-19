@@ -307,6 +307,10 @@ class FcamSetup:
                     obj.StockMode = current
             except Exception:
                 pass
+        if not hasattr(obj, "FixturesJson"):
+            obj.addProperty("App::PropertyString", "FixturesJson", "Fcam",
+                            "Fixações do setup (corpos/contornos evitados pelas operações)")
+            obj.FixturesJson = "[]"
         if not hasattr(obj, "StockObject"):
             obj.addProperty("App::PropertyLink", "StockObject", "Fcam",
                             "Corpo sólido usado como bruto (modo Solid)")

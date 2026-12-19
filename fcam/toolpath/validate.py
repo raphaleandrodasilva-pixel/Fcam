@@ -31,6 +31,7 @@ W_GOUGE = "W_GOUGE"            # idem, como aviso (modelo pode não ter a feiç�
 W_BELOW_STOCK = "W_BELOW_STOCK"  # corte muito abaixo do fundo do bruto
 W_ABOVE_CLEARANCE = "W_ABOVE_CLEARANCE"  # corte acima do plano de segurança
 W_PARAM = "W_PARAM"            # parâmetros incoerentes entre si ou com a ferramenta
+E_FIXTURE = "E_FIXTURE"        # ferramenta entra na zona de uma fixação do setup
 
 MESSAGES = {
     E_EMPTY: "A trajetória não tem movimentos.",
@@ -49,6 +50,8 @@ MESSAGES = {
                     "confira mesa e fixação."),
     W_ABOVE_CLEARANCE: "Movimento de corte acima do plano de segurança (Z {z:.3f}) no movimento {move}.",
     W_PARAM: "{text}",
+    E_FIXTURE: ("A ferramenta entra na zona da fixação no movimento {move} ({mtype}) "
+                "(X {x:.3f} Y {y:.3f} Z {z:.3f})."),
 }
 
 
@@ -213,6 +216,19 @@ def validate_operation_result(operation: Any, result: dict[str, Any],
                 report["ok"] = False
             else:
                 report["warnings"].extend(gouges)
+    if family == "milling" and moves and str(getattr(getattr(operation, "Setup", None), "FixturesJson", "")
+                                             or "").strip("[] "):
+        try:
+            from .fixtures import check_fixture_intrusion
+            hits = check_fixture_intrusion(operation, moves, float(tool.get("diameter", 0.0) or 0.0) / 2.0)
+        except Exception:
+            hits = []
+        report["checked"].append(E_FIXTURE)
+        if hits:
+            i, x, y, z, mtype = hits[0]
+            report["errors"].append(_issue(E_FIXTURE, "error", i, (x, y, z), x=x, y=y, z=z, mtype=mtype))
+            report["counts"][E_FIXTURE] = len(hits)
+            report["ok"] = False
     if family == "milling":
         try:
             pw = op.parameter_warnings(p, tool, ctx, kind=kind, setup=getattr(operation, "Setup", None))
