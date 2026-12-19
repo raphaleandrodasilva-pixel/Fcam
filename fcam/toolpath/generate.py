@@ -526,59 +526,10 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             report_progress(8, "Resolvendo geometria e parâmetros…")
         except Exception:
             pass
-        if kind in ("mill_contour_2d", "mill_chamfer_2d", "mill_slot"):
-            result = generate_contour_toolpath(operation, doc)
-        elif kind == "mill_face":
-            result = generate_face_toolpath(operation, doc)
-        elif kind == "mill_pocket_2d":
-            result = generate_pocket_toolpath(operation, doc)
-        elif kind == "mill_drill":
-            result = generate_drill_toolpath(operation, doc)
-        elif kind == "mill_bore":
-            from ..strategies_extra import generate_bore_toolpath
-            result = generate_bore_toolpath(operation, doc)
-        elif kind == "mill_circle":
-            from ..strategies_extra import generate_circle_toolpath
-            result = generate_circle_toolpath(operation, doc)
-        elif kind == "mill_thread":
-            from ..strategies_extra import generate_thread_toolpath
-            result = generate_thread_toolpath(operation, doc)
-        elif kind == "mill_trace":
-            from ..strategies_extra import generate_trace_toolpath
-            result = generate_trace_toolpath(operation, doc)
-        elif kind == "mill_engrave":
-            from ..strategies_extra import generate_engrave_toolpath
-            result = generate_engrave_toolpath(operation, doc)
-        elif kind == "mill_adaptive":
-            from ..strategies_extra import generate_adaptive_toolpath
-            result = generate_adaptive_toolpath(operation, doc)
-        elif kind == "mill_3d_parallel":
-            from ..mill3d.toolpath import generate_parallel_toolpath
-            result = generate_parallel_toolpath(operation, doc)
-        elif kind == "mill_3d_waterline":
-            from ..mill3d.toolpath import generate_waterline_toolpath
-            result = generate_waterline_toolpath(operation, doc)
-        elif kind == "mill_3d_roughing":
-            from ..mill3d.toolpath import generate_roughing_toolpath
-            result = generate_roughing_toolpath(operation, doc)
-        elif kind in ("mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest"):
-            from ..mill3d import toolpath as tp3
-            result = tp3.generate_d5_toolpath(operation, doc)
-        elif kind in ("mill_3d_steep_shallow", "mill_3d_spiral", "mill_3d_radial",
-                      "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket"):
-            from ..mill3d import strategies as m3s
-            result = m3s.generate_d6_toolpath(operation, doc)
-        elif kind.startswith("wire_"):
-            from ..wire.toolpath import generate_wire_toolpath
-            result = generate_wire_toolpath(operation, doc)
-        elif kind.startswith("lathe_"):
-            from ..lathe.toolpath import generate_lathe
-            result = generate_lathe(operation, doc)
-        else:
-            from .. import operations
-            raise ToolpathError(
-                f"A geração de trajetória para “{operations.op_type_label(kind)}” ainda não foi implementada nesta família."
-            )
+        # Contrato: estratégia vem do registro e o resultado é normalizado
+        # (estrutura conferida) antes dos pós-ajustes e do validador central.
+        from .contract import normalize_result, strategy_for
+        result = normalize_result(kind, strategy_for(kind)(operation, doc))
         if kind in ("mill_adaptive", "mill_pocket_2d", "mill_contour_2d", "mill_chamfer_2d", "mill_slot"):
             result = apply_pre_drill_entry(operation, result)
             result = apply_entry_point(operation, result)

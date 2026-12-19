@@ -23,6 +23,7 @@ E_NAN = "E_NAN"                # coordenada NaN/infinita
 E_ARC = "E_ARC"                # arco com raio inconsistente (G2/G3 inválido)
 E_RAPID_LOW = "E_RAPID_LOW"    # rápido horizontal dentro da zona de corte
 E_FEED = "E_FEED"              # avanço/RPM zero com movimentos de corte
+E_LOOP_OPEN = "E_LOOP_OPEN"    # laço declarado fechado não termina onde começou
 E_GOUGE = "E_GOUGE"            # ferramenta invade a peça (parede, ilha ou fundo)
 W_GOUGE = "W_GOUGE"            # idem, como aviso (modelo pode não ter a feição; 3D em correção)
 W_BELOW_STOCK = "W_BELOW_STOCK"  # corte muito abaixo do fundo do bruto
@@ -35,6 +36,8 @@ MESSAGES = {
     E_RAPID_LOW: ("Movimento rápido em Z {z:.3f} dentro da zona de corte (topo {top:.3f}) "
                   "no movimento {move}: risco de colisão."),
     E_FEED: "{what} é zero, mas a operação tem movimentos de corte.",
+    E_LOOP_OPEN: ("Laço fechado não termina onde começou no movimento {move}: "
+                  "falta {gap:.4f} mm para fechar."),
     E_GOUGE: ("A ferramenta invade a peça em {depth:.3f} mm no movimento {move} ({mtype}) "
               "(X {x:.3f} Y {y:.3f} Z {z:.3f})."),
     W_GOUGE: ("A ferramenta invade o modelo em {depth:.3f} mm no movimento {move} ({mtype}) "
@@ -100,6 +103,8 @@ def validate_moves(moves: list[dict[str, Any]], *, family: str = "milling",
         checked.append(W_BELOW_STOCK)
     prev: tuple[float, float, float] | None = None
     has_cut = False
+    loop_open: tuple[float, float] | None = None
+    checked.append(E_LOOP_OPEN)
     for idx, mv in enumerate(moves):
         x, y, z = mv.get("x", 0.0), mv.get("y", 0.0), mv.get("z", 0.0)
         if not _finite(x, y, z) or not _finite(mv.get("i", 0.0), mv.get("j", 0.0)):
@@ -122,6 +127,16 @@ def validate_moves(moves: list[dict[str, Any]], *, family: str = "milling",
                 horizontal = math.hypot(x - prev[0], y - prev[1]) > tol.LINEAR
                 if horizontal and min(z, prev[2]) < top - tol.LINEAR:
                     add(_issue(E_RAPID_LOW, "error", idx, (x, y, z), z=min(z, prev[2]), top=top))
+        if mv.get("loop_start") is not None:
+            try:
+                loop_open = (float(mv["loop_start"][0]), float(mv["loop_start"][1]))
+            except (TypeError, ValueError, IndexError):
+                loop_open = None
+        if mv.get("loop_end") and loop_open is not None:
+            gap = math.hypot(x - loop_open[0], y - loop_open[1])
+            if gap > tol.LOOP_CLOSE:
+                add(_issue(E_LOOP_OPEN, "error", idx, (x, y, z), gap=gap))
+            loop_open = None
         if milling and mtype in CUT_TYPES:
             if clearance is not None and z > clearance + tol.LINEAR and mtype != "link":
                 add(_issue(W_ABOVE_CLEARANCE, "warning", idx, (x, y, z), z=z))

@@ -255,12 +255,17 @@ def _append_flat_loop(moves: list[dict[str, Any]], path: list[tuple[float, float
     prev = pts[0]
     second_last = pts[0]
     last = pts[0]
+    first_idx = len(moves)
     for qx, qy in pts[1:]:
         _add_move(moves, "cut", qx, qy, z)
         cut_len += math.hypot(qx - prev[0], qy - prev[1])
         second_last = prev
         prev = (qx, qy)
         last = (qx, qy)
+    if closed and len(moves) - first_idx >= 2:
+        # Laço fechado declarado: o validador confere se termina onde começou.
+        moves[first_idx]["loop_start"] = [round(pts[0][0], 4), round(pts[0][1], 4)]
+        moves[-1]["loop_end"] = True
     end_dist = (start_dist + (total if closed else max(0.0, total - start_dist)))
     if closed and total > 1e-9:
         end_dist %= total

@@ -158,3 +158,30 @@ class GougeTest(unittest.TestCase):
         self.assertEqual(self.check([(0, 0, -10.3)]), [])
         self.op.Kind = "mill_pocket_2d"
         self.assertEqual(self.check([(0, 0, -10.3)], {"passes": {"stock_to_leave_axial": -0.5}}), [])
+
+
+class LoopCloseTest(unittest.TestCase):
+    def test_closed_loop_must_end_at_start(self):
+        sq = [mv("rapid", 0, 0, 5), mv("plunge", 0, 0, -1),
+              mv("cut", 10, 0, -1, loop_start=[0.0, 0.0]), mv("cut", 10, 10, -1),
+              mv("cut", 0, 10, -1), mv("cut", 0, 0, -1, loop_end=True), mv("retract", 0, 0, 5)]
+        rep = V.validate_moves(sq, heights=H, feed_rate=500.0, rpm=8000.0)
+        self.assertTrue(rep["ok"], rep)
+        self.assertIn(V.E_LOOP_OPEN, rep["checked"])
+        bad = [dict(m) for m in sq]
+        bad[5]["y"] = 0.5  # para 0,5 mm antes de fechar
+        rep = V.validate_moves(bad, heights=H, feed_rate=500.0, rpm=8000.0)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["errors"][0]["code"], V.E_LOOP_OPEN)
+        self.assertIn("0.5000", rep["errors"][0]["message"])
+
+    def test_flat_loop_helper_declares_loops(self):
+        from fcam.toolpath.moves import _append_flat_loop
+        moves = []
+        _append_flat_loop(moves, [(0, 0), (10, 0), (10, 10), (0, 10)], True, -1.0)
+        self.assertEqual(moves[0].get("loop_start"), [0.0, 0.0])
+        self.assertTrue(moves[-1].get("loop_end"))
+        self.assertEqual((moves[-1]["x"], moves[-1]["y"]), (0.0, 0.0))
+        open_moves = []
+        _append_flat_loop(open_moves, [(0, 0), (10, 0), (10, 10)], False, -1.0)
+        self.assertFalse(any("loop_start" in m or "loop_end" in m for m in open_moves))
