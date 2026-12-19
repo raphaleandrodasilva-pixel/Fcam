@@ -288,3 +288,16 @@ class LatheWireDialectTest(unittest.TestCase):
         with self.assertRaises(post.PostError):
             post._finish_wire(ok.replace("A12.5", "A35"), prof)
         self.assertIn("G51 A35", post._finish_wire(ok.replace("A12.5", "A35"), pp.get_profile("fanuc")))
+
+    def test_sample_programs_lathe_and_wire(self):
+        from fcam import post_manager as pm
+        fanuc_t = pm.sample_program(pp.get_profile("fanuc"), "turning")
+        self.assertIn("G76 X22.16", fanuc_t)
+        self.assertIn("G28 U0 W0", fanuc_t)
+        oku = pm.sample_program(pp.get_profile("okuma_lathe"))
+        self.assertIn("T010101", oku)
+        self.assertNotIn("Prévia indisponível", oku)
+        self.assertIn("G192 S3000", pm.sample_program(pp.get_profile("fagor_8065_lathe")))
+        wire = pm.sample_program(pp.get_profile("agiecharmilles_cut"))
+        self.assertIn("G51 A1.5", wire)
+        self.assertIn("M60", pm.sample_program(pp.get_profile("fanuc"), "wire"))

@@ -322,8 +322,9 @@ fcam/
                             menus de contexto, mover setup
   operations.py             registro dos tipos de operação
   operation_params.py       parâmetros, alturas, validação e resumo
-  operation_editor.py       painel de operação (abas, seleção, prévia ao vivo)
-  toolpath.py               2D, furação, pré-furação, máscaras e ligações
+  operation_editor.py       painel de operação (monta os mixins de opeditor/)
+  opeditor/                 abas e partes do painel (passes, ligações, seleção ao vivo…)
+  toolpath/                 2D por estratégia (contour, face, pocket, drill), entrada, máscaras e ligações
   strategies_extra.py       Trace/Engrave por normal, adaptive, circular, rosca
   area_adaptive.py          adaptador do motor area.Adaptive2d (progresso/cancelar)
   links.py                  verificação de ligações e colisão (envelope + booleanos)

@@ -87,10 +87,56 @@ _SAMPLE_HOLES = {"cycle": "peck", "hole_list": [
 ]}
 
 
-def sample_program(profile: dict[str, Any]) -> str:
-    """Programa de exemplo (contorno + furação pica-pau) no formato do perfil."""
+_SAMPLE_LATHE = [
+    "%", "O1001 (EXEMPLO TORNO)", "G21 G18 G40 G80 G99", "G28 U0 W0",
+    "(1. Perfil externo - Torneamento)", "T0101", "G54", "G50 S3000", "G96 S200 M03", "M08",
+    "G00 X42 Z2", "G01 X20 Z0 F0.15", "G01 X24 Z-2 F0.15", "G01 X24 Z-20 F0.2",
+    "G02 X32 Z-24 I4 K0 F0.15", "G01 X40 Z-24 F0.2", "G01 X40 Z-45 F0.2", "G00 X42 Z2",
+    "G04 P500", "M09", "M05", "G28 U0 W0",
+]
+_SAMPLE_THREAD = [
+    "(2. Rosca M24x1.5 - Rosca)", "T0303", "G54", "G50 S3000", "G97 S800 M03", "M08",
+    "G00 X26 Z5", "G76 P010060 Q100 R0.05", "G76 X22.16 Z-18.0 P920 Q300 F1.5",
+    "M09", "M05", "G28 U0 W0",
+]
+_SAMPLE_WIRE = [
+    "%", "O0001 (EXEMPLO FIO)", "(Contorno - FCam FIO)", "G21 G17 G49 G80 G90 G94",
+    "(1. Matriz - Contorno)", "(FIO D0.25 GAP 0.02 ESP 30 GUIAS Z35/Z-5)", "G92 X0 Y0", "M60 (ENFIAR FIO)",
+    "G51 A1.5",
+    "(PASSADA ROUGH OFF 0.165 D01 COND C1 DIR CCW)", "G41 D01", "G01 X5 Y0 F6",
+    "G01 X25 Y0 F6", "G03 X30 Y5 I0 J5 F6", "G01 X30 Y25 F6", "G01 X5 Y25 F6", "G01 X5 Y0 F6", "G40",
+    "M00 (PARADA PROGRAMADA - PONTE)",
+    "(PASSADA FINISH OFF 0.135 D02 COND C2 DIR CW)", "G42 D02", "G01 X5 Y25 F12", "G01 X30 Y25 F12",
+    "G01 X30 Y5 F12", "G02 X25 Y0 I-5 J0 F12", "G01 X5 Y0 F12", "G40",
+    "G50", "M50 (CORTAR FIO)", "G00 X0 Y0", "M30", "%",
+]
+
+
+def _sample_family(profile: dict[str, Any]) -> str:
+    fams = tuple(profile.get("families") or ("milling",))
+    return "milling" if "milling" in fams else fams[0]
+
+
+def sample_program(profile: dict[str, Any], family: str | None = None) -> str:
+    """Programa de exemplo no formato do perfil (fresa, torno ou fio)."""
     from . import post as _post
+    family = family or _sample_family(profile)
     engine = str(profile.get("engine") or "native")
+    if family == "turning" and engine == "native":
+        try:
+            lines = list(_SAMPLE_LATHE)
+            if str(profile.get("dialect") or "") in ("okuma", "fagor"):
+                lines += ["(ROSCA G76 NAO DISPONIVEL NESTE COMANDO)"]
+            else:
+                lines += _SAMPLE_THREAD
+            return _post._finish_lathe("\n".join(lines + ["M30", "%"]) + "\n", profile)
+        except Exception as exc:
+            return f"Prévia indisponível: {exc}"
+    if family == "wire" and engine == "native":
+        try:
+            return _post._finish_wire("\n".join(_SAMPLE_WIRE) + "\n", profile)
+        except Exception as exc:
+            return f"Prévia indisponível: {exc}"
     if engine == "freecad":
         return (f"Gerado pelo script \"{profile.get('script')}\" do FreeCAD CAM.\n"
                 "Prévia indisponível: o script só roda com uma operação real.")
@@ -649,12 +695,7 @@ class PostManagerDialog(QtWidgets.QDialog):
         self.tap_combo.setCurrentIndex(max(0, self.tap_combo.findData(str(opts.get("tap_mode", "rigid")))))
         self._loading = False
         self._dirty = False
-        if fam == "milling":
-            self.preview.setPlainText(sample_program(prof))
-        else:
-            self.preview.setPlainText(
-                f"({pp.MACHINE_TYPES.get(fam, fam)})\nPrévia de exemplo disponível para centro de usinagem.\n"
-                "Torno e fio usam o pós Fanuc dedicado (fcam/lathe/post.py, fcam/wire/post.py).")
+        self.preview.setPlainText(sample_program(prof, fam))
 
     # ============================================================ edição
     def _form_item(self) -> dict[str, Any] | None:
@@ -694,7 +735,7 @@ class PostManagerDialog(QtWidgets.QDialog):
         self.save_btn.setEnabled(True)
         self.status_label.setText("Alterações não salvas.")
         try:
-            self.preview.setPlainText(sample_program(pp._resolve_user(item)))
+            self.preview.setPlainText(sample_program(pp._resolve_user(item), self._family_for(self._current)))
         except Exception:
             pass
 

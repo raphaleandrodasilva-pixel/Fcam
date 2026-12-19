@@ -121,7 +121,8 @@ class P6Test(unittest.TestCase):
         self.assertNotEqual(len([m for m in r0["moves"] if m["type"] == "cut"]),
                             len([m for m in r1["moves"] if m["type"] == "cut"]))
         # Tolerância na interface visível para estratégias (verificado também no UI test).
-        ui_src = (Path(ROOT) / "fcam" / "operation_editor.py").read_text(encoding="utf-8")
+        ui_src = "\n".join(f.read_text(encoding="utf-8") for f in
+                           [Path(ROOT) / "fcam" / "operation_editor.py", *sorted((Path(ROOT) / "fcam" / "opeditor").glob("*.py"))])
         self.assertIn('getattr(self, "tolerance_spin", None), True', ui_src)
         self.assertIn('getattr(self, "smoothing_spin", None), True', ui_src)
 
