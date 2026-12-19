@@ -253,6 +253,9 @@ def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str,
                     if travel < retract - 1e-5:
                         nm = dict(mv)
                         nm["z"] = round(travel, 4)
+                        # Rápido baixo provado CLEAR pelo módulo de ligações (senão é
+                        # revertido à retração completa): o validador confia nele.
+                        nm["verified_link"] = True
                         reduced.add(gap_of[idx])
                         if typ == "retract" and policy == "shortest":
                             continue
@@ -538,6 +541,23 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             result.setdefault("smoothing", int(_p.get("passes", {}).get("smoothing", 0) or 0))
         except Exception:
             pass
+        # Validador central: toda operação passa por ele antes de ficar "Gerada".
+        from .validate import validate_operation_result
+        try:
+            _pv = op.merge_parameters(operation.Proxy.get_parameters(operation))
+        except Exception:
+            _pv = None
+        report = validate_operation_result(operation, result, _pv)
+        result["validation"] = report
+        if not report["ok"]:
+            first = report["errors"][0]
+            extra = sum(report["counts"].values()) - 1
+            raise ToolpathError(f"[{first['code']}] {first['message']}"
+                                + (f" (+{extra} problema(s))" if extra > 0 else ""))
+        if report["warnings"]:
+            warns = list(result.get("warnings", []) or [])
+            warns.extend(f"[{w['code']}] {w['message']}" for w in report["warnings"])
+            result["warnings"] = warns
         report_progress(92, "Gravando trajetória na operação…")
         operation.ToolpathJson = json.dumps(result, ensure_ascii=False)
         operation.Status = "Gerada"

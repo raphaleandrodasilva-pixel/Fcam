@@ -1,0 +1,120 @@
+"""Validador central de trajetórias: cada regra com caso bom e caso ruim."""
+
+import math
+import os
+import sys
+import unittest
+
+ROOT = os.environ.get("FCAM_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from fcam.toolpath import validate as V  # noqa: E402
+
+H = {"clearance": 10.0, "retract": 5.0, "feed": 2.0, "top": 0.0, "bottom": -5.0}
+
+
+def mv(t, x, y, z, **kw):
+    d = {"type": t, "x": x, "y": y, "z": z}
+    d.update(kw)
+    return d
+
+
+def codes(rep):
+    return [i["code"] for i in rep["errors"] + rep["warnings"]]
+
+
+class ValidateTest(unittest.TestCase):
+    def run_v(self, moves, **kw):
+        kw.setdefault("heights", H)
+        kw.setdefault("stock_bottom", -20.0)
+        kw.setdefault("feed_rate", 500.0)
+        kw.setdefault("rpm", 8000.0)
+        return V.validate_moves(moves, **kw)
+
+    def good(self):
+        return [mv("rapid", 0, 0, 10), mv("rapid", 0, 0, 5), mv("plunge", 0, 0, -2),
+                mv("cut", 10, 0, -2), mv("retract", 10, 0, 5), mv("rapid", 10, 0, 10)]
+
+    def test_clean_path_is_ok(self):
+        rep = self.run_v(self.good())
+        self.assertTrue(rep["ok"], rep)
+        self.assertEqual(codes(rep), [])
+        for c in (V.E_NAN, V.E_ARC, V.E_RAPID_LOW, V.E_FEED, V.W_BELOW_STOCK):
+            self.assertIn(c, rep["checked"])
+
+    def test_empty(self):
+        rep = self.run_v([])
+        self.assertFalse(rep["ok"])
+        self.assertEqual(codes(rep), [V.E_EMPTY])
+
+    def test_nan(self):
+        m = self.good()
+        m[3]["x"] = float("nan")
+        rep = self.run_v(m)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["errors"][0]["code"], V.E_NAN)
+        self.assertEqual(rep["errors"][0]["move"], 3)
+
+    def test_arc_radius(self):
+        # Semicírculo de (10,0) a (-10,0) com centro na origem: I=-10, J=0.
+        ok = [mv("rapid", 10, 0, 5), mv("plunge", 10, 0, -1),
+              mv("cut", -10, 0, -1, arc="ccw", i=-10.0, j=0.0), mv("retract", -10, 0, 5)]
+        self.assertTrue(self.run_v(ok)["ok"])
+        bad = [dict(m) for m in ok]
+        bad[2]["x"] = -9.0  # fim fora do círculo: raio 9 ≠ 10
+        rep = self.run_v(bad)
+        self.assertFalse(rep["ok"])
+        e = rep["errors"][0]
+        self.assertEqual(e["code"], V.E_ARC)
+        self.assertIn("10.0000", e["message"])
+        self.assertIn("9.0000", e["message"])
+
+    def test_rapid_inside_cut_zone(self):
+        m = self.good()
+        m.insert(4, mv("rapid", 20, 0, -2))  # rápido horizontal em Z de corte
+        rep = self.run_v(m)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["errors"][0]["code"], V.E_RAPID_LOW)
+        # Rápido vertical (descida até o retract) não é problema.
+        self.assertTrue(self.run_v(self.good())["ok"])
+        # Rápido baixo provado livre pelo módulo de ligações é aceito.
+        m[4]["verified_link"] = True
+        self.assertTrue(self.run_v(m)["ok"])
+
+    def test_feed_and_rpm(self):
+        rep = self.run_v(self.good(), feed_rate=0.0)
+        self.assertFalse(rep["ok"])
+        self.assertIn("avanço", rep["errors"][0]["message"])
+        rep = self.run_v(self.good(), rpm=0.0)
+        self.assertIn("RPM", rep["errors"][0]["message"])
+        # Só rápidos: avanço zero não importa.
+        self.assertTrue(self.run_v([mv("rapid", 0, 0, 10)], feed_rate=0.0)["ok"])
+
+    def test_below_stock_is_warning(self):
+        m = self.good()
+        m[2]["z"] = -22.5
+        m[3]["z"] = -22.5
+        rep = self.run_v(m)
+        self.assertTrue(rep["ok"])  # aviso, não erro
+        w = rep["warnings"][0]
+        self.assertEqual(w["code"], V.W_BELOW_STOCK)
+        self.assertIn("2.50", w["message"])
+        # Passar 0,5 mm do fundo (furo passante) não avisa.
+        m[2]["z"] = m[3]["z"] = -20.5
+        self.assertEqual(codes(self.run_v(m)), [])
+
+    def test_lathe_family_skips_milling_rules(self):
+        m = [mv("rapid", 20, 0, 5), mv("cut", 5, 0, -3), mv("rapid", 20, 0, -3)]
+        rep = self.run_v(m, family="lathe", heights=None, stock_bottom=None, feed_rate=None, rpm=None)
+        self.assertTrue(rep["ok"], rep)
+
+    def test_issue_cap_and_counts(self):
+        m = [mv("rapid", 0, 0, 10)] + [mv("cut", i, 0, float("inf")) for i in range(20)]
+        rep = self.run_v(m)
+        self.assertEqual(rep["counts"][V.E_NAN], 20)
+        self.assertEqual(len(rep["errors"]), 5)  # lista limitada, contagem completa
+
+
+if __name__ == "__main__":
+    unittest.main()

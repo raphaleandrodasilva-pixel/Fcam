@@ -1613,6 +1613,9 @@ class DrillToolpathTest(unittest.TestCase):
                      geom={"contour": {"refs": [refs[0]]}})
         self.assertTrue(rh["ok"], rh.get("error"))
         self.assertEqual(rh["circle_descent"], "helix")
+        # Toda operação sai com o relatório do validador central (arcos conferidos).
+        self.assertTrue(rh["validation"]["ok"], rh["validation"])
+        self.assertIn("E_ARC", rh["validation"]["checked"])
         self.assertAlmostEqual(rh["helix_pitch"], 1.5, places=4)
         c = rh["center"]
         arcs = [m for m in rh["moves"] if m.get("arc")]
