@@ -13,6 +13,7 @@ from .errors import GenerationCancelled, ToolpathError  # noqa: F401
 from .progress import report_progress  # noqa: F401
 from .geometry import stock_context_for_setup  # noqa: F401
 from .moves import _mv  # noqa: F401
+from .geometry import _tangent_lead_arc  # noqa: F401
 from .masks import _apply_extra_move_masks, _move_mask_checker  # noqa: F401
 from .contour import generate_contour_toolpath  # noqa: F401
 from .face import generate_face_toolpath  # noqa: F401
@@ -323,6 +324,23 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
             return True
         return all(mask_ok(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t) for t in (0.0, 0.25, 0.5, 0.75, 1.0))
 
+    in_sweep = float(linking.get("lead_in_sweep_angle", 90.0) or 90.0)
+    out_sweep = float(linking.get("lead_out_sweep_angle", 90.0) or 90.0)
+
+    def arc_ok(st: tuple[float, float], en: tuple[float, float], ai: float, aj: float, ak: str) -> bool:
+        if mask_ok is None:
+            return True
+        cx, cy = st[0] + ai, st[1] + aj
+        r = math.hypot(ai, aj)
+        a0 = math.atan2(st[1] - cy, st[0] - cx)
+        a1 = math.atan2(en[1] - cy, en[0] - cx)
+        if ak == "arc_ccw" and a1 < a0:
+            a1 += 2 * math.pi
+        if ak == "arc_cw" and a1 > a0:
+            a1 -= 2 * math.pi
+        return all(mask_ok(cx + r * math.cos(a0 + (a1 - a0) * t / 6), cy + r * math.sin(a0 + (a1 - a0) * t / 6))
+                   for t in range(7))
+
     out: list[dict[str, Any]] = []
     changed = False
     i = 0
@@ -344,13 +362,26 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                     ux, uy = dx / L, dy / L
                     ax = float(p0.get("x", 0.0)) - ux * in_size
                     ay = float(p0.get("y", 0.0)) - uy * in_size
-                if (L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
+                lead_mv = None
+                if (in_type == "arc" and L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
+                        and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5):
+                    pxy = (float(p0.get("x", 0.0)), float(p0.get("y", 0.0)))
+                    for left in (True, False):  # lado livre de Check/Avoid/Trim
+                        st, _e, ai, aj, ak = _tangent_lead_arc(pxy, (ux, uy), in_size, in_sweep, left, True)
+                        if arc_ok(st, pxy, ai, aj, ak):
+                            ax, ay = st
+                            lead_mv = {"type": "lead_in", "x": round(pxy[0], 4), "y": round(pxy[1], 4),
+                                       "z": float(p0.get("z", 0.0)), "arc": ak, "i": round(ai, 4), "j": round(aj, 4)}
+                            break
+                if lead_mv is None and (L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
                         and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5
                         and seg_ok(ax, ay, float(p0.get("x", 0.0)), float(p0.get("y", 0.0)))):
+                    lead_mv = {"type": "lead_in", "x": round(float(p0.get("x", 0.0)), 4),
+                               "y": round(float(p0.get("y", 0.0)), 4), "z": float(p0.get("z", 0.0))}
+                if lead_mv is not None:
                     prev["x"] = round(ax, 4)
                     prev["y"] = round(ay, 4)
-                    block.insert(0, {"type": "lead_in", "x": round(float(p0.get("x", 0.0)), 4),
-                                     "y": round(float(p0.get("y", 0.0)), 4), "z": float(p0.get("z", 0.0))})
+                    block.insert(0, lead_mv)
                     changed = True
             if out_size > 0.0:
                 cut_idx = [k for k, m in enumerate(block) if str(m.get("type", "")) in cut_types]
@@ -363,9 +394,19 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                         ux, uy = dx / L, dy / L
                         ex = float(b.get("x", 0.0)) + ux * out_size
                         ey = float(b.get("y", 0.0)) + uy * out_size
-                    if L > 1e-9 and seg_ok(float(b.get("x", 0.0)), float(b.get("y", 0.0)), ex, ey):
-                        block.insert(cut_idx[-1] + 1, {"type": "lead_out", "x": round(ex, 4),
-                                                       "y": round(ey, 4), "z": float(b.get("z", 0.0))})
+                    out_mv = None
+                    if L > 1e-9 and out_type == "arc":
+                        bxy = (float(b.get("x", 0.0)), float(b.get("y", 0.0)))
+                        for left in (True, False):
+                            _s, en, ai, aj, ak = _tangent_lead_arc(bxy, (ux, uy), out_size, out_sweep, left, False)
+                            if arc_ok(bxy, en, ai, aj, ak):
+                                out_mv = {"type": "lead_out", "x": round(en[0], 4), "y": round(en[1], 4),
+                                          "z": float(b.get("z", 0.0)), "arc": ak, "i": round(ai, 4), "j": round(aj, 4)}
+                                break
+                    if out_mv is None and L > 1e-9 and seg_ok(float(b.get("x", 0.0)), float(b.get("y", 0.0)), ex, ey):
+                        out_mv = {"type": "lead_out", "x": round(ex, 4), "y": round(ey, 4), "z": float(b.get("z", 0.0))}
+                    if out_mv is not None:
+                        block.insert(cut_idx[-1] + 1, out_mv)
                         changed = True
             out.extend(block)
             i = j + 1

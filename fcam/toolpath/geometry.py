@@ -151,6 +151,31 @@ def _lead_arc_data(p0: tuple[float, float], p_prev: tuple[float, float], side: s
     return ex, ey, cx - p0[0], cy - p0[1], kind
 
 
+def _tangent_lead_arc(p: tuple[float, float], u: tuple[float, float], radius: float,
+                      sweep_deg: float, left: bool, lead_in: bool
+                      ) -> tuple[tuple[float, float], tuple[float, float], float, float, str]:
+    """Arco de lead tangente ao corte em ``p`` (direção de avanço ``u``).
+
+    ``left``: centro à esquerda do avanço (arco anti-horário, G03); senão G02.
+    ``lead_in``: o arco termina em ``p``; senão começa em ``p``.
+    Devolve (início, fim, I, J, tipo) com I/J = centro − início.
+    """
+    ux, uy = _unit(u[0], u[1])
+    nx, ny = (-uy, ux) if left else (uy, -ux)
+    r = float(radius)
+    cx, cy = p[0] + nx * r, p[1] + ny * r
+    ang = math.radians(max(1.0, min(180.0, float(sweep_deg))))
+    # sentido do movimento: +ang (anti-horário) quando o centro fica à esquerda
+    step = ang if left else -ang
+    if lead_in:
+        step = -step
+    vx, vy = p[0] - cx, p[1] - cy
+    q = (cx + vx * math.cos(step) - vy * math.sin(step), cy + vx * math.sin(step) + vy * math.cos(step))
+    start, end = (q, p) if lead_in else (p, q)
+    kind = "arc_ccw" if left else "arc_cw"
+    return start, end, cx - start[0], cy - start[1], kind
+
+
 def _arc_points(cx: float, cy: float, radius: float, a0: float, a1: float, count: int = 8) -> list[tuple[float, float]]:
     return [(cx + radius * math.cos(a0 + (a1 - a0) * i / max(1, count)),
              cy + radius * math.sin(a0 + (a1 - a0) * i / max(1, count))) for i in range(count + 1)]

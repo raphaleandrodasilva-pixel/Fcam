@@ -8,8 +8,8 @@ from typing import Any
 from .. import coords as coord
 from .. import operation_params as op
 from .errors import ToolpathError  # noqa: F401
-from .geometry import _apply_smoothing, _depth_levels, _orient_closed, _origin, _rotate_pt, _signed_area, is_open_chain, offset_contour, resolve_chains  # noqa: F401
-from .moves import _add_guarded_link, _add_move, _add_rapid, _append_flat_loop, _append_path_ramp, _audit_rapids, _prepare_operation  # noqa: F401
+from .geometry import _tangent_lead_arc, _apply_smoothing, _depth_levels, _orient_closed, _origin, _rotate_pt, _signed_area, is_open_chain, offset_contour, resolve_chains  # noqa: F401
+from .moves import _add_arc_move, _add_guarded_link, _add_move, _add_rapid, _append_flat_loop, _append_path_ramp, _audit_rapids, _prepare_operation  # noqa: F401
 from .regions import _circle_polygon, _extra_geometry_refs, _intersect_intervals, _line_polygon_intervals, _loops_have_nesting, _stock_xy_bounds_wcs, _subtract_intervals, _union_intervals, auto_wall_refs, resolve_feature_regions  # noqa: F401
 from .masks import check_refs_by_side  # noqa: F401
 
@@ -74,6 +74,8 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     lead_in_size = max(0.0, float(linking.get("lead_in_size", 0.0) or 0.0)) if lead_in_type != "none" else 0.0
     lead_out_type = str(linking.get("lead_out_type", "none") or "none")
     lead_out_size = max(0.0, float(linking.get("lead_out_size", 0.0) or 0.0)) if lead_out_type != "none" else 0.0
+    lead_in_sweep = float(linking.get("lead_in_sweep_angle", 90.0) or 90.0)
+    lead_out_sweep = float(linking.get("lead_out_sweep_angle", 90.0) or 90.0)
     cut_refs = _extra_geometry_refs(geometry_all, "cut_area")
     trim_refs = _extra_geometry_refs(geometry_all, "trim_boundary")
     check_refs, keep_in_refs = check_refs_by_side(geometry_all)
@@ -207,6 +209,15 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         ux, uy = (dx / L, dy / L) if L > 1e-9 else (0.0, 0.0)
         sx, sy = (wa[0] - ux * lead_in_size, wa[1] - uy * lead_in_size) if lead_in_size > 0.0 and L > 1e-9 else wa
         ex, ey = (wb[0] + ux * lead_out_size, wb[1] + uy * lead_out_size) if lead_out_size > 0.0 and L > 1e-9 else wb
+        # Arco tangente (G03, curva à esquerda): no zigue-zague a saída de uma
+        # passada e a entrada da seguinte formam um "U" fora do bruto.
+        arc_in = arc_out = None
+        if lead_in_type == "arc" and lead_in_size > 0.0 and L > 1e-9:
+            (sx, sy), _e, ai, aj, ak = _tangent_lead_arc(wa, (ux, uy), lead_in_size, lead_in_sweep, True, True)
+            arc_in = (ai, aj, ak)
+        if lead_out_type == "arc" and lead_out_size > 0.0 and L > 1e-9:
+            _s, (ex, ey), ai, aj, ak = _tangent_lead_arc(wb, (ux, uy), lead_out_size, lead_out_sweep, True, False)
+            arc_out = (ai, aj, ak)
         nonlocal pending_end
         linked = False
         if (pending_end is not None and not first and pass_mode != "one_way"
@@ -228,12 +239,18 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 _add_move(moves, "plunge", sx, sy, feed_z)
             if max(feed_z, retract) > z + 1e-9:
                 _add_move(moves, "plunge", sx, sy, z)
-        if lead_in_size > 0.0 and L > 1e-9:
+        if arc_in is not None:
+            _add_arc_move(moves, "lead_in", wa[0], wa[1], z, *arc_in)
+            cut_length += math.radians(lead_in_sweep) * lead_in_size
+        elif lead_in_size > 0.0 and L > 1e-9:
             _add_move(moves, "lead_in", wa[0], wa[1], z)
             cut_length += lead_in_size
         _add_move(moves, "cut", wb[0], wb[1], z)
         cut_length += math.hypot(wb[0] - wa[0], wb[1] - wa[1])
-        if lead_out_size > 0.0 and L > 1e-9:
+        if arc_out is not None:
+            _add_arc_move(moves, "lead_out", ex, ey, z, *arc_out)
+            cut_length += math.radians(lead_out_sweep) * lead_out_size
+        elif lead_out_size > 0.0 and L > 1e-9:
             _add_move(moves, "lead_out", ex, ey, z)
             cut_length += lead_out_size
         pending_end = [ex, ey, z]

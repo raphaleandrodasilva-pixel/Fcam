@@ -182,9 +182,16 @@ def generate_parallel_toolpath(operation: Any, doc: Any | None = None) -> dict[s
 
 
 def _mesh_section_loops(mesh: base.Mesh, z: float, min_slope: float, max_slope: float,
-                        tol: float = 2e-3) -> tuple[list[list[tuple[float, float]]], list[str]]:
+                        tol: float = 2e-3, slopes_out: list | None = None
+                        ) -> tuple[list[list[tuple[float, float]]], list[str]]:
+    """Seção da malha em z encadeada em laços fechados.
+
+    ``slopes_out`` (opcional) recebe, por laço, a inclinação (graus) da face de
+    origem de cada ponto — usada para o afastamento exato da ferramenta.
+    """
     warnings: list[str] = []
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    seg_slopes: list[float] = []
     for tri in mesh.triangles:
         a, b, c = tri
         ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
@@ -221,6 +228,7 @@ def _mesh_section_loops(mesh: base.Mesh, z: float, min_slope: float, max_slope: 
                 uniq.append(q)
         if len(uniq) >= 2:
             segments.append((uniq[0], uniq[1]))
+            seg_slopes.append(slope)
     if not segments:
         return [], warnings
     # encadeia segmentos em laços fechados
@@ -231,6 +239,7 @@ def _mesh_section_loops(mesh: base.Mesh, z: float, min_slope: float, max_slope: 
             continue
         used[i] = True
         chain = [segments[i][0], segments[i][1]]
+        chain_sl = [seg_slopes[i], seg_slopes[i]]
         grown = True
         while grown:
             grown = False
@@ -241,21 +250,60 @@ def _mesh_section_loops(mesh: base.Mesh, z: float, min_slope: float, max_slope: 
                 a, b = segments[j]
                 if math.hypot(a[0] - end[0], a[1] - end[1]) <= tol * 5:
                     chain.append(b)
+                    chain_sl.append(seg_slopes[j])
                     used[j] = True
                     grown = True
                     break
                 if math.hypot(b[0] - end[0], b[1] - end[1]) <= tol * 5:
                     chain.append(a)
+                    chain_sl.append(seg_slopes[j])
                     used[j] = True
                     grown = True
                     break
         if len(chain) >= 3:
             if math.hypot(chain[0][0] - chain[-1][0], chain[0][1] - chain[-1][1]) <= tol * 10:
                 chain.pop()
+                chain_sl.pop()
                 loops.append(chain)
+                if slopes_out is not None:
+                    slopes_out.append(chain_sl)
             else:
                 warnings.append("Um laço de waterline ficou aberto e foi ignorado.")
     return loops, warnings
+
+
+def _refine_waterline_loop(eff_loop: list[tuple[float, float]], sec_loop: list[tuple[float, float]],
+                           sec_slopes: list[float], cutter: base.Cutter, mesh: base.Mesh,
+                           z_eff: float) -> list[tuple[float, float]]:
+    """Aproxima o laço da parede inclinada até o contato exato.
+
+    O offset pelo raio inteiro só é exato em parede vertical; numa face com
+    inclinação θ o centro fica a ``raio reto + raio de canto · tan(θ/2)`` da
+    seção. Cada ponto ajustado é conferido pelo drop-cutter (sem invasão).
+    """
+    rc = cutter.radius - cutter.flat_radius
+    if rc <= 1e-9 or not sec_loop or len(sec_slopes) != len(sec_loop):
+        return eff_loop
+    out: list[tuple[float, float]] = []
+    for vx, vy in eff_loop:
+        k = min(range(len(sec_loop)), key=lambda i: (sec_loop[i][0] - vx) ** 2 + (sec_loop[i][1] - vy) ** 2)
+        qx, qy = sec_loop[k]
+        dist = math.hypot(vx - qx, vy - qy)
+        theta = math.radians(max(0.0, min(90.0, float(sec_slopes[k]))))
+        need = cutter.flat_radius + rc * math.tan(theta / 2.0)
+        shift = dist - need
+        if shift <= 1e-4 or dist <= 1e-9:
+            out.append((vx, vy))
+            continue
+        ux, uy = (qx - vx) / dist, (qy - vy) / dist
+        placed = (vx, vy)
+        for frac in (1.0, 0.5):
+            cx, cy = vx + ux * shift * frac, vy + uy * shift * frac
+            if base.drop_cutter(mesh, cutter, cx, cy) <= z_eff + 1e-3:
+                placed = (cx, cy)
+                break
+        out.append(placed)
+    return out
 
 
 def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
@@ -309,16 +357,19 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
             if ocl_loops is not None:
                 loops = ocl_loops
                 used_ocl = True
+        sec_slopes: list[list[float]] = []
         if loops is None:
-            loops, lw = _mesh_section_loops(mesh, z_eff, min_slope, max_slope)
+            loops, lw = _mesh_section_loops(mesh, z_eff, min_slope, max_slope, slopes_out=sec_slopes)
         warnings.extend(lw)
-        for loop in loops:
+        for li, loop in enumerate(loops):
+            loop_sl = sec_slopes[li] if li < len(sec_slopes) else []
             area = tpv._signed_area(loop)
             if abs(area) <= 1e-6:
                 continue
             ccw = area > 0.0
             if ccw != want_ccw:
                 loop = list(reversed(loop))
+                loop_sl = list(reversed(loop_sl))
             if used_ocl:
                 eff_loop = list(loop)
             else:
@@ -329,6 +380,8 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
                     continue
             if not eff_loop:
                 continue
+            if not used_ocl:
+                eff_loop = _refine_waterline_loop(eff_loop, loop, loop_sl, cutter, mesh, z_eff)
             if (tpv._signed_area(eff_loop) > 0.0) != want_ccw:
                 eff_loop = list(reversed(eff_loop))
             start = eff_loop[0]

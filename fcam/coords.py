@@ -313,6 +313,37 @@ def rotate_vector_to_wcs(vx: float, vy: float, vz: float, matrix: tuple[float, .
     )
 
 
+def _linearize_xy_arc(prev: dict[str, Any], mv: dict[str, Any], max_step_deg: float = 7.5) -> list[dict[str, Any]]:
+    """Arco XY (I/J relativos ao ponto anterior) em segmentos retos do mesmo tipo."""
+    import math
+    x0, y0 = float(prev.get("x", 0.0)), float(prev.get("y", 0.0))
+    z0, z1 = float(prev.get("z", 0.0)), float(mv.get("z", 0.0))
+    cx, cy = x0 + float(mv.get("i", 0.0) or 0.0), y0 + float(mv.get("j", 0.0) or 0.0)
+    x1, y1 = float(mv.get("x", 0.0)), float(mv.get("y", 0.0))
+    r = math.hypot(x0 - cx, y0 - cy)
+    a0 = math.atan2(y0 - cy, x0 - cx)
+    a1 = math.atan2(y1 - cy, x1 - cx)
+    ccw = str(mv.get("arc", "")) in ("arc_ccw", "ccw", "G03")
+    if ccw and a1 <= a0:
+        a1 += 2.0 * math.pi
+    if not ccw and a1 >= a0:
+        a1 -= 2.0 * math.pi
+    n = max(2, int(math.ceil(abs(a1 - a0) / math.radians(max_step_deg))))
+    base = {k: v for k, v in mv.items() if k not in ("arc", "i", "j", "k", "x", "y", "z")}
+    out = []
+    for k in range(1, n + 1):
+        t = k / n
+        a = a0 + (a1 - a0) * t
+        seg = dict(base)
+        if k == n:
+            seg.update({"x": x1, "y": y1, "z": z1})
+        else:
+            seg.update({"x": round(cx + r * math.cos(a), 6), "y": round(cy + r * math.sin(a), 6),
+                        "z": round(z0 + (z1 - z0) * t, 6)})
+        out.append(seg)
+    return out
+
+
 def transform_moves_for_post(setup: Any, moves: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Compensa a rotação do WCS nos movimentos neutros antes de emitir G-code.
 
@@ -327,7 +358,19 @@ def transform_moves_for_post(setup: Any, moves: list[dict[str, Any]]) -> list[di
     if is_identity_matrix(rot):
         return moves
     out: list[dict[str, Any]] = []
-    for idx, mv in enumerate(moves or []):
+    prev: dict[str, Any] | None = None
+    expanded: list[dict[str, Any]] = []
+    # Leads em arco (curtos, no plano XY) viram segmentos retos; os demais arcos
+    # continuam bloqueados com WCS rotacionado.
+    for mv in moves or []:
+        if (isinstance(mv, dict) and str(mv.get("type", "")) in ("lead_in", "lead_out")
+                and str(mv.get("arc", "") or "") and prev is not None):
+            expanded.extend(_linearize_xy_arc(prev, mv))
+        else:
+            expanded.append(mv)
+        if isinstance(mv, dict) and all(k in mv for k in ("x", "y", "z")):
+            prev = mv
+    for idx, mv in enumerate(expanded):
         if not isinstance(mv, dict):
             out.append(mv)
             continue

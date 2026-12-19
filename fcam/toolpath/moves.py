@@ -31,6 +31,14 @@ def _add_move(moves: list[dict[str, Any]], type_: str, x: float, y: float, z: fl
     moves.append(_mv(type_, x, y, z))
 
 
+def _add_arc_move(moves: list[dict[str, Any]], type_: str, x: float, y: float, z: float,
+                  i: float, j: float, kind: str) -> None:
+    """Movimento em arco (G02/G03) com I/J relativos ao ponto anterior."""
+    mv = _mv(type_, x, y, z)
+    mv.update({"arc": kind, "i": round(float(i), 4), "j": round(float(j), 4)})
+    moves.append(mv)
+
+
 def _add_guarded_link(moves: list[dict[str, Any]], x: float, y: float, z: float) -> None:
     """Ligação em avanço cujo trajeto o próprio gerador já provou livre
     (não é rebaixada a retração quando a verificação geral fica UNKNOWN)."""

@@ -802,6 +802,22 @@ class ToolpathTest(unittest.TestCase):
         self.assertTrue(li_vert and li_no)
         self.assertAlmostEqual(li_no[0]["z"], h["retract"], places=3)
         self.assertLess(li_vert[0]["z"], h["retract"] - 1e-3)
+        # Lead-in em arco sai como arco de verdade (G02/G03), tangente ao corte.
+        mv_list = res_arc["moves"]
+        k = next(i for i, m in enumerate(mv_list) if m["type"] == "lead_in")
+        li = mv_list[k]
+        self.assertIn(li.get("arc"), ("arc_cw", "arc_ccw"))
+        st = mv_list[k - 1]
+        cx, cy = st["x"] + li["i"], st["y"] + li["j"]
+        self.assertAlmostEqual(math.hypot(st["x"] - cx, st["y"] - cy), 2.0, places=2)
+        self.assertAlmostEqual(math.hypot(li["x"] - cx, li["y"] - cy), 2.0, places=2)
+        nxt = next(m for m in mv_list[k + 1:] if m["type"] in ("cut", "arc_cw", "arc_ccw"))
+        rx, ry = li["x"] - cx, li["y"] - cy
+        dx, dy = nxt["x"] - li["x"], nxt["y"] - li["y"]
+        self.assertLess(abs(rx * dx + ry * dy) / (math.hypot(rx, ry) * math.hypot(dx, dy)), 0.02)
+        # Sentido do arco = sentido do corte (sem bico): produto vetorial raio x avanço.
+        cross = rx * dy - ry * dx
+        self.assertEqual(cross > 0, li["arc"] == "arc_ccw")
 
     def test_loteA_arc_leadout_g2_g3_and_keepdown_depth_order(self):
         from fcam import post

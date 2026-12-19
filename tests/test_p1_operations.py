@@ -262,6 +262,12 @@ class P1Stage2Test(P1Stage1Test):
         leads_in = [m for m in res["moves"] if m["type"] == "lead_in"]
         leads_out = [m for m in res["moves"] if m["type"] == "lead_out"]
         self.assertTrue(leads_in and leads_out)
+        params["linking"].update({"lead_in_type": "arc", "lead_out_type": "arc"})
+        face.Proxy.set_parameters(face, params)
+        res_arc = tpv.generate_operation(face)
+        self.assertTrue(res_arc["ok"], res_arc.get("error"))
+        arcs = [m for m in res_arc["moves"] if m["type"] in ("lead_in", "lead_out")]
+        self.assertTrue(arcs and all(m.get("arc") == "arc_ccw" for m in arcs))
         params["linking"].update({"lead_in_type": "none", "lead_out_type": "none"})
         face.Proxy.set_parameters(face, params)
         res0 = tpv.generate_operation(face)
@@ -292,6 +298,19 @@ class P1Stage2Test(P1Stage1Test):
         types = {m["type"] for m in res["moves"]}
         self.assertIn("lead_in", types)
         self.assertIn("lead_out", types)
+        params["linking"].update({"lead_in_type": "arc", "lead_out_type": "arc"})
+        op.Proxy.set_parameters(op, params)
+        try:
+            aa.available = lambda: False  # type: ignore
+            res_arc = tpv.generate_operation(op)
+        finally:
+            aa.available = orig
+        self.assertTrue(res_arc["ok"], res_arc.get("error"))
+        arc_leads = [m for m in res_arc["moves"] if m["type"] in ("lead_in", "lead_out") and m.get("arc")]
+        self.assertTrue(arc_leads)
+        g_arc = post.fanuc_gcode(op)
+        self.assertTrue("G02" in g_arc or "G03" in g_arc)
+        params["linking"].update({"lead_in_type": "line", "lead_out_type": "line"})
         params["cutting"]["transition_feed"] = 333.0
         params["linking"].update({"lead_in_type": "none", "lead_out_type": "none"})
         op.Proxy.set_parameters(op, params)

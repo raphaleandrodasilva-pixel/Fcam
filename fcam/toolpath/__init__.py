@@ -34,6 +34,7 @@ from .geometry import (  # noqa: F401
     _find_planar_wire_for_edge,
     _largest_wire_loop,
     _lead_arc_data,
+    _tangent_lead_arc,
     _lead_in_points,
     _lead_out_points,
     _loop_from_wire,
@@ -67,6 +68,7 @@ from .geometry import (  # noqa: F401
     stock_context_for_setup,
 )
 from .moves import (  # noqa: F401
+    _add_arc_move,
     _add_guarded_link,
     _add_move,
     _add_rapid,

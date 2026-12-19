@@ -8,8 +8,8 @@ from typing import Any
 from .. import coords as coord
 from .. import operation_params as op
 from .errors import ToolpathError  # noqa: F401
-from .geometry import _apply_smoothing, _ccw, _clean_loop, _clean_path, _depth_levels, _lead_arc_data, _lead_in_points, _lead_out_points, _orient_closed, _origin, _signed_area, _unit, is_open_chain, offset_contour, resolve_chains  # noqa: F401
-from .moves import _add_move, _add_rapid, _append_flat_loop, _append_path_ramp, _audit_rapids, _contour_clockwise, _effective_bottom, _emit_tabbed_loop, _kind_is_chamfer, _mv, _path_between, _path_total_length, _prepare_operation, _tab_centers, _tab_intervals  # noqa: F401
+from .geometry import _tangent_lead_arc, _apply_smoothing, _ccw, _clean_loop, _clean_path, _depth_levels, _lead_arc_data, _lead_in_points, _lead_out_points, _orient_closed, _origin, _signed_area, _unit, is_open_chain, offset_contour, resolve_chains  # noqa: F401
+from .moves import _add_arc_move, _add_move, _add_rapid, _append_flat_loop, _append_path_ramp, _audit_rapids, _contour_clockwise, _effective_bottom, _emit_tabbed_loop, _kind_is_chamfer, _mv, _path_between, _path_total_length, _prepare_operation, _tab_centers, _tab_intervals  # noqa: F401
 
 
 def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
@@ -169,10 +169,27 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 p0 = path[0]
                 p1 = path[1] if len(path) > 1 else p0
                 p_prev = path[-1]
+        lead_in_arc: tuple[float, float, str] | None = None
         if entry_target is not None and math.hypot(entry_target[0] - p0[0], entry_target[1] - p0[1]) > 1e-6:
             lead_in = [entry_target, p0]
+        elif lead_in_type == "arc" and lead_in_size > 0.0 and p0 != p1:
+            # Arco tangente de verdade (G02/G03), no mesmo lado/sentido do lead-out.
+            side_sign = (1.0 if side in ("outside", "center") else -1.0) * orientation_sign
+            a_start, _a_end, a_i, a_j, a_kind = _tangent_lead_arc(
+                p0, (p1[0] - p0[0], p1[1] - p0[1]), lead_in_size, lead_in_sweep,
+                left=side_sign < 0.0, lead_in=True)
+            lead_in = [a_start, p0]
+            lead_in_arc = (a_i, a_j, a_kind)
         else:
             lead_in = _lead_in_points(p0, p1, side, lead_in_type, lead_in_size, orientation_sign, lead_in_sweep)
+
+        def _emit_lead_in(zz: float) -> None:
+            for k in range(1, len(lead_in)):
+                qx, qy = lead_in[k]
+                if lead_in_arc is not None and k == len(lead_in) - 1:
+                    _add_arc_move(moves, "lead_in", qx, qy, zz, *lead_in_arc)
+                else:
+                    _add_move(moves, "lead_in", qx, qy, zz)
         start_xy = lead_in[0]
         can_keep = (
             keep_down and initialized
@@ -199,9 +216,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             # Lead horizontal na altura de retração; mergulho vertical no início do contorno.
             if not can_keep:
                 _add_rapid(moves, start_xy[0], start_xy[1], retract)
-            for k in range(1, len(lead_in)):
-                qx, qy = lead_in[k]
-                _add_move(moves, "lead_in", qx, qy, retract)
+            _emit_lead_in(retract)
             if retract > z + 1e-9:
                 _add_move(moves, "plunge", p0[0], p0[1], z)
             lead_in_done = True
@@ -212,9 +227,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         if use_ramp:
             # lead-in na altura de entrada/rampa
             if not lead_in_done:
-                for k in range(1, len(lead_in)):
-                    qx, qy = lead_in[k]
-                    _add_move(moves, "lead_in", qx, qy, z_from)
+                _emit_lead_in(z_from)
             end_x, end_y, prev_x, prev_y, ln, end_dist = _append_path_ramp(
                 moves, path, closed, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
             )
@@ -223,9 +236,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             if not lead_in_done:
                 if z_from > z + 1e-9:
                     _add_move(moves, "plunge", start_xy[0], start_xy[1], z)
-                for k in range(1, len(lead_in)):
-                    qx, qy = lead_in[k]
-                    _add_move(moves, "lead_in", qx, qy, z)
+                _emit_lead_in(z)
             else:
                 if len(lead_in) < 2 and z_from > z + 1e-9:
                     _add_move(moves, "plunge", start_xy[0], start_xy[1], z)

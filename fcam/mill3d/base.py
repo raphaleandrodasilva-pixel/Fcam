@@ -171,67 +171,151 @@ def _circle_edge_intersections(px: float, py: float, radius: float, p0, p1):
     return out
 
 
-def _eval_tri(tri, cutter: Cutter, px: float, py: float) -> float:
-    """Maior Z de ponta (efetivo) que toca este triângulo sob a ferramenta."""
+def _edge_max(p0, p1, cutter: Cutter, px: float, py: float, floor: float = -float("inf")) -> float:
+    """Maior Z de ponta tocando a aresta p0-p1 (exato a ~1e-6 mm).
+
+    Ao longo da aresta f(t) = z(t) − rise(d(t)) é côncava (z linear, d convexa,
+    rise convexa e crescente), então a busca pela razão áurea acha o máximo.
+    """
+    if p0[2] <= floor and p1[2] <= floor:
+        return -float("inf")  # rise >= 0: nunca passa do vértice mais alto
+    R = cutter.radius
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    a = dx * dx + dy * dy
+    if a <= 1e-18:
+        return -float("inf")  # aresta vertical: os vértices já cobrem
+    fx, fy = p0[0] - px, p0[1] - py
+    b = 2.0 * (fx * dx + fy * dy)
+    c = fx * fx + fy * fy - R * R
+    disc = b * b - 4.0 * a * c
+    if disc < 0.0:
+        return -float("inf")
+    sq = math.sqrt(disc)
+    t0 = max(0.0, (-b - sq) / (2.0 * a))
+    t1 = min(1.0, (-b + sq) / (2.0 * a))
+    if t0 > t1:
+        return -float("inf")
+    dz = p1[2] - p0[2]
+
+    def f(t: float) -> float:
+        x = fx + dx * t
+        y = fy + dy * t
+        return p0[2] + dz * t - cutter.rise(min(R, math.sqrt(x * x + y * y)))
+
+    best = max(f(t0), f(t1))
+    if cutter.kind == "flat":
+        return best  # rise = 0: f linear, máximo numa ponta
+    if cutter.kind == "ball":
+        # Forma fechada: com s ao longo da aresta, f = k·s + sqrt(ρ² − (s − s0)²) − R
+        # tem máximo em s − s0 = k·ρ / sqrt(1 + k²).
+        L = math.sqrt(a)
+        k = dz / L
+        s0 = -(fx * dx + fy * dy) / L
+        h2 = max(0.0, fx * fx + fy * fy - s0 * s0)
+        rho2 = R * R - h2
+        if rho2 > 0.0:
+            s_opt = s0 + k * math.sqrt(rho2) / math.sqrt(1.0 + k * k)
+            t_opt = min(t1, max(t0, s_opt / L))
+            best = max(best, f(t_opt))
+        return best
+    g = 0.6180339887498949
+    lo, hi = t0, t1
+    x1 = hi - g * (hi - lo)
+    x2 = lo + g * (hi - lo)
+    f1, f2 = f(x1), f(x2)
+    eps_t = 1e-4 / math.sqrt(a)  # 0,1 µm ao longo da aresta (f é plana no máximo)
+    for _ in range(40):
+        if hi - lo <= eps_t:
+            break
+        if f1 < f2:
+            lo, x1, f1 = x1, x2, f2
+            x2 = lo + g * (hi - lo)
+            f2 = f(x2)
+        else:
+            hi, x2, f2 = x2, x1, f1
+            x1 = hi - g * (hi - lo)
+            f1 = f(x1)
+    return max(best, f1, f2)
+
+
+def _eval_tri(tri, cutter: Cutter, px: float, py: float, floor: float = -float("inf")) -> float:
+    """Maior Z de ponta (efetivo) que toca este triângulo sob a ferramenta.
+
+    Exato: f(q) = z(q) − rise(|q − p|) é côncava no disco ∩ triângulo, então o
+    máximo está no ótimo livre do plano (contato na direção do gradiente),
+    no arco da borda da ferramenta ou nas arestas (com os vértices).
+    """
     a, b, c = tri
     R = cutter.radius
     best = -float("inf")
-    plane = _plane_of_tri(a, b, c)
-    if plane is None:
-        # triângulo vertical: considera vértices/arestas se dentro do raio
-        candidates = [a, b, c]
-        for p in candidates:
-            d = math.hypot(p[0] - px, p[1] - py)
-            if d <= R + 1e-9:
-                best = max(best, p[2] - cutter.rise(d))
-        return best
-    gx, gy, g0 = plane
-
-    def z_plane(x: float, y: float) -> float:
-        return gx * x + gy * y + g0
-
-    # Contato exato para esfera (ball) com a superfície plana do triângulo.
-    if cutter.kind == "ball":
-        norm = math.sqrt(1.0 + gx * gx + gy * gy)
-        cx = px + R * gx / norm
-        cy = py + R * gy / norm
-        if _point_in_tri_xy(cx, cy, a, b, c):
-            best = max(best, z_plane(px, py) + R * (norm - 1.0))
-    # Candidatos genéricos (vértices, cruzamentos borda-círculo, ponto de gradiente).
-    cand_xy = []
     for p in (a, b, c):
         d = math.hypot(p[0] - px, p[1] - py)
         if d <= R + 1e-9:
-            cand_xy.append((p[0], p[1]))
+            best = max(best, p[2] - cutter.rise(min(d, R)))
     for p0, p1 in ((a, b), (b, c), (c, a)):
-        for q in _circle_edge_intersections(px, py, R, p0, p1):
-            cand_xy.append(q)
+        best = max(best, _edge_max(p0, p1, cutter, px, py, max(best, floor)))
+    plane = _plane_of_tri(a, b, c)
+    if plane is None:
+        return best
+    gx, gy, g0 = plane
     gmag = math.hypot(gx, gy)
-    if gmag > 1e-12:
-        for radius in ({0.0, cutter.flat_radius, max(0.0, (cutter.flat_radius + R) / 2.0), R} if cutter.kind == "bull" else {R}):
-            if radius <= 1e-9:
-                continue
-            qx, qy = px + gx / gmag * radius, py + gy / gmag * radius
-            if _point_in_tri_xy(qx, qy, a, b, c):
-                cand_xy.append((qx, qy))
-    # Para toroidal (bull), amostra anéis para achar o contato no raio de canto.
-    if cutter.kind == "bull":
-        rc = cutter.corner_radius
-        flat = cutter.flat_radius
-        if rc > 1e-9:
-            for frac in (0.25, 0.5, 0.75, 1.0):
-                radius = flat + (R - flat) * frac
-                steps = 24
-                for k in range(steps):
-                    ang = 2.0 * math.pi * k / steps
-                    qx, qy = px + radius * math.cos(ang), py + radius * math.sin(ang)
-                    if _point_in_tri_xy(qx, qy, a, b, c):
-                        cand_xy.append((qx, qy))
-    for qx, qy in cand_xy:
-        d = math.hypot(qx - px, qy - py)
-        if d <= R + 1e-7:
-            best = max(best, z_plane(qx, qy) - cutter.rise(min(d, R)))
+    if gmag <= 1e-12:
+        if _point_in_tri_xy(px, py, a, b, c):
+            best = max(best, g0)
+        return best
+    sin_t = gmag / math.sqrt(1.0 + gmag * gmag)
+    if cutter.kind == "ball":
+        r_opt = R * sin_t
+    elif cutter.kind == "flat":
+        r_opt = R
+    else:
+        r_opt = cutter.flat_radius + max(0.0, min(cutter.corner_radius, R)) * sin_t
+    ux, uy = gx / gmag, gy / gmag
+    for r in {min(R, r_opt), R}:
+        qx, qy = px + ux * r, py + uy * r
+        if _point_in_tri_xy(qx, qy, a, b, c):
+            best = max(best, gx * qx + gy * qy + g0 - cutter.rise(r))
     return best
+
+
+def _mesh_grid(mesh: "Mesh") -> tuple[float, float, float, dict[tuple[int, int], list[int]]]:
+    """Índice espacial XY (grade uniforme) dos triângulos, guardado na malha."""
+    grid = getattr(mesh, "_xy_grid", None)
+    if grid is not None:
+        return grid
+    tris = mesh.triangles
+    n = max(1, len(tris))
+    w = max(1e-6, mesh.xmax - mesh.xmin)
+    h = max(1e-6, mesh.ymax - mesh.ymin)
+    cell = max(math.sqrt(w * h / n) * 2.0, max(w, h) / 512.0, 1e-3)
+    cells: dict[tuple[int, int], list[int]] = {}
+    x0, y0 = mesh.xmin, mesh.ymin
+    for idx, tri in enumerate(tris):
+        i0 = int((min(tri[0][0], tri[1][0], tri[2][0]) - x0) // cell)
+        i1 = int((max(tri[0][0], tri[1][0], tri[2][0]) - x0) // cell)
+        j0 = int((min(tri[0][1], tri[1][1], tri[2][1]) - y0) // cell)
+        j1 = int((max(tri[0][1], tri[1][1], tri[2][1]) - y0) // cell)
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                cells.setdefault((i, j), []).append(idx)
+    grid = (x0, y0, cell, cells)
+    mesh._xy_grid = grid
+    return grid
+
+
+def _near_triangles(mesh: "Mesh", x: float, y: float, r: float) -> list[int]:
+    x0, y0, cell, cells = _mesh_grid(mesh)
+    i0, i1 = int((x - r - x0) // cell), int((x + r - x0) // cell)
+    j0, j1 = int((y - r - y0) // cell), int((y + r - y0) // cell)
+    if (i1 - i0 + 1) * (j1 - j0 + 1) > 4 * len(cells) + 16:
+        return list(range(len(mesh.triangles)))
+    out: set[int] = set()
+    for i in range(i0, i1 + 1):
+        for j in range(j0, j1 + 1):
+            lst = cells.get((i, j))
+            if lst:
+                out.update(lst)
+    return sorted(out)
 
 
 _OCL_PROBE: bool | None = None
@@ -422,13 +506,23 @@ def drop_cutter(mesh: Mesh, cutter: Cutter, x: float, y: float,
         return -float("inf")
     R = cutter.radius
     best = -float("inf")
-    for tri in mesh.triangles:
+    tris = mesh.triangles
+    zmax = getattr(mesh, "_tri_zmax", None)
+    if zmax is None:
+        zmax = [max(t[0][2], t[1][2], t[2][2]) for t in tris]
+        mesh._tri_zmax = zmax
+    # Do mais alto para o mais baixo: a ponta nunca fica acima do vértice mais
+    # alto do triângulo (rise >= 0), então dá para parar cedo.
+    for k in sorted(_near_triangles(mesh, x, y, R), key=zmax.__getitem__, reverse=True):
+        if zmax[k] <= best:
+            break
+        tri = tris[k]
         if (max(tri[0][0], tri[1][0], tri[2][0]) < x - R - 1e-7
                 or min(tri[0][0], tri[1][0], tri[2][0]) > x + R + 1e-7
                 or max(tri[0][1], tri[1][1], tri[2][1]) < y - R - 1e-7
                 or min(tri[0][1], tri[1][1], tri[2][1]) > y + R + 1e-7):
             continue
-        val = _eval_tri(tri, cutter, x, y)
+        val = _eval_tri(tri, cutter, x, y, best)
         if val > best:
             best = val
     if best == -float("inf"):
