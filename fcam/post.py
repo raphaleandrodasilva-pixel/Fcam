@@ -421,7 +421,7 @@ def _expanded_drill_lines(data: dict[str, Any], *, cycle: str, ret_plane: str, c
 _WCS_LINE = __import__("re").compile(r"^G5[4-9](?:\.1 P(\d+))?$")
 
 
-def _finish_iso(lines: list[str], profile: dict[str, Any] | None) -> list[str]:
+def _finish_iso(lines: list[str], profile: dict[str, Any] | None, operations: Any = None) -> list[str]:
     """Aplica o dialeto ISO do perfil e as opções do usuário ao programa Fanuc nativo.
 
     Atua só sobre linhas que o próprio pós emite (formato conhecido).
@@ -512,10 +512,23 @@ def _finish_iso(lines: list[str], profile: dict[str, Any] | None) -> list[str]:
     if end_code != "M30":
         out = [end_code if ln == "M30" else ln for ln in out]
     header = [str(x) for x in (opts.get("header_lines") or []) if str(x).strip()]
+    if operations:
+        try:
+            from .post_header import header_lines as _info_lines
+            header = _info_lines(list(operations), opts) + header
+        except Exception:
+            pass
     if header:
         idx = next((i for i, ln in enumerate(out) if ln.startswith(("G20 ", "G21 "))), None)
-        if idx is not None:
-            out[idx + 1:idx + 1] = header
+        if idx is None:
+            # Dialeto sem G20/G21 literal: logo após %, número O e comentários iniciais.
+            idx = -1
+            for i, ln in enumerate(out):
+                if ln == "%" or re.match(r"^O\d+", ln) or ln.startswith(("(", ";")):
+                    idx = i
+                else:
+                    break
+        out[idx + 1:idx + 1] = header
     footer = [str(x) for x in (opts.get("footer_lines") or []) if str(x).strip()]
     if footer:
         idx = max((i for i, ln in enumerate(out) if ln == end_code), default=None)
@@ -535,7 +548,7 @@ def _finish_iso(lines: list[str], profile: dict[str, Any] | None) -> list[str]:
     return out
 
 
-def _finish_lathe(text: str, profile: dict[str, Any] | None) -> str:
+def _finish_lathe(text: str, profile: dict[str, Any] | None, operations: Any = None) -> str:
     """Traduz o programa de torno Fanuc nativo para o dialeto do perfil."""
     import re
     dialect = _profile_dialect(profile)
@@ -569,10 +582,10 @@ def _finish_lathe(text: str, profile: dict[str, Any] | None) -> str:
             # ISO Turning 6FC5398-5BP40: G04 X em segundos (P sem decimais).
             ln = re.sub(r"^G04 P(\d+)$", lambda mm: f"G04 X{_num(int(mm.group(1)) / 1000.0, 3)}", ln)
         out.append(ln)
-    return "\n".join(_finish_iso(out, profile)) + "\n"
+    return "\n".join(_finish_iso(out, profile, operations)) + "\n"
 
 
-def _finish_wire(text: str, profile: dict[str, Any] | None) -> str:
+def _finish_wire(text: str, profile: dict[str, Any] | None, operations: Any = None) -> str:
     """Checa limites da máquina de fio do perfil e aplica as opções do usuário."""
     import re
     max_taper = float((profile or {}).get("max_taper") or 0.0)
@@ -580,7 +593,7 @@ def _finish_wire(text: str, profile: dict[str, Any] | None) -> str:
         for m in re.finditer(r"^G5[12] A(-?[\d.]+)", text, re.M):
             if abs(float(m.group(1))) > max_taper + 1e-9:
                 raise PostError(f"Conicidade de {m.group(1)}° acima do limite da máquina ({_num(max_taper)}°).")
-    return "\n".join(_finish_iso(text.splitlines(), profile)) + "\n"
+    return "\n".join(_finish_iso(text.splitlines(), profile, operations)) + "\n"
 
 
 def fanuc_gcode(operation: Any, *, program_number: int | None = None,
@@ -612,14 +625,14 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
         from .lathe.post import LathePostError, fanuc_lathe_gcode
         try:
             return _finish_lathe(fanuc_lathe_gcode(operation, program_number=program_number, comment=comment,
-                                     wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links), _profile)
+                                     wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links), _profile, [operation])
         except LathePostError as exc:
             raise PostError(str(exc)) from exc
     if kind.startswith("wire_"):
         from .wire.post import WirePostError, fanuc_wire_gcode
         try:
             return _finish_wire(fanuc_wire_gcode(operation, program_number=program_number, comment=comment,
-                                    wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links), _profile)
+                                    wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links), _profile, [operation])
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
     if not kind:
@@ -783,7 +796,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     lines.append("G90")
     lines.append("M30")
     lines.append("%")
-    return "\n".join(_finish_iso(lines, _profile)) + "\n"
+    return "\n".join(_finish_iso(lines, _profile, [operation])) + "\n"
 
 
 def write_gcode(operation: Any, path: str, *, program_number: int | None = None,
@@ -1025,14 +1038,14 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
         from .wire.post import WirePostError, fanuc_wire_program
         try:
             return _finish_wire(fanuc_wire_program(ops, job=job, program_number=program_number, comment=comment,
-                                      wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links), _profs[0])
+                                      wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links), _profs[0], ops)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
     if all(k.startswith("lathe_") for k in kinds):
         from .lathe.post import LathePostError, fanuc_lathe_program
         try:
             return _finish_lathe(fanuc_lathe_program(ops, job=job, program_number=program_number, comment=comment,
-                                       wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links), _profs[0])
+                                       wcs=wcs, unit=unit, safe_z=safe_z, strict_links=strict_links), _profs[0], ops)
         except LathePostError as exc:
             raise PostError(str(exc)) from exc
     if any(k.startswith("lathe_") for k in kinds):
@@ -1112,7 +1125,7 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     lines.append("G90")
     lines.append("M30")
     lines.append("%")
-    return "\n".join(_finish_iso(lines, _profs[0] if _profs else None)) + "\n"
+    return "\n".join(_finish_iso(lines, _profs[0] if _profs else None, ops)) + "\n"
 
 
 def write_program(operations_list: Any, path: str, *, job: Any | None = None,

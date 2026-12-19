@@ -492,6 +492,64 @@ class PostManagerDialog(QtWidgets.QDialog):
         form.addRow("", self.numbers_check)
         form.addRow("Incremento N", self.step_spin)
         form.addRow("Roscamento", self.tap_combo)
+        self._build_header_tab()
+
+    def _build_header_tab(self) -> None:
+        """Cabeçalho informativo: lista de ferramentas e tempos (post_header)."""
+        from . import post_header as ph
+        form = self._form_tab("Cabeçalho")
+        self.hdr_tools_check = self._watch(QtWidgets.QCheckBox("Listar as ferramentas do programa"))
+        self.hdr_fields_list = QtWidgets.QListWidget()
+        self.hdr_fields_list.setMaximumHeight(150)
+        self.hdr_fields_list.setDragDropMode(QtWidgets.QAbstractItemView.InternalMove)
+        self.hdr_fields_list.setToolTip("Marque os campos e arraste para mudar a ordem.")
+        for key, text in ph.TOOL_FIELDS.items():
+            it = QtWidgets.QListWidgetItem(text)
+            it.setData(QtCore.Qt.UserRole, key)
+            it.setFlags(it.flags() | QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsDragEnabled)
+            it.setCheckState(QtCore.Qt.Unchecked)
+            self.hdr_fields_list.addItem(it)
+        self.hdr_fields_list.itemChanged.connect(self._on_edited)
+        self.hdr_fields_list.model().rowsMoved.connect(self._on_edited)
+        self.hdr_times_check = self._watch(QtWidgets.QCheckBox("Informar tempos estimados de usinagem"))
+        self.hdr_time_combo = QtWidgets.QComboBox()
+        for key, text in ph.TIME_MODES.items():
+            self.hdr_time_combo.addItem(text, key)
+        self._watch(self.hdr_time_combo)
+        self.hdr_style_combo = QtWidgets.QComboBox()
+        for key, text in ph.COMMENT_STYLES.items():
+            self.hdr_style_combo.addItem(text, key)
+        self._watch(self.hdr_style_combo)
+        self.hdr_upper_check = self._watch(QtWidgets.QCheckBox("Comentários em MAIÚSCULAS"))
+        self.hdr_max_spin = self._watch(QtWidgets.QSpinBox())
+        self.hdr_max_spin.setRange(0, 200)
+        self.hdr_max_spin.setSpecialValueText("sem limite")
+        self.hdr_max_spin.setSuffix(" caracteres")
+        form.addRow("", self.hdr_tools_check)
+        form.addRow("Campos da ferramenta", self.hdr_fields_list)
+        form.addRow("", self.hdr_times_check)
+        form.addRow("Tempos", self.hdr_time_combo)
+        form.addRow("Formato do comentário", self.hdr_style_combo)
+        form.addRow("", self.hdr_upper_check)
+        form.addRow("Limite por comentário", self.hdr_max_spin)
+
+    def _header_fields(self) -> list[str]:
+        out = []
+        for i in range(self.hdr_fields_list.count()):
+            it = self.hdr_fields_list.item(i)
+            if it.checkState() == QtCore.Qt.Checked:
+                out.append(str(it.data(QtCore.Qt.UserRole)))
+        return out
+
+    def _set_header_fields(self, fields: list[str]) -> None:
+        lw = self.hdr_fields_list
+        items = [lw.takeItem(0) for _ in range(lw.count())]
+        by_key = {str(it.data(QtCore.Qt.UserRole)): it for it in items}
+        order = [k for k in fields if k in by_key] + [k for k in by_key if k not in fields]
+        for k in order:
+            it = by_key[k]
+            it.setCheckState(QtCore.Qt.Checked if k in fields else QtCore.Qt.Unchecked)
+            lw.addItem(it)
 
     def _build_info_tab(self) -> None:
         page = QtWidgets.QWidget()
@@ -693,6 +751,15 @@ class PostManagerDialog(QtWidgets.QDialog):
         self.numbers_check.setChecked(bool(opts.get("line_numbers")))
         self.step_spin.setValue(int(opts.get("line_step", 10) or 10))
         self.tap_combo.setCurrentIndex(max(0, self.tap_combo.findData(str(opts.get("tap_mode", "rigid")))))
+        self.hdr_tools_check.setChecked(bool(opts.get("header_tools", True)))
+        self._set_header_fields(list(opts.get("header_tool_fields") or []))
+        self.hdr_times_check.setChecked(bool(opts.get("header_times", True)))
+        self.hdr_time_combo.setCurrentIndex(max(0, self.hdr_time_combo.findData(
+            str(opts.get("header_time_mode", "per_operation")))))
+        self.hdr_style_combo.setCurrentIndex(max(0, self.hdr_style_combo.findData(
+            str(opts.get("header_comment_style", "paren")))))
+        self.hdr_upper_check.setChecked(bool(opts.get("header_uppercase", False)))
+        self.hdr_max_spin.setValue(int(opts.get("header_comment_max", 0) or 0))
         self._loading = False
         self._dirty = False
         self.preview.setPlainText(sample_program(prof, fam))
@@ -722,6 +789,13 @@ class PostManagerDialog(QtWidgets.QDialog):
                 "line_numbers": bool(self.numbers_check.isChecked()),
                 "line_step": int(self.step_spin.value()),
                 "tap_mode": str(self.tap_combo.currentData() or "rigid"),
+                "header_tools": bool(self.hdr_tools_check.isChecked()),
+                "header_tool_fields": self._header_fields(),
+                "header_times": bool(self.hdr_times_check.isChecked()),
+                "header_time_mode": str(self.hdr_time_combo.currentData() or "per_operation"),
+                "header_comment_style": str(self.hdr_style_combo.currentData() or "paren"),
+                "header_uppercase": bool(self.hdr_upper_check.isChecked()),
+                "header_comment_max": int(self.hdr_max_spin.value()),
             },
         }
 

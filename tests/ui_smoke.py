@@ -324,6 +324,19 @@ def main_editors():
             edit_setup = SetupDialog(doc, job, setup)
             edit_setup.show()
             app.processEvents()
+            # Bruto a partir de corpo sólido: grupo aparece, corpo listado e dimensões calculadas.
+            assert edit_setup.stock_mode_combo.findData("Solid") >= 0
+            edit_setup.stock_mode_combo.setCurrentIndex(edit_setup.stock_mode_combo.findData("Solid"))
+            app.processEvents()
+            assert not edit_setup.solid_group.isHidden() and edit_setup.fixed_group.isHidden()
+            assert edit_setup.stock_object_combo.count() >= 2
+            edit_setup.stock_object_combo.setCurrentIndex(1)
+            _st = edit_setup._compute_stock()
+            assert _st["valid"] and _st.get("stock_object") is not None, _st
+            edit_setup.stock_object_combo.setCurrentIndex(0)
+            assert not edit_setup._compute_stock()["valid"]
+            edit_setup.stock_mode_combo.setCurrentIndex(edit_setup.stock_mode_combo.findData("FixedBox"))
+            app.processEvents()
             edit_setup.name_edit.setText("Setup Fresamento")
             edit_setup.op_type_combo.setCurrentIndex(edit_setup.op_type_combo.findData("Milling"))
             app.processEvents()
@@ -2411,6 +2424,24 @@ def main_machine_manager():
         dlg.close(); dlg2.close()
     finally:
         tmp.cleanup()
+    # P6: aba Cabeçalho do gerenciador de pós (lista de ferramentas/tempos).
+    from fcam.post_manager import PostManagerDialog
+    from fcam import post_profiles as _pp
+    pm = PostManagerDialog(None)
+    pm._show(_pp.get_profile("fanuc"))
+    assert pm.hdr_tools_check.isChecked() and pm.hdr_times_check.isChecked()
+    assert pm._header_fields() == ["number", "diameter", "corner_radius", "type", "name"]
+    pm._loading = True
+    pm._set_header_fields(["name", "number"])
+    pm.hdr_style_combo.setCurrentIndex(pm.hdr_style_combo.findData("semicolon"))
+    pm.hdr_time_combo.setCurrentIndex(pm.hdr_time_combo.findData("total"))
+    pm._loading = False
+    item = pm._form_item()
+    o = item["options"]
+    assert o["header_tool_fields"] == ["name", "number"], o["header_tool_fields"]
+    assert pm.hdr_fields_list.item(0).data(QtCore.Qt.UserRole) == "name"
+    assert o["header_comment_style"] == "semicolon" and o["header_time_mode"] == "total"
+    pm.close()
     # P4: diálogo de sugestão de dados de corte.
     from fcam.tool_editor import CuttingSuggestionDialog
     from fcam import models as _models

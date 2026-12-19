@@ -330,6 +330,12 @@ def _assemble(ops: list[Any], *, name: str, setup0: Any, pf: dict[str, Any],
     opts = _pp.profile_options(profile)
     body = list(_blk_form(setup0, pf["factor"]))
     body.append(f"; {_safe_text(pf['comment'])} - FCam")
+    try:
+        from .post_header import header_comments
+        # Klartext: comentário é bloco "; texto" (sem parênteses).
+        body.extend("; " + _safe_text(t) for t in header_comments(ops, opts))
+    except Exception:
+        pass
     body.extend(str(x) for x in (opts.get("header_lines") or []) if str(x).strip())
     body.extend(tr.blocks)
     body.extend(str(x) for x in (opts.get("footer_lines") or []) if str(x).strip())

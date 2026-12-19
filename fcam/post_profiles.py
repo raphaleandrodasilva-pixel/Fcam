@@ -274,6 +274,14 @@ OPTION_DEFAULTS: dict[str, Any] = {
     "line_numbers": False,   # numerar blocos N..
     "line_step": 10,
     "tap_mode": "rigid",     # rigid (síncrono do dialeto) | floating (G84 F=rpm×passo)
+    # Cabeçalho informativo (post_header): lista de ferramentas e tempos.
+    "header_tools": True,
+    "header_tool_fields": ["number", "diameter", "corner_radius", "type", "name"],
+    "header_times": True,
+    "header_time_mode": "per_operation",   # total | per_operation
+    "header_comment_style": "paren",       # paren | semicolon
+    "header_uppercase": False,
+    "header_comment_max": 0,
 }
 
 
