@@ -204,8 +204,8 @@ class M1UnitsTest(M1BaseTest):
             self.assertTrue(tpv.generate_operation(op)["ok"])
             mm = post.fanuc_gcode(op, unit="mm", safe_z=10.0)
             inch = post.fanuc_gcode(op, unit="in", safe_z=25.4)
-            cyc_mm = next(ln for ln in mm.splitlines() if ln.startswith("G83 "))
-            cyc_in = next(ln for ln in inch.splitlines() if ln.startswith("G83 "))
+            cyc_mm = next(ln for ln in mm.splitlines() if " G83 X" in " " + ln)
+            cyc_in = next(ln for ln in inch.splitlines() if " G83 X" in " " + ln)
             for word, mm_val in self._word_values(cyc_mm):
                 if word == "F":
                     expect = post._num(mm_val / 25.4, 1)

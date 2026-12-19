@@ -165,8 +165,70 @@ class PointPickBar(FacePickBar):
 
     def __init__(self, doc: Any, parent: QtWidgets.QWidget | None = None,
                  freecad_gui: Any | None = None, title: str = "Selecionar ponto",
-                 hint: str = "Clique em um ponto do modelo no viewport e depois em Concluir seleção."):
+                 hint: str = "Clique em um ponto do modelo no viewport e depois em Concluir seleção.",
+                 plane_z: float | None = None):
+        self._plane_z = plane_z
+        self._free_point: dict[str, Any] | None = None
+        self._coin_view: Any = None
+        self._coin_cb: Any = None
         super().__init__(doc, parent=parent, freecad_gui=freecad_gui, title=title, hint=hint)
+        if plane_z is not None:
+            self._install_free_click()
+            self.finished.connect(lambda *_a: self._remove_free_click())
+
+    # Clique fora do modelo: ponto no plano Z = plane_z (ex.: topo do bruto).
+    def _install_free_click(self) -> None:
+        try:
+            from pivy import coin
+
+            view = self._gui.ActiveDocument.ActiveView
+            self._coin_cb = view.addEventCallbackPivy(
+                coin.SoMouseButtonEvent.getClassTypeId(), self._on_coin_click)
+            self._coin_view = view
+        except Exception:
+            self._coin_view = None
+            self._coin_cb = None
+
+    def _remove_free_click(self) -> None:
+        if self._coin_view is None or self._coin_cb is None:
+            return
+        try:
+            from pivy import coin
+
+            self._coin_view.removeEventCallbackPivy(coin.SoMouseButtonEvent.getClassTypeId(), self._coin_cb)
+        except Exception:
+            pass
+        self._coin_view = None
+        self._coin_cb = None
+
+    def _on_coin_click(self, event_cb: Any) -> None:
+        try:
+            from pivy import coin
+
+            ev = event_cb.getEvent()
+            if ev.getButton() != coin.SoMouseButtonEvent.BUTTON1 or ev.getState() != coin.SoButtonEvent.DOWN:
+                return
+            x, y = ev.getPosition().getValue()
+            view = self._coin_view
+            if view.getObjectInfo((int(x), int(y))):
+                self._free_point = None  # clicou no modelo: vale a seleção normal
+                return
+            p = view.getPoint(int(x), int(y))
+            d = view.getViewDirection()
+            if abs(float(d.z)) < 1e-6:
+                return
+            t = (float(self._plane_z) - float(p.z)) / float(d.z)
+            px, py, pz = float(p.x + d.x * t), float(p.y + d.y * t), float(self._plane_z)
+            self._free_point = {
+                "x": px, "y": py, "z": pz, "ref": None,
+                "label": f"Fora do modelo ({px:.2f}, {py:.2f}, {pz:.2f})",
+            }
+            try:
+                self._gui.Selection.clearSelection()
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     def selected_point(self) -> dict[str, Any] | None:
         if self._gui is None:
@@ -174,7 +236,9 @@ class PointPickBar(FacePickBar):
         try:
             selection = self._gui.Selection.getSelectionEx()
         except Exception:
-            return None
+            return self._free_point
+        if not selection and self._free_point is not None:
+            return self._free_point
         for sel in selection:
             obj = sel.Object
             if getattr(obj, "Shape", None) is None:
@@ -205,13 +269,16 @@ class PointPickBar(FacePickBar):
 
 
 def pick_point_nonmodal(doc: Any, freecad_gui: Any, parent: QtWidgets.QWidget | None = None,
-                        title: str = "Selecionar ponto", hint: str | None = None) -> dict[str, Any] | None:
+                        title: str = "Selecionar ponto", hint: str | None = None,
+                        plane_z: float | None = None) -> dict[str, Any] | None:
     """Abre a barra e espera um ponto clicado no modelo. None = cancelado."""
     if freecad_gui is None or not hasattr(freecad_gui, "getMainWindow"):
         return None
     kwargs: dict[str, Any] = {"parent": None, "freecad_gui": freecad_gui, "title": title}
     if hint:
         kwargs["hint"] = hint
+    if plane_z is not None:
+        kwargs["plane_z"] = float(plane_z)
     bar = PointPickBar(doc, **kwargs)
     loop = QtCore.QEventLoop()
     bar.finished.connect(loop.exit)

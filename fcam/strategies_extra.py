@@ -161,6 +161,14 @@ def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     bore_depth = float(passes_cfg.get("bore_depth", 0.0) or 0.0)
     if bore_pitch <= 0.0:
         raise ToolpathError("O passo helicoidal do Bore precisa ser maior que zero.")
+    pitch_mode = str(passes_cfg.get("bore_pitch_mode", "pitch") or "pitch")
+    ramp_angle = float(passes_cfg.get("bore_ramp_angle", 3.0) or 3.0)
+    if pitch_mode == "angle" and not (0.0 < ramp_angle < 89.0):
+        raise ToolpathError("O ângulo da rampa do Bore precisa estar entre 0 e 89°.")
+    # Furo interno com M03: anti-horário = concordante.
+    ccw = str(passes_cfg.get("bore_direction", "climb") or "climb") != "conventional"
+    bottom_pass = bool(passes_cfg.get("bore_bottom_pass", True))
+    pitches: list[float] = []
     holes = _detect_holes_or_error(operation, doc)
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
@@ -191,17 +199,36 @@ def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             _add(moves, "plunge", sx, sy, feed_z)
         _add(moves, "plunge", sx, sy, top)
         depth = top - bottom
-        turns = max(1.0, depth / bore_pitch) if path_r > 1e-9 else 0.0
         if path_r <= 1e-9:
             _add(moves, "plunge", cx, cy, bottom)
             cut_length += depth
+            _add(moves, "retract", cx, cy, retract)
         else:
-            _ex, _ey, _ez, arc_len, _na = _append_helix_arcs(
-                moves, cx, cy, path_r, 0.0, top, bottom, turns, ccw=True
+            pitch = bore_pitch
+            if pitch_mode == "angle":
+                # Passo pela rampa: avanço em Z por volta = perímetro × tan(α).
+                pitch = 2.0 * math.pi * path_r * math.tan(math.radians(ramp_angle))
+            pitch = max(1e-4, pitch)
+            turns = depth / pitch
+            if turns < 0.25:
+                turns = 0.25
+            ex, ey, _ez, arc_len, _na = _append_helix_arcs(
+                moves, cx, cy, path_r, 0.0, top, bottom, turns, ccw=ccw
             )
             cut_length += arc_len
-            moves.append(tpv._mv("cut", cx + path_r, cy, bottom)) if False else None
-        _add(moves, "retract", cx + path_r, cy, retract)
+            if bottom_pass:
+                # Volta completa no fundo: limpa a rampa e deixa o fundo plano.
+                end_ang = math.atan2(ey - cy, ex - cx)
+                _bx, _by, _bz, blen, _nb = _append_helix_arcs(
+                    moves, cx, cy, path_r, end_ang, bottom, bottom, 1.0, ccw=ccw
+                )
+                cut_length += blen
+            # Sai pelo centro (não arrasta na parede) e sobe.
+            last_mv = moves[-1]
+            _add(moves, "lead_out", cx, cy, float(last_mv["z"]))
+            cut_length += path_r
+            _add(moves, "retract", cx, cy, retract)
+            pitches.append(pitch)
         levels.append(round(bottom, 4))
         hole_out.append({
             "x": round(cx, 4), "y": round(cy, 4), "diameter": round(finished_dia, 4),
@@ -217,6 +244,7 @@ def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         "kind": "mill_bore", "moves": moves, "warnings": list(summary.get("warnings", [])),
         "levels": sorted(set(levels), reverse=True), "passes": len(set(levels)),
         "holes": len(hole_out), "bore_diameter": round(float(bore_diameter), 4),
+        "bore_pitch_effective": round(min(pitches), 4) if pitches else 0.0,
         "cut_length": round(cut_length, 3), "origin": _origin(ctx), "hole_list": hole_out,
     }
 
@@ -382,7 +410,7 @@ def generate_thread_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     last = moves[-1]
     tpv._add_rapid(moves, last["x"], last["y"], clearance)
     tpv._audit_rapids(moves, retract, clearance)
-    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    summary = op.computed_summary(params, tool, ctx, setup=setup, kind="mill_thread")
     warnings = list(summary.get("warnings", []))
     if str(tool.get("type", "")) not in ("thread_mill", "tap", "flat_end_mill", "ball_end_mill"):
         warnings.append("Ferramenta não é específica para rosca; verifique o perfil da rosca.")
@@ -767,6 +795,12 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
     ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
     ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
     warnings = list(geom_warnings)
+    try:
+        _geo = operation.Proxy.get_geometry(operation)
+    except Exception:
+        _geo = {}
+    regions = tpv.apply_stock_boundary(doc, _geo if isinstance(_geo, dict) else {}, ctx, regions,
+                                       tool_radius + stock_radial, warnings)
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
@@ -977,7 +1011,12 @@ def _area_emit_level(
         # retração até z (o rápido fica sempre na altura de retração).
         tpv._add_rapid(moves, hx + helix_radius, hy, cur_z)
         cur_x, cur_y = hx + helix_radius, hy
+        # Número de voltas pelo ângulo da rampa (descida por volta = 2πr·tan α).
         turns = 1.5
+        if 0.1 <= ramp_angle < 89.0:
+            per_turn = 2.0 * math.pi * helix_radius * math.tan(math.radians(ramp_angle))
+            if per_turn > 1e-9:
+                turns = max(0.5, min(60.0, drop / per_turn))
         steps = max(12, int(24 * turns))
         prev_x, prev_y, prev_z = cur_x, cur_y, cur_z
         for i in range(1, steps + 1):
@@ -1009,7 +1048,7 @@ def _area_emit_level(
                             if cur_z >= retract - 1e-6:
                                 tpv._add_rapid(moves, qx, qy, retract)
                             else:
-                                tpv._add_move(moves, "link", qx, qy, cur_z)
+                                tpv._add_guarded_link(moves, qx, qy, cur_z)
                             tpv._add_move(moves, "plunge", qx, qy, z)
                     else:
                         tpv._add_move(moves, "plunge", qx, qy, z)
@@ -1026,7 +1065,9 @@ def _area_emit_level(
                 cur_z = retract
             for qx, qy in pts:
                 qx, qy = float(qx), float(qy)
-                moves.append(tpv._mv("link", qx, qy, z if abs(cur_z - z) < 1e-9 else retract))
+                _lk = tpv._mv("link", qx, qy, z if abs(cur_z - z) < 1e-9 else retract)
+                _lk["guarded"] = True  # ligação interna do area.Adaptive2d
+                moves.append(_lk)
                 cur_x, cur_y = qx, qy
         elif kind == "link_not_clear":
             stats["links"] += 1
@@ -1074,6 +1115,12 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
     ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
     helix_d = float(linking.get("helix_diameter", 6.0) or 6.0)
     warnings = list(geom_warnings)
+    try:
+        _geo = operation.Proxy.get_geometry(operation)
+    except Exception:
+        _geo = {}
+    regions = tpv.apply_stock_boundary(doc, _geo if isinstance(_geo, dict) else {}, ctx, regions,
+                                       tool_radius + stock_radial, warnings)
     moves: list[dict[str, Any]] = []
     all_levels: list[float] = []
     boundaries: list[list[list[float]]] = []

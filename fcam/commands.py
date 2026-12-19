@@ -10,12 +10,13 @@ import FreeCADGui as Gui
 from . import document as camdoc
 from . import operations
 from .icons import icon_path
+from . import ui_messages as _uimsg  # noqa: E402
 
 # Mantidos para compatibilidade com consumidores antigos; a barra visível é a
 # faixa em abas de fcam/ribbon.py.
 TOOLBAR = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc"]
 MENU = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc",
-        "Separator", "Fcam_Diagnostics"]
+        "Fcam_PostManager", "Separator", "Fcam_Diagnostics"]
 
 _COMMAND_CLASSES: dict[str, Any] = {}
 FAMILY_DEFAULT_SETUP_TYPE = {"milling": "Milling", "turning": "Turning", "wire": "Wire"}
@@ -328,6 +329,22 @@ def _selected_operation() -> Any | None:
     return ops[-1] if ops else None
 
 
+class PostManagerCommand:
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Pós-processadores",
+            "Gerenciar pós-processadores por tipo de máquina e fabricante; criar o perfil da sua máquina.",
+            "machine_mill",
+        )
+
+    def IsActive(self) -> bool:
+        return True
+
+    def Activated(self) -> None:
+        from .post_manager import open_post_manager
+        open_post_manager(Gui.getMainWindow())
+
+
 class DiagnosticsCommand:
     def GetResources(self) -> dict[str, str]:
         return _command_resources(
@@ -352,7 +369,7 @@ class DiagnosticsCommand:
                 from PySide6 import QtWidgets
             except ImportError:  # pragma: no cover
                 from PySide2 import QtWidgets  # type: ignore
-            QtWidgets.QMessageBox.information(Gui.getMainWindow(), "Diagnóstico FCam", text)
+            _uimsg.information(Gui.getMainWindow(), "Diagnóstico FCam", text)
         except Exception as exc:
             _status(f"Não foi possível rodar o diagnóstico: {exc}", 8000)
 
@@ -436,17 +453,17 @@ class PostFanucCommand:
             opts = dlg.values()
             fanuc_gcode(op, **opts)
         except PostError as exc:
-            QtWidgets.QMessageBox.warning(None, "Não foi possível gerar o G-code", str(exc))
+            _uimsg.warning(None, "Não foi possível gerar o G-code", str(exc))
             return
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(None, "Não foi possível gerar o G-code", str(exc))
+            _uimsg.warning(None, "Não foi possível gerar o G-code", str(exc))
             return
         try:
             if str(getattr(op, "Kind", "") or "").startswith("wire_"):
                 from .wire.post import incomplete_gcode_reason
                 reason = incomplete_gcode_reason(op)
                 if reason:
-                    ans = QtWidgets.QMessageBox.question(
+                    ans = _uimsg.question(
                         None, "G-code de fio incompleto",
                         reason + "\n\nGerar o G-code mesmo assim?",
                         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
@@ -457,17 +474,24 @@ class PostFanucCommand:
                         return
         except Exception:
             pass
-        default_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(op.Label)) + ".nc"
+        try:
+            from . import post_profiles as _pp
+            _prof = _pp.profile_for_setup(getattr(op, "Setup", None))
+        except Exception:
+            _prof = {}
+        _ext = _pp.file_extension(_prof) if _prof else ".nc"
+        default_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(op.Label)) + _ext
         path, _filter = QtWidgets.QFileDialog.getSaveFileName(
-            None, "Salvar G-code Fanuc", default_name, "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)"
+            None, f"Salvar programa — {_prof.get('label', 'Fanuc')}", default_name,
+            "Programa CNC (*.nc *.tap *.gcode *.h *.mpf);;Todos os arquivos (*)"
         )
         if not path:
             return
         try:
             write_gcode(op, path, **opts)
-            _status(f'G-code Fanuc de "{op.Label}" salvo em {path}.', 8000)
+            _status(f'Programa de "{op.Label}" salvo em {path}.', 8000)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(None, "Não foi possível salvar o G-code", str(exc))
+            _uimsg.warning(None, "Não foi possível salvar o G-code", str(exc))
 
 
 def register_commands() -> None:
@@ -485,6 +509,7 @@ def register_commands() -> None:
         "Fcam_Simulate": SimulateCommand,
         "Fcam_PostFanuc": PostFanucCommand,
         "Fcam_Diagnostics": DiagnosticsCommand,
+        "Fcam_PostManager": PostManagerCommand,
     }
     for kind in operations.OP_TYPES:
         commands[f"Fcam_Op_{kind}"] = type(f"StrategyCommand_{kind}", (StrategyCommand,), {"kind": kind})

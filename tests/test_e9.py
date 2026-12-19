@@ -74,8 +74,8 @@ class E9AddonPackageTest(unittest.TestCase):
         self.assertIn("Version 2.1", lic_text)
         # README com capturas reais existentes e limitações declaradas.
         readme = (root_dir / "README.md").read_text(encoding="utf-8")
-        for cap in ("1_aba_fresamento.png", "2_aba_torneamento.png", "3_aba_fio.png",
-                    "proposta_painel_simulacao.png"):
+        for cap in ("adaptive_ferramenta.png", "operacoes_2d.png", "adaptive_topo.png",
+                    "preferencias_fcam.png", "proposta_painel_simulacao.png"):
             self.assertIn(cap, readme)
             self.assertTrue((root_dir / "docs" / "capturas" / cap).is_file(), cap)
         for needle in ("rebaixos", "perfil simplificado", "OpenCamLib"):

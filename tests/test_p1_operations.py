@@ -107,9 +107,12 @@ class P1Stage1Test(unittest.TestCase):
         for status, icon in (("Gerada", "status_ok.svg"), ("Desatualizada", "status_stale.svg"),
                              ("Erro", "status_error.svg")):
             vp.Object = types.SimpleNamespace(**{**base.__dict__, "Status": status})
-            self.assertTrue(vp.getIcon().endswith(icon), (status, vp.getIcon()))
+            # Com cache de ícones já criado (GUI aberto), vem o PNG com selo do estado.
+            got = vp.getIcon()
+            self.assertTrue(got.endswith(icon) or got.endswith(f"__{icon[:-4]}.png"), (status, got))
         vp.Object = types.SimpleNamespace(**{**base.__dict__, "Status": "Gerada", "Suppressed": True})
-        self.assertTrue(vp.getIcon().endswith("status_warning.svg"))
+        got = vp.getIcon()
+        self.assertTrue(got.endswith("status_warning.svg") or got.endswith("__status_warning.png"), got)
         self.assertIn("SUPRIMIDA", vp.getToolTip())
         # Suprimir exclui do G-code da operação e do programa, sem apagar.
         self.assertTrue(camdoc.set_operation_suppressed(self.op, True))
@@ -214,20 +217,21 @@ class P1Stage2Test(P1Stage1Test):
         self.assertTrue(res_min["ok"], res_min.get("error"))
         retract_min = [m for m in res_min["moves"] if m["type"] == "retract"]
         self.assertTrue(retract_min)
-        # Marco 2: a política minimal só pode reduzir com prova CLEAR. Neste
-        # contorno o candidato encontrou ligação UNSAFE/UNKNOWN; mantém a
-        # retração completa (comportamento antigo reduzia às cegas).
-        self.assertFalse(res_min.get("retract_policy_applied"))
-        self.assertTrue(any(tok in str(res_min.get("retract_policy_reason", ""))
-                            for tok in ("UNSAFE", "UNKNOWN")))
-        self.assertGreaterEqual(min(m["z"] for m in retract_min), max_full - 1e-6)
+        # Marco 2: a política minimal só reduz ligações com prova CLEAR; as
+        # UNSAFE/UNKNOWN voltam individualmente à retração completa.
+        counts_min = res_min.get("link_counts") or {}
+        self.assertEqual(counts_min.get("UNSAFE", 0), 0)
+        self.assertEqual(counts_min.get("UNKNOWN", 0), 0)
+        if not res_min.get("retract_policy_applied"):
+            self.assertGreaterEqual(min(m["z"] for m in retract_min), max_full - 1e-6)
         p["linking"]["retract_policy"] = "shortest"
         self.op.Proxy.set_parameters(self.op, p)
         res_short = tpv.generate_operation(self.op)
         self.assertTrue(res_short["ok"], res_short.get("error"))
         retract_short = [m for m in res_short["moves"] if m["type"] == "retract"]
-        self.assertFalse(res_short.get("retract_policy_applied"))
-        self.assertGreaterEqual(len(retract_short), len(retract_min))
+        counts_short = res_short.get("link_counts") or {}
+        self.assertEqual(counts_short.get("UNSAFE", 0), 0)
+        self.assertEqual(counts_short.get("UNKNOWN", 0), 0)
         p["cutting"].update({"lead_in_feed": 111.0, "lead_out_feed": 222.0,
                              "retract_feed": 444.0, "transition_feed": 333.0})
         p["linking"].update({"lead_in_type": "line", "lead_in_size": 2.0,

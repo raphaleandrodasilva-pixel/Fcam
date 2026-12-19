@@ -1377,6 +1377,12 @@ class DrillToolpathTest(unittest.TestCase):
             if doc2.Name in App.listDocuments():
                 App.closeDocument(doc2.Name)
 
+    def _as_tap(self):
+        """Troca a ferramenta do teste por um macho (G84 exige tipo tap + passo)."""
+        td = dict(self.tool.Proxy.get_tool_data(self.tool))
+        td.update({"type": "tap", "pitch": 1.0})
+        self.tool.Proxy.apply_tool_data(self.tool, td)
+
     def test_drill_cycles_and_tip_through(self):
         ctx = tpv.stock_context_for_setup(self.setup)
         heights = opp.resolved_heights(opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool), ctx), ctx, setup=self.setup)
@@ -1416,7 +1422,12 @@ class DrillToolpathTest(unittest.TestCase):
         self.assertGreaterEqual(len(peck_rets), 3)
         self.assertAlmostEqual(min(m["z"] for m in peck_plunges), -11.0, places=3)
 
-        tap_res, _ = gen("tap")
+        original = dict(self.tool.Proxy.get_tool_data(self.tool))
+        self._as_tap()
+        try:
+            tap_res, _ = gen("tap")
+        finally:
+            self.tool.Proxy.apply_tool_data(self.tool, original)
         self.assertEqual(tap_res["cycle"], "tap")
         self.assertTrue(any(m["type"] == "tap" for m in tap_res["moves"]))
         tap_ups = [m for m in tap_res["moves"] if m["type"] == "tap"]
@@ -1458,11 +1469,19 @@ class DrillToolpathTest(unittest.TestCase):
                                    ("counterbore", "G82", 0.25), ("tap", "G84", 0.0)):
             params["passes"].update({"drill_cycle": cycle, "dwell_time": dwell})
             op.Proxy.set_parameters(op, params)
-            rr = tpv.generate_operation(op)
-            self.assertTrue(rr["ok"], (cycle, rr.get("error")))
-            txt = post.fanuc_gcode(op)
+            original = dict(self.tool.Proxy.get_tool_data(self.tool))
+            if cycle == "tap":
+                self._as_tap()
+            try:
+                rr = tpv.generate_operation(op)
+                self.assertTrue(rr["ok"], (cycle, rr.get("error")))
+                txt = post.fanuc_gcode(op)
+            finally:
+                self.tool.Proxy.apply_tool_data(self.tool, original)
+            if cycle == "tap":
+                self.assertIn("M29 S", txt)
             self.assertIn(code, txt, (cycle, code))
-        # Sobremetal de alargamento altera a profundidade final.
+        # Sobremetal de alargamento não altera a profundidade final.
         params["passes"].update({"drill_cycle": "ream", "ream_allowance": 0.0, "dwell_time": 0.0})
         op.Proxy.set_parameters(op, params)
         r0 = tpv.generate_operation(op)
@@ -1471,7 +1490,7 @@ class DrillToolpathTest(unittest.TestCase):
         op.Proxy.set_parameters(op, params)
         r1 = tpv.generate_operation(op)
         z1 = min(m["z"] for m in r1["moves"] if m["type"] == "plunge")
-        self.assertAlmostEqual(z0 - z1, 1.0, places=3)
+        self.assertAlmostEqual(z0, z1, places=3)  # sobremetal não aprofunda o furo
         # Escareamento: profundidade e diâmetro afetam trajetória/avisos.
         params["passes"].update({"drill_cycle": "counterbore", "ream_allowance": 0.0,
                                  "counterbore_depth": 0.0, "counterbore_diameter": 0.0, "dwell_time": 0.0})
@@ -1484,7 +1503,7 @@ class DrillToolpathTest(unittest.TestCase):
         self.assertTrue(rc1["ok"], rc1.get("error"))
         zc1 = min(m["z"] for m in rc1["moves"] if m["type"] == "plunge")
         self.assertGreater(zc1, zc0 + 1.0)
-        self.assertTrue(any("Escareamento" in w for w in rc1["warnings"]), rc1["warnings"])
+        self.assertTrue(any("rebaixo" in w for w in rc1["warnings"]), rc1["warnings"])
 
     def test_drill_same_diameter_geometry_flag(self):
         # Usa uma placa com dois furos Ø6 e um Ø10; salvar uma única face Ø6 com same_diameter gera 2 furos.

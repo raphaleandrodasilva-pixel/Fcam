@@ -27,7 +27,7 @@ def _op_item(kind: str, label: str | None = None, short: str | None = None) -> d
         "mill_3d_steep_shallow": "Aço e raso", "mill_3d_spiral": "Espiral",
         "mill_3d_radial": "Radial", "mill_3d_ramp": "Rampa\n3D",
         "mill_3d_project": "Projeção\n3D", "mill_3d_pocket": "Cavidade\n3D",
-        "mill_drill": "Furação", "mill_bore": "Bore", "mill_circle": "Circular",
+        "mill_drill": "Furação", "mill_bore": "Helicoidal", "mill_circle": "Circular",
         "mill_thread": "Roscar",
         "lathe_face": "Facear", "lathe_profile": "Perfil\nexterno", "lathe_bore": "Mandrilar",
         "lathe_groove": "Canal", "lathe_partoff": "Corte", "lathe_thread": "Rosca",
@@ -60,6 +60,7 @@ TABS: list[dict[str, Any]] = [
             _group("Configurar", [
                 _cmd_item("Fcam_NewSetup", "Novo setup", "fcam_setup", "Novo\nsetup"),
                 _cmd_item("Fcam_ToolManager", "Ferramentas", "fcam_tool_manager", "Ferramentas"),
+                _cmd_item("Fcam_PostManager", "Pós-processadores", "machine_mill", "Pós-\nprocessadores"),
             ]),
             _group("2D", [_op_item(k) for k in (
                 "mill_adaptive", "mill_pocket_2d", "mill_face", "mill_contour_2d",
@@ -85,6 +86,7 @@ TABS: list[dict[str, Any]] = [
             _group("Configurar", [
                 _cmd_item("Fcam_NewSetupTurning", "Novo setup de torno", "fcam_setup", "Setup\ntorno"),
                 _cmd_item("Fcam_ToolManagerTurning", "Ferramentas de torno", "fcam_tool_manager", "Ferramentas"),
+                _cmd_item("Fcam_PostManager", "Pós-processadores", "machine_lathe", "Pós-\nprocessadores"),
             ]),
             # As 6 estratégias do grupo Torneamento ficam sempre visíveis (sem menu).
             _group("Torneamento", [_op_item(k) for k in (
@@ -105,6 +107,7 @@ TABS: list[dict[str, Any]] = [
             _group("Configurar", [
                 _cmd_item("Fcam_NewSetupWire", "Novo setup de fio", "fcam_setup", "Setup\nfio"),
                 _cmd_item("Fcam_WireTech", "Fio e tecnologia", "fcam_tool_manager", "Ferramentas"),
+                _cmd_item("Fcam_PostManager", "Pós-processadores", "machine_wire", "Pós-\nprocessadores"),
             ]),
             _group("2 eixos", [_op_item(k) for k in ("wire_contour", "wire_nocore")]),
             _group("Cônico e 4 eixos", [_op_item(k) for k in ("wire_taper", "wire_4axis")]),

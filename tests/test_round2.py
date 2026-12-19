@@ -130,10 +130,11 @@ class WcsNodeTest(Round2Base):
 class PostProfilesTest(Round2Base):
     def test_profile_catalog_and_setup_validation(self):
         ids = {p["id"] for p in prof.list_profiles()}
-        for expected in ("fanuc", "grbl", "linuxcnc", "mach3_mach4", "heidenhain"):
+        for expected in ("fanuc", "grbl", "linuxcnc", "mach3_mach4", "heidenhain_klartext"):
             self.assertIn(expected, ids)
         self.assertEqual(prof.normalize_profile(""), "fanuc")
         self.assertEqual(prof.normalize_profile("GRBL"), "grbl")
+        self.assertEqual(prof.normalize_profile("heidenhain"), "heidenhain_klartext")
         with self.assertRaises(ValueError):
             prof.normalize_profile("nao_existe")
         self.assertTrue(prof.profile_supports_setup(prof.PROFILES["fanuc"], "Turning"))
@@ -142,60 +143,23 @@ class PostProfilesTest(Round2Base):
         self.assertTrue(prof.profile_supports_setup(prof.PROFILES["grbl"], "Milling"))
         with self.assertRaises(ValueError):
             prof.validate_profile_for_setup("grbl", "Turning", "mm")
-        with self.assertRaises(ValueError):
-            prof.validate_profile_for_setup("grbl", "Milling", "in")
 
-    def test_freecad_post_profiles_emit_gcode_for_milling(self):
-        for pid, marker in (("grbl", "G21"), ("linuxcnc", "G21"),
-                            ("mach3_mach4", "G21"), ("heidenhain", "G90")):
+    def test_hobby_profiles_are_native_dialects(self):
+        for pid, ext in (("grbl", ".gcode"), ("linuxcnc", ".ngc"), ("mach3_mach4", ".tap")):
+            self.assertEqual(prof.PROFILES[pid]["engine"], "native")
+            self.assertEqual(prof.file_extension(prof.PROFILES[pid]), ext)
             self.setup.PostProcessor = pid
             text = post.fanuc_gcode(self.op)
-            self.assertTrue(text.strip(), pid)
-            self.assertIn(marker, text)
+            self.assertIn("G21", text)
             self.assertRegex(text, r"G0?1 X[-0-9.]+")
-            # Writes file through the same path as the native post.
-            import tempfile
-            with tempfile.NamedTemporaryFile("w", suffix=".nc", delete=False) as fh:
-                path = fh.name
-            try:
-                written = post.write_gcode(self.op, path)
-                self.assertIn("G21", written)
-                self.assertEqual(len(written.splitlines()), len(text.splitlines()))
-                with open(path, encoding="utf-8") as fh:
-                    self.assertIn("G21", fh.read())
-            finally:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
-
-    def test_freecad_profile_rejects_unsupported_unit_rotation_and_family(self):
+            self.assertNotRegex(text, r"(?m)^O\d+")
         self.setup.PostProcessor = "grbl"
-        # Rotação de WCS: adaptador FreeCAD não suporta, bloqueia com mensagem clara.
-        self.setup.WCSRotation = App.Rotation(App.Vector(0, 0, 1), 30.0)
-        self.assertTrue(tpv.generate_operation(self.op)["ok"])
-        with self.assertRaises(post.PostError) as ctx:
-            post.fanuc_gcode(self.op)
-        self.assertIn("wcs", str(ctx.exception).lower())
-        self.setup.WCSRotation = App.Rotation()
-        # Polegada não suportada no adaptador (perfil declara só mm).
-        self.setup.ProgramUnit = "in"
-        self.assertTrue(tpv.generate_operation(self.op)["ok"])
-        with self.assertRaises(post.PostError) as ctx2:
-            post.fanuc_gcode(self.op)
-        self.assertIn("mm", str(ctx2.exception).lower())
-        self.setup.ProgramUnit = "mm"
-        self.assertTrue(tpv.generate_operation(self.op)["ok"])
-        # Misturar nativo e FreeCAD no mesmo programa é bloqueado claramente.
-        job2 = camdoc.create_job(self.doc, "Job2")
-        setup2 = camdoc.add_setup(self.doc, job2, model=self.box, stock=(64.0, 44.0, 12.0))
-        tool2 = camdoc.add_tool(self.doc, flat_tool(number=2), job2, setup=setup2)
-        op2 = camdoc.add_operation(self.doc, "mill_face", job=job2, setup=setup2, tool=tool2,
-                                   parameters=opp.default_parameters(tool2.Proxy.get_tool_data(tool2),
-                                                                     tpv.stock_context_for_setup(setup2)))
-        self.assertTrue(tpv.generate_operation(op2)["ok"])
-        with self.assertRaises(post.PostError):
-            post.fanuc_program([self.op, op2], job=self.job)
+        text = post.fanuc_gcode(self.op)
+        self.assertNotIn("%", text)
+        self.assertNotIn("G43 H", text)
+        self.assertNotIn("M06", text)
+        self.assertIn("M00", text)
+        self.setup.PostProcessor = "fanuc"
 
     def test_operation_type_rotation_rule(self):
         # Turning não usa perfil FreeCAD de fresamento e exige frame alinhado.

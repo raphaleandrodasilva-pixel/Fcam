@@ -135,6 +135,361 @@ def _prepare_native_moves(profile: dict[str, Any], setup: Any,
         raise PostError(str(exc)) from exc
 
 
+def _profile_dialect(profile: dict[str, Any] | None) -> str:
+    return str((profile or {}).get("dialect") or "fanuc")
+
+
+def _profile_opts(profile: dict[str, Any] | None) -> dict[str, Any]:
+    from . import post_profiles as _pp
+    return _pp.profile_options(profile or {})
+
+
+def _spindle_code(kind: str, data: dict[str, Any], profile: dict[str, Any] | None) -> str:
+    """M04 para rosca à esquerda (G74 exige fuso reverso), exceto Heidenhain (Q239<0)."""
+    if kind == "mill_drill" and str(data.get("cycle", "")) == "tap_left" \
+            and _profile_dialect(profile) != "heidenhain":
+        return "M04"
+    return "M03"
+
+
+_HH_SHIFT_DIR = {"-X": 1, "-Y": 2, "+X": 3, "+Y": 4}
+
+
+def _hh_signed(text: str) -> str:
+    return text if text.startswith("-") else "+" + text
+
+
+def _heidenhain_cycle_block(cycle: str, *, n: Any, top: float, bottom: float, r_z: float,
+                            clearance: float, ret_plane: str, q: float, dwell_s: float,
+                            plunge_feed: float, pitch: float, chip_retract: float,
+                            shift_dir: str) -> list[str]:
+    """CYCL DEF Heidenhain (linhas '@HH'/'@HHC' traduzidas pelo pós Klartext)."""
+    depth = bottom - top
+    q200 = max(0.0, r_z - top)
+    q204 = max(0.0, clearance - top) if ret_plane == "G98" else 0.0
+    f = n(plunge_feed, 0)
+    common_top = [("Q200", _hh_signed(n(q200)), "SET-UP CLEARANCE"),
+                  ("Q201", _hh_signed(n(depth)), "DEPTH")]
+    tail = [("Q203", _hh_signed(n(top)), "SURFACE COORDINATE"),
+            ("Q204", _hh_signed(n(q204)), "2ND SET-UP CLEARANCE")]
+    dwell = _num(max(0.0, dwell_s), 2)
+    if cycle == "ream":
+        head = "CYCL DEF 201 REAMING"
+        rows = common_top + [("Q206", _hh_signed(f), "FEED RATE FOR PLNGNG"),
+                             ("Q211", _hh_signed(dwell), "DWELL TIME AT DEPTH"),
+                             ("Q208", _hh_signed(f), "RETRACTION FEED RATE")] + tail
+    elif cycle in ("bore", "fine_bore"):
+        head = "CYCL DEF 202 BORING"
+        q214 = _HH_SHIFT_DIR.get(shift_dir, 1) if cycle == "fine_bore" else 0
+        rows = common_top + [("Q206", _hh_signed(f), "FEED RATE FOR PLNGNG"),
+                             ("Q211", _hh_signed(dwell), "DWELL TIME AT DEPTH"),
+                             ("Q208", "+0", "RETRACTION FEED RATE")] + tail + [
+                             ("Q214", f"+{q214}", "DISENGAGING DIRECTN"),
+                             ("Q336", "+0", "ANGLE OF SPINDLE")]
+    elif cycle in ("tap", "tap_left"):
+        head = "CYCL DEF 207 RIGID TAPPING"
+        p = n(pitch, 4)
+        rows = common_top + [("Q239", ("-" + p) if cycle == "tap_left" else _hh_signed(p), "THREAD PITCH")] + tail
+    elif cycle == "chip_break":
+        head = "CYCL DEF 203 UNIVERSAL DRILLING"
+        rows = common_top + [("Q206", _hh_signed(f), "FEED RATE FOR PLNGNG"),
+                             ("Q202", _hh_signed(n(q)), "PLUNGING DEPTH"),
+                             ("Q210", "+0", "DWELL TIME AT TOP")] + tail + [
+                             ("Q212", "+0", "DECREMENT"),
+                             ("Q213", "+99", "NR OF BREAKS"),
+                             ("Q205", "+0", "MIN. PLUNGING DEPTH"),
+                             ("Q211", _hh_signed(dwell), "DWELL TIME AT DEPTH"),
+                             ("Q208", "+0", "RETRACTION FEED RATE"),
+                             ("Q256", _hh_signed(n(chip_retract)), "DIST FOR CHIP BRKNG"),
+                             ("Q395", "+0", "DEPTH REFERENCE")]
+    else:
+        # drill / peck / counterbore: ciclo 200 (pica-pau com Q202 < profundidade).
+        head = "CYCL DEF 200 DRILLING"
+        step = q if cycle == "peck" else abs(depth)
+        rows = common_top + [("Q206", _hh_signed(f), "FEED RATE FOR PLNGNG"),
+                             ("Q202", _hh_signed(n(step)), "PLUNGING DEPTH"),
+                             ("Q210", "+0", "DWELL TIME AT TOP")] + tail + [
+                             ("Q211", _hh_signed(dwell), "DWELL TIME AT DEPTH"),
+                             ("Q395", "+0", "DEPTH REFERENCE")]
+    out = [f"@HH {head} ~"]
+    for i, (key, val, label) in enumerate(rows):
+        sep = "" if i == len(rows) - 1 else " ~"
+        out.append(f"@HHC   {key}={val} ;{label}{sep}")
+    return out
+
+
+def _drill_cycle_lines(data: dict[str, Any], params: dict[str, Any], tool: dict[str, Any], *,
+                       rpm: float, feed_rate: float, plunge_feed: float, clearance: float,
+                       retract: float, heights: dict[str, Any], n: Any,
+                       profile: dict[str, Any] | None = None) -> list[str]:
+    """Ciclos fixos de furação: modal por grupo de furos com o mesmo plano R.
+
+    - G99 volta ao plano R entre furos do grupo; G98 ao nível inicial (clearance).
+    - Mudança de plano R (furos em alturas diferentes): G80, sobe ao clearance e recomeça.
+    - Espera no fundo usa G82 (G81 não aceita P); mandrilar com espera usa G89.
+    - G84/G74 exigem passo do macho. Roscamento síncrono conforme o dialeto:
+      Fanuc/Siemens ISO: M29 S + F=rpm×passo; Mitsubishi: F=passo ,R1;
+      Mazak: F=passo H100. Heidenhain: CYCL DEF 200-207 + M99 por furo.
+    """
+    dialect = _profile_dialect(profile)
+    opts = _profile_opts(profile)
+    cycle = str(data.get("cycle", "drill"))
+    passes_cfg = params.get("passes", {})
+    ret_plane = str(data.get("return_plane") or passes_cfg.get("drill_return_plane", "G99") or "G99")
+    if ret_plane not in ("G98", "G99"):
+        ret_plane = "G99"
+    q = float(passes_cfg.get("peck_depth", 2.0) or 2.0)
+    chip_retract = float(passes_cfg.get("chip_break_retract", 1.0) or 0.0)
+    shift = max(0.0, float(passes_cfg.get("bore_shift", 0.2) or 0.0))
+    shift_dir = str(passes_cfg.get("bore_shift_dir", "-X") or "-X")
+    try:
+        dwell_s = float(data.get("dwell_time", passes_cfg.get("dwell_time", 0.0)) or 0.0)
+    except (TypeError, ValueError):
+        dwell_s = 0.0
+    dwell_ms = int(round(max(0.0, dwell_s) * 1000.0))
+    is_tap = cycle in ("tap", "tap_left")
+    pitch = 0.0
+    tap_feed = 0.0
+    if is_tap:
+        pitch = float(tool.get("pitch", 0.0) or 0.0)
+        if pitch <= 0.0 or rpm <= 0:
+            raise PostError("Roscar (G84/G74): macho sem passo ou rotação; não é seguro gerar o G-code.")
+        if dialect == "okuma":
+            raise PostError(
+                "O perfil Okuma (rascunho) ainda não gera roscamento; use o Fanuc/ISO da máquina "
+                "ou programe o ciclo manualmente."
+            )
+        tap_feed = float(rpm) * pitch
+    if is_tap and dialect == "grbl":
+        raise PostError("GRBL não sincroniza o fuso: roscamento com macho não é suportado. "
+                        "Use fresamento de rosca (Rosca fresada) ou outro perfil.")
+    if cycle == "fine_bore" and dialect in ("grbl", "linuxcnc", "mach"):
+        raise PostError("Mandrilamento fino (G76 com orientação do fuso) não existe neste comando; "
+                        "use 'Mandrilar' (G86/G89) ou 'Alargar' (G85).")
+    if dialect == "grbl":
+        return _expanded_drill_lines(data, cycle=cycle, ret_plane=ret_plane, clearance=clearance,
+                                     retract=retract, heights=heights, n=n, q=q,
+                                     chip_retract=chip_retract, dwell_s=dwell_s,
+                                     plunge_feed=plunge_feed)
+    if is_tap and dialect == "linuxcnc" and str(opts.get("tap_mode", "rigid")) != "floating":
+        # LinuxCNC: roscamento rígido G33.1 (sai invertendo o fuso; K = passo).
+        out_l: list[str] = [f"G00 Z{n(clearance)}"]
+        for hole in data["hole_list"]:
+            x = float(hole.get("x", 0.0))
+            y = float(hole.get("y", 0.0))
+            z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
+            r = float(hole.get("r_z", retract))
+            out_l += [f"G00 X{n(x)} Y{n(y)}", f"G00 Z{n(r)}", f"G33.1 Z{n(z)} K{n(pitch, 4)}"]
+            if ret_plane == "G98":
+                out_l.append(f"G00 Z{n(clearance)}")
+        out_l.append(f"G00 Z{n(clearance)}")
+        return out_l
+    if dialect == "heidenhain":
+        out: list[str] = []
+        key = None
+        for hole in data["hole_list"]:
+            x = float(hole.get("x", 0.0))
+            y = float(hole.get("y", 0.0))
+            z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
+            r = float(hole.get("r_z", retract))
+            top = float(hole.get("top_z", r))
+            k = (round(top, 4), round(z, 4), round(r, 4))
+            if k != key:
+                if key is None:
+                    out.append(f"G00 Z{n(clearance)}")
+                out.extend(_heidenhain_cycle_block(
+                    cycle, n=n, top=top, bottom=z, r_z=r, clearance=clearance,
+                    ret_plane=ret_plane, q=q, dwell_s=dwell_s, plunge_feed=plunge_feed,
+                    pitch=pitch, chip_retract=chip_retract, shift_dir=shift_dir))
+                key = k
+            out.append(f"@HH L X{_hh_signed(n(x))} Y{_hh_signed(n(y))} R0 FMAX M99")
+        out.append(f"G00 Z{n(clearance)}")
+        return out
+    p_word = f" P{dwell_ms}" if dwell_ms > 0 else ""
+    rigid = str(opts.get("tap_mode", "rigid")) != "floating"
+    tap_code = "G74" if cycle == "tap_left" else "G84"
+    if cycle == "peck":
+        code, extra, feed = "G83", f" Q{n(q)}", plunge_feed
+    elif cycle == "chip_break":
+        code, extra, feed = "G73", f" Q{n(q)}", plunge_feed
+    elif is_tap:
+        if rigid and dialect == "mitsubishi":
+            code, extra, feed = tap_code, " ,R1", None
+        elif rigid and dialect == "mazak":
+            code, extra, feed = tap_code, " H100", None
+        else:
+            code, extra, feed = tap_code, "", tap_feed
+    elif cycle == "ream":
+        code, extra, feed = "G85", "", plunge_feed
+    elif cycle == "bore":
+        code, extra, feed = ("G89", p_word, plunge_feed) if dwell_ms > 0 else ("G86", "", plunge_feed)
+    elif cycle == "fine_bore":
+        code, extra, feed = "G76", f"{p_word} Q{n(shift)}", plunge_feed
+    elif cycle == "counterbore":
+        code, extra, feed = "G82", p_word, plunge_feed
+    else:
+        code, extra, feed = ("G82", p_word, plunge_feed) if dwell_ms > 0 else ("G81", "", plunge_feed)
+    # Mitsubishi/Mazak síncrono: F é o passo (mm/volta), não mm/min.
+    f_word = f" F{n(pitch, 4)}" if feed is None else f" F{n(feed, 1)}"
+    out = []
+    active_r: float | None = None
+    last_z: float | None = None
+    for hole in data["hole_list"]:
+        x = float(hole.get("x", 0.0))
+        y = float(hole.get("y", 0.0))
+        z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
+        r = float(hole.get("r_z", retract))
+        if active_r is None or abs(r - active_r) > 1e-6:
+            if active_r is not None:
+                out.append("G80")
+            out.append(f"G00 Z{n(clearance)}")
+            out.append(f"G00 X{n(x)} Y{n(y)}")
+            if is_tap and rigid and dialect in ("fanuc", "siemens_iso"):
+                # Fanuc / Sinumerik ISO: roscamento rígido exige M29 S.. antes do G84/G74.
+                out.append(f"M29 S{int(round(float(rpm)))}")
+            out.append(f"{ret_plane} {code} X{n(x)} Y{n(y)} Z{n(z)} R{n(r)}{extra}{f_word}")
+            active_r, last_z = r, z
+        else:
+            zw = f" Z{n(z)}" if last_z is None or abs(z - last_z) > 1e-6 else ""
+            out.append(f"X{n(x)} Y{n(y)}{zw}")
+            last_z = z
+    out.append("G80")
+    out.append(f"G00 Z{n(clearance)}")
+    return out
+
+
+def _expanded_drill_lines(data: dict[str, Any], *, cycle: str, ret_plane: str, clearance: float,
+                          retract: float, heights: dict[str, Any], n: Any, q: float,
+                          chip_retract: float, dwell_s: float, plunge_feed: float) -> list[str]:
+    """Furação sem ciclo fixo (GRBL): mesmos movimentos do ciclo em G00/G01."""
+    out = [f"G00 Z{n(clearance)}"]
+    f = f" F{n(plunge_feed, 1)}"
+    feed_out = cycle in ("ream", "bore")
+    for hole in data["hole_list"]:
+        x = float(hole.get("x", 0.0))
+        y = float(hole.get("y", 0.0))
+        z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
+        r = float(hole.get("r_z", retract))
+        top = float(hole.get("top_z", r))
+        out += [f"G00 X{n(x)} Y{n(y)}", f"G00 Z{n(r)}"]
+        if cycle in ("peck", "chip_break") and q > 0:
+            cur = min(r, top)
+            first = True
+            while cur > z + 1e-6:
+                nxt = max(z, cur - q)
+                if not first:
+                    # volta rápido até perto de onde parou (0,5 mm de folga)
+                    out.append(f"G00 Z{n(min(r, cur + 0.5))}")
+                out.append(f"G01 Z{n(nxt)}{f}")
+                first = False
+                cur = nxt
+                if cur > z + 1e-6:
+                    out.append(f"G00 Z{n(r)}" if cycle == "peck" else f"G00 Z{n(min(r, cur + max(0.1, chip_retract)))}")
+        else:
+            out.append(f"G01 Z{n(z)}{f}")
+        if dwell_s > 0:
+            out.append(f"G04 P{n(dwell_s, 2)}")
+        out.append(f"G01 Z{n(r)}{f}" if feed_out else f"G00 Z{n(r)}")
+        if ret_plane == "G98":
+            out.append(f"G00 Z{n(clearance)}")
+    out.append(f"G00 Z{n(clearance)}")
+    return out
+
+
+_WCS_LINE = __import__("re").compile(r"^G5[4-9](?:\.1 P(\d+))?$")
+
+
+def _finish_iso(lines: list[str], profile: dict[str, Any] | None) -> list[str]:
+    """Aplica o dialeto ISO do perfil e as opções do usuário ao programa Fanuc nativo.
+
+    Atua só sobre linhas que o próprio pós emite (formato conhecido).
+    """
+    import re
+    dialect = _profile_dialect(profile)
+    opts = _profile_opts(profile)
+    out: list[str] = []
+    for ln in lines:
+        if dialect == "mazak":
+            m = re.match(r"^T(\d+) M06$", ln)
+            if m:
+                ln = f"T{m.group(1)} T00 M06"
+        elif dialect == "okuma":
+            m = re.match(r"^G43 H(\d+)$", ln)
+            if m:
+                ln = f"G56 H{m.group(1)}"
+            m = _WCS_LINE.match(ln)
+            if m:
+                if m.group(1):
+                    raise PostError("Okuma: deslocamentos G54.1 Pn não são mapeados; use G54 a G59 (G15 H1 a H6).")
+                ln = f"G15 H{int(ln[2]) - 3}"
+            ln = ln.replace(" G49 ", " ")
+            if ln in ("G91 G28 Z0", "G28 G91 Z0"):
+                continue
+        elif dialect in ("grbl", "linuxcnc", "mach"):
+            if ln == "%" and dialect == "grbl":
+                continue
+            m = re.match(r"^O\d+ (\(.*\))$", ln)
+            if m:
+                ln = m.group(1)
+            if dialect == "grbl":
+                if re.search(r"\bG4[12]\b", ln):
+                    raise PostError("GRBL não tem compensação de raio (G41/G42): use compensação "
+                                    "'no computador' na operação.")
+                m = re.match(r"^T(\d+) M06$", ln)
+                if m:
+                    out.append(f"(TROCA MANUAL: T{m.group(1)})")
+                    ln = "M00"
+                elif re.match(r"^G43 H\d+$", ln):
+                    continue
+                ln = ln.replace(" G49 ", " ")
+        elif dialect == "siemens_iso":
+            if ln == "%":
+                continue
+            m = re.match(r"^O\d+ (\(.*\))$", ln)
+            if m:
+                out.append("G291")
+                ln = m.group(1)
+        out.append(ln)
+    if not opts.get("home_return", True):
+        cleaned: list[str] = []
+        skip_g90 = False
+        for ln in out:
+            if ln in ("G91 G28 Z0", "G28 G91 Z0"):
+                skip_g90 = True
+                continue
+            if skip_g90 and ln == "G90":
+                skip_g90 = False
+                continue
+            skip_g90 = False
+            cleaned.append(ln)
+        out = cleaned
+    end_code = str(opts.get("end_code") or "M30").strip() or "M30"
+    if end_code != "M30":
+        out = [end_code if ln == "M30" else ln for ln in out]
+    header = [str(x) for x in (opts.get("header_lines") or []) if str(x).strip()]
+    if header:
+        idx = next((i for i, ln in enumerate(out) if ln.startswith(("G20 ", "G21 "))), None)
+        if idx is not None:
+            out[idx + 1:idx + 1] = header
+    footer = [str(x) for x in (opts.get("footer_lines") or []) if str(x).strip()]
+    if footer:
+        idx = max((i for i, ln in enumerate(out) if ln == end_code), default=None)
+        if idx is not None:
+            out[idx:idx] = footer
+    if opts.get("line_numbers"):
+        step = max(1, int(opts.get("line_step", 10) or 10))
+        num = 0
+        numbered: list[str] = []
+        for ln in out:
+            if ln == "%" or re.match(r"^O\d+", ln) or ln == "G291":
+                numbered.append(ln)
+                continue
+            num += step
+            numbered.append(f"N{num} {ln}")
+        out = numbered
+    return out
+
+
 def fanuc_gcode(operation: Any, *, program_number: int | None = None,
                 comment: str | None = None, wcs: str | None = None,
                 unit: str | None = None, safe_z: float | None = None,
@@ -148,6 +503,12 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
         _profile = _profiles.profile_for_setup(getattr(operation, "Setup", None))
     except KeyError as exc:
         raise PostError(str(exc)) from exc
+    if _profile.get("engine") == "heidenhain":
+        from . import post_heidenhain
+        return post_heidenhain.heidenhain_gcode(
+            operation, program_number=program_number, comment=comment, wcs=wcs,
+            unit=unit, safe_z=safe_z, strict_links=strict_links,
+        )
     if _profile.get("engine") == "freecad":
         from . import post_freecad
         return post_freecad.freecad_gcode(
@@ -233,7 +594,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     lines.append(f"T{tool_number:02d} M06")
     lines.append(f"G43 H{tool_number:02d}")
     if rpm > 0:
-        lines.append(f"S{rpm} M03")
+        lines.append(f"S{rpm} {_spindle_code(kind, data, _profile)}")
     if coolant_on:
         lines.append(coolant_on)
     lines.append(wcs_name)
@@ -246,55 +607,10 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
         comp_code = "G41" if direction == "climb" else "G42"
 
     if kind == "mill_drill" and isinstance(data.get("hole_list"), list) and data["hole_list"]:
-        cycle = str(data.get("cycle", "drill"))
-        passes_cfg = params.get("passes", {})
-        ret_plane = str(passes_cfg.get("drill_return_plane", "G99") or "G99")
-        if ret_plane not in ("G98", "G99"):
-            ret_plane = "G99"
-        lines.append(ret_plane)
-        q = float(passes_cfg.get("peck_depth", 2.0) or 2.0)
-        tap_feed = feed_rate
-        try:
-            pitch = float(tool.get("pitch", 0.0) or 0.0)
-            if pitch > 0.0 and rpm > 0:
-                tap_feed = rpm * pitch
-        except Exception:
-            tap_feed = feed_rate
-        r_plane = float(retract)
-        for hole in data["hole_list"]:
-            x = float(hole.get("x", 0.0))
-            y = float(hole.get("y", 0.0))
-            z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
-            lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(clearance)}")
-            lines.append(f"G00 Z{n(r_plane)}")
-            dwell_ms = int(round(max(0.0, float(passes_cfg.get("dwell_time", 0.0) or 0.0)) * 1000.0))
-            template = str(passes_cfg.get("drill_template", "custom") or "custom")
-            if template == "spot_drill":
-                dwell_ms = max(dwell_ms, 500)
-            elif template == "drill_bore":
-                dwell_ms = max(dwell_ms, 250)
-            elif template == "drill_counterbore":
-                dwell_ms = max(dwell_ms, 500)
-            if cycle == "peck":
-                lines.append(f"G83 X{n(x)} Y{n(y)} Z{n(z)} Q{n(q)} R{n(r_plane)} F{n(plunge_feed, 1)}")
-            elif cycle == "chip_break":
-                lines.append(f"G73 X{n(x)} Y{n(y)} Z{n(z)} Q{n(q)} R{n(r_plane)} F{n(plunge_feed, 1)}")
-            elif cycle == "tap":
-                lines.append(f"G84 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)} F{n(tap_feed, 1)}")
-            elif cycle == "ream":
-                lines.append(f"G85 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)} F{n(plunge_feed, 1)}")
-            elif cycle == "bore":
-                code = "G89" if dwell_ms > 0 else "G86"
-                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"{code} X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
-            elif cycle == "counterbore":
-                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"G82 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
-            else:
-                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"G81 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
-            lines.append(f"G00 Z{n(clearance)}")
-        lines.append("G80")
+        lines.extend(_drill_cycle_lines(data, params, tool, rpm=rpm, feed_rate=feed_rate,
+                                        plunge_feed=plunge_feed, clearance=clearance,
+                                        retract=retract, heights=heights, n=n,
+                                        profile=_profile))
     else:
         comp_active = False
         active_plane = "G17"
@@ -369,7 +685,7 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
     lines.append("G90")
     lines.append("M30")
     lines.append("%")
-    return "\n".join(lines) + "\n"
+    return "\n".join(_finish_iso(lines, _profile)) + "\n"
 
 
 def write_gcode(operation: Any, path: str, *, program_number: int | None = None,
@@ -382,6 +698,12 @@ def write_gcode(operation: Any, path: str, *, program_number: int | None = None,
         _profile = _profiles.profile_for_setup(getattr(operation, "Setup", None))
     except KeyError as exc:
         raise PostError(str(exc)) from exc
+    if _profile.get("engine") == "heidenhain":
+        from . import post_heidenhain
+        return post_heidenhain.write_heidenhain_gcode(
+            operation, path, program_number=program_number, comment=comment, wcs=wcs,
+            unit=unit, safe_z=safe_z, strict_links=strict_links,
+        )
     if _profile.get("engine") == "freecad":
         from . import post_freecad
         return post_freecad.write_freecad_gcode(
@@ -485,7 +807,7 @@ def _operation_section(operation: Any, index: int | None = None, *,
     lines.append(f"T{tool_number:02d} M06")
     lines.append(f"G43 H{tool_number:02d}")
     if rpm > 0:
-        lines.append(f"S{rpm} M03")
+        lines.append(f"S{rpm} {_spindle_code(kind, data, _profile)}")
     if coolant_on:
         lines.append(coolant_on)
     lines.append(wcs_name)
@@ -495,55 +817,10 @@ def _operation_section(operation: Any, index: int | None = None, *,
         direction = str(params.get("geometry", {}).get("direction", "climb"))
         comp_code = "G41" if direction == "climb" else "G42"
     if kind == "mill_drill" and isinstance(data.get("hole_list"), list) and data["hole_list"]:
-        cycle = str(data.get("cycle", "drill"))
-        passes_cfg = params.get("passes", {})
-        ret_plane = str(passes_cfg.get("drill_return_plane", "G99") or "G99")
-        if ret_plane not in ("G98", "G99"):
-            ret_plane = "G99"
-        lines.append(ret_plane)
-        q = float(passes_cfg.get("peck_depth", 2.0) or 2.0)
-        tap_feed = feed_rate
-        try:
-            pitch = float(tool.get("pitch", 0.0) or 0.0)
-            if pitch > 0.0 and rpm > 0:
-                tap_feed = rpm * pitch
-        except Exception:
-            tap_feed = feed_rate
-        r_plane = float(retract)
-        for hole in data["hole_list"]:
-            x = float(hole.get("x", 0.0))
-            y = float(hole.get("y", 0.0))
-            z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
-            lines.append(f"G00 X{n(x)} Y{n(y)} Z{n(clearance)}")
-            lines.append(f"G00 Z{n(r_plane)}")
-            dwell_ms = int(round(max(0.0, float(passes_cfg.get("dwell_time", 0.0) or 0.0)) * 1000.0))
-            template = str(passes_cfg.get("drill_template", "custom") or "custom")
-            if template == "spot_drill":
-                dwell_ms = max(dwell_ms, 500)
-            elif template == "drill_bore":
-                dwell_ms = max(dwell_ms, 250)
-            elif template == "drill_counterbore":
-                dwell_ms = max(dwell_ms, 500)
-            if cycle == "peck":
-                lines.append(f"G83 X{n(x)} Y{n(y)} Z{n(z)} Q{n(q)} R{n(r_plane)} F{n(plunge_feed, 1)}")
-            elif cycle == "chip_break":
-                lines.append(f"G73 X{n(x)} Y{n(y)} Z{n(z)} Q{n(q)} R{n(r_plane)} F{n(plunge_feed, 1)}")
-            elif cycle == "tap":
-                lines.append(f"G84 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)} F{n(tap_feed, 1)}")
-            elif cycle == "ream":
-                lines.append(f"G85 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)} F{n(plunge_feed, 1)}")
-            elif cycle == "bore":
-                code = "G89" if dwell_ms > 0 else "G86"
-                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"{code} X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
-            elif cycle == "counterbore":
-                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"G82 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
-            else:
-                extra = f" P{dwell_ms}" if dwell_ms > 0 else ""
-                lines.append(f"G81 X{n(x)} Y{n(y)} Z{n(z)} R{n(r_plane)}{extra} F{n(plunge_feed, 1)}")
-            lines.append(f"G00 Z{n(clearance)}")
-        lines.append("G80")
+        lines.extend(_drill_cycle_lines(data, params, tool, rpm=rpm, feed_rate=feed_rate,
+                                        plunge_feed=plunge_feed, clearance=clearance,
+                                        retract=retract, heights=heights, n=n,
+                                        profile=_profile))
     else:
         comp_active = False
         active_plane = "G17"
@@ -629,6 +906,17 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
         _profs = [_profiles.profile_for_setup(getattr(o, "Setup", None)) for o in ops]
     except KeyError as exc:
         raise PostError(str(exc)) from exc
+    if len({str(p.get("id")) for p in _profs}) > 1:
+        raise PostError(
+            "Não é possível misturar operações com pós-processadores diferentes no mesmo programa; "
+            "gere programas separados."
+        )
+    if _profs and _profs[0].get("engine") == "heidenhain":
+        from . import post_heidenhain
+        return post_heidenhain.heidenhain_program(
+            ops, job=job, program_number=program_number, comment=comment, wcs=wcs,
+            unit=unit, safe_z=safe_z, strict_links=strict_links,
+        )
     if any(p.get("engine") == "freecad" for p in _profs):
         if any(p.get("engine") != "freecad" for p in _profs):
             raise PostError(
@@ -732,7 +1020,7 @@ def fanuc_program(operations_list: Any, *, job: Any | None = None,
     lines.append("G90")
     lines.append("M30")
     lines.append("%")
-    return "\n".join(lines) + "\n"
+    return "\n".join(_finish_iso(lines, _profs[0] if _profs else None)) + "\n"
 
 
 def write_program(operations_list: Any, path: str, *, job: Any | None = None,
@@ -745,6 +1033,12 @@ def write_program(operations_list: Any, path: str, *, job: Any | None = None,
         _profs = [_profiles.profile_for_setup(getattr(o, "Setup", None)) for o in ops]
     except KeyError as exc:
         raise PostError(str(exc)) from exc
+    if _profs and _profs[0].get("engine") == "heidenhain":
+        from . import post_heidenhain
+        return post_heidenhain.write_heidenhain_program(
+            ops, path, job=job, program_number=program_number, comment=comment, wcs=wcs,
+            unit=unit, safe_z=safe_z, strict_links=strict_links,
+        )
     if any(p.get("engine") == "freecad" for p in _profs):
         from . import post_freecad
         return post_freecad.write_freecad_program(

@@ -22,6 +22,7 @@ from . import user_defaults
 from .icons import icon_path
 from .library import LibraryError, ToolCatalog
 from .preview import ToolPreview
+from . import ui_messages as _uimsg  # noqa: E402
 
 
 TABLE_COLUMNS = ["Nº", "Ferramenta", "Tipo", "Ø (mm)", "Corte (mm)", "Origem"]
@@ -1180,6 +1181,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         discard_btn = box.addButton("Descartar", QtWidgets.QMessageBox.DestructiveRole)
         cancel_btn = box.addButton("Cancelar", QtWidgets.QMessageBox.RejectRole)
         box.setDefaultButton(save_btn)
+        _uimsg.style_light(box)
         box.exec_()
         clicked = box.clickedButton()
         if clicked is save_btn:
@@ -1200,13 +1202,13 @@ class ToolManagerDialog(QtWidgets.QDialog):
             else:
                 saved = self._catalog.update(self._current_id or "", tool)
         except models.ToolValidationError as exc:
-            QtWidgets.QMessageBox.warning(
+            _uimsg.warning(
                 self, "Não foi possível salvar",
                 "Corrija os pontos abaixo:\n\n" + "\n".join(f"• {msg}" for msg in exc.errors),
             )
             return False
         except (LibraryError, PermissionError, OSError) as exc:
-            QtWidgets.QMessageBox.warning(self, "Não foi possível salvar", str(exc))
+            _uimsg.warning(self, "Não foi possível salvar", str(exc))
             return False
 
         self._loading = True
@@ -1245,7 +1247,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
                 for tool_id in checked:
                     created.append(self._catalog.duplicate(tool_id))
             except Exception as exc:
-                QtWidgets.QMessageBox.warning(self, "Não foi possível duplicar", str(exc))
+                _uimsg.warning(self, "Não foi possível duplicar", str(exc))
                 return
             self._refresh_categories()
             self._set_checked_ids([])
@@ -1259,7 +1261,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         try:
             copy_tool = self._catalog.duplicate(self._current_id)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Não foi possível duplicar", str(exc))
+            _uimsg.warning(self, "Não foi possível duplicar", str(exc))
             return
         self._dirty = False
         self._refresh_categories()
@@ -1288,7 +1290,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
             text = f"Excluir {len(deletable)} ferramenta(s) da minha biblioteca?\n\n" + "\n".join(f"• {n}" for n in names)
             if skipped:
                 text += f"\n\n{len(skipped)} ferramenta(s) padrão marcada(s) serão mantidas."
-            answer = QtWidgets.QMessageBox.question(
+            answer = _uimsg.question(
                 self, "Excluir ferramentas", text,
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No,
             )
@@ -1308,7 +1310,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
             self._refresh_categories()
             self._refresh_table(select_first=self._current_id is None)
             if errors:
-                QtWidgets.QMessageBox.warning(self, "Algumas ferramentas não foram excluídas", "\n".join(errors))
+                _uimsg.warning(self, "Algumas ferramentas não foram excluídas", "\n".join(errors))
             msg = f"{len(deletable) - len(errors)} ferramenta(s) excluída(s) da minha biblioteca."
             if skipped:
                 msg += f" {len(skipped)} padrão(ões) mantida(s)."
@@ -1320,7 +1322,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         text = f'Excluir "{tool.get("name", "")}" da minha biblioteca?'
         if self._dirty:
             text += "\n\nAs alterações não salvas desta ferramenta também serão descartadas."
-        answer = QtWidgets.QMessageBox.question(
+        answer = _uimsg.question(
             self, "Excluir ferramenta", text,
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
             QtWidgets.QMessageBox.No,
@@ -1332,7 +1334,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         try:
             self._catalog.delete(tool_id)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Não foi possível excluir", str(exc))
+            _uimsg.warning(self, "Não foi possível excluir", str(exc))
             return
         self._dirty = False
         self._current_id = None
@@ -1357,7 +1359,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         try:
             imported = self._catalog.import_tools(path)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Não foi possível importar", str(exc))
+            _uimsg.warning(self, "Não foi possível importar", str(exc))
             return
         self._dirty = False
         self._refresh_categories()
@@ -1368,7 +1370,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self.search_edit.clear()
         self.search_edit.blockSignals(False)
         self._refresh_table(select_id=imported[0]["id"] if imported else None, select_first=not imported)
-        QtWidgets.QMessageBox.information(
+        _uimsg.information(
             self, "Importação concluída",
             f"{len(imported)} ferramenta(s) importada(s) para a minha biblioteca."
             + ("\nNomes e números em conflito foram ajustados." if imported else ""),
@@ -1378,7 +1380,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         tools = [self._catalog.get(tool_id) for tool_id in self._visible_ids]
         tools = [t for t in tools if t is not None]
         if not tools:
-            QtWidgets.QMessageBox.information(self, "Exportar", "Não há ferramentas visíveis para exportar.")
+            _uimsg.information(self, "Exportar", "Não há ferramentas visíveis para exportar.")
             return
         default_name = str(self._catalog.user_path.parent / "fcam_ferramentas.fctools")
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
@@ -1390,7 +1392,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         try:
             count = self._catalog.export_tools(path, tools)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Não foi possível exportar", str(exc))
+            _uimsg.warning(self, "Não foi possível exportar", str(exc))
             return
         self._set_status(f"{count} ferramenta(s) exportada(s) para {path}.", "info")
 
@@ -1422,7 +1424,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
                 inserted.append(obj)
             doc.recompute()
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Não foi possível inserir", str(exc))
+            _uimsg.warning(self, "Não foi possível inserir", str(exc))
             return
         # Desmarca as ferramentas após inserir: evita inserir as mesmas de novo
         # no setup com um segundo clique e deixa o botão apagado/desabilitado.

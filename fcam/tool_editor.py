@@ -20,6 +20,7 @@ from . import user_defaults
 from .icons import icon_path
 from .preview import ToolPreview
 from .theme import app_style, apply_app_palette, style_all_combos, style_combo
+from . import ui_messages as _uimsg  # noqa: E402
 
 CUTTING_COLUMNS = ["Material", "RPM", "Avanço/dente", "Prof.", "Passo", "Refrigeração"]
 CUTTING_WIDTHS = {1: 64, 2: 92, 3: 68, 4: 68}
@@ -618,7 +619,7 @@ class ToolEditorDialog(QtWidgets.QDialog):
         if not name:
             errors.insert(0, "O nome da ferramenta é obrigatório.")
         if errors:
-            QtWidgets.QMessageBox.warning(
+            _uimsg.warning(
                 self, "Não foi possível salvar a ferramenta",
                 "Corrija os pontos abaixo:\n\n" + "\n".join(f"• {msg}" for msg in errors),
             )
@@ -640,7 +641,7 @@ class ToolEditorDialog(QtWidgets.QDialog):
             if self._gui is not None and getattr(self._tool_obj, "ViewObject", None) is not None:
                 self._tool_obj.ViewObject.update()
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Não foi possível salvar a ferramenta", str(exc))
+            _uimsg.warning(self, "Não foi possível salvar a ferramenta", str(exc))
             return
         self.accept()
 

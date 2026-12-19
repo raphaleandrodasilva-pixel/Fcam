@@ -226,6 +226,11 @@ def _make_button(binding: _Binding) -> Any:
 
 def _show_menu(button: Any, binding: _Binding) -> None:
     menu = QtWidgets.QMenu(button)
+    try:
+        from . import ui_messages
+        ui_messages.style_light_menu(menu)
+    except Exception:
+        pass
     stored = binding.stored()
     act_save = menu.addAction("Salvar como padrão do usuário")
     act_apply = menu.addAction("Aplicar padrão do usuário")
@@ -380,6 +385,25 @@ def input_attribute_names(owner: Any, exclude: Iterable[str] = (), exclude_parts
         if isinstance(value, (QtWidgets.QSpinBox, QtWidgets.QDoubleSpinBox, QtWidgets.QComboBox,
                               QtWidgets.QCheckBox, QtWidgets.QLineEdit)):
             out.append(name)
+    return out
+
+
+def stored_setup_heights() -> dict[str, dict[str, Any]]:
+    """Alturas salvas como padrão no Setup (botão ⋮), para setups criados sem a janela."""
+    out: dict[str, dict[str, Any]] = {}
+    for key in ("clearance", "retract", "feed", "top", "bottom"):
+        ref = get_default("setup", f"height_{key}_from")
+        off = get_default("setup", f"height_{key}_offset")
+        entry: dict[str, Any] = {}
+        if isinstance(ref, dict) and ref.get("data") and ref.get("data") != "face":
+            entry["from"] = str(ref["data"])
+        if off is not None:
+            try:
+                entry["offset"] = float(off)
+            except (TypeError, ValueError):
+                pass
+        if entry:
+            out[key] = entry
     return out
 
 

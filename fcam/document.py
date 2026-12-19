@@ -23,6 +23,7 @@ import FreeCAD as App
 from . import models, operation_params, operations
 from .icons import icon_path
 from .library import LibraryError
+from . import ui_messages as _uimsg  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -929,6 +930,16 @@ class FcamJobViewProvider(_BaseViewProvider):
     def __init__(self, vobj: Any | None = None):
         super().__init__(vobj, icon="fcam_job")
 
+    def onDelete(self, vobj: Any, *_subelements: Any) -> bool:  # noqa: N802
+        # Apagar o contêiner apaga tudo o que é dele (não deixa WCS/ferramentas soltos na raiz).
+        try:
+            if self.Object is not None:
+                delete_owned_objects(self.Object)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        return True
+
     def attach(self, vobj: Any) -> None:
         super().attach(vobj)
         try:
@@ -996,13 +1007,13 @@ class FcamJobViewProvider(_BaseViewProvider):
             from PySide6 import QtWidgets
         except ImportError:  # pragma: no cover
             from PySide2 import QtWidgets  # type: ignore
-        name, ok = QtWidgets.QInputDialog.getText(None, "Nova pasta de operações", "Nome da pasta:", text="Pasta de operações")
+        name, ok = _uimsg.get_text(None, "Nova pasta de operações", "Nome da pasta:", text="Pasta de operações")
         if not ok or not str(name or "").strip():
             return None
         try:
             return create_folder(self.Object.Document, self.Object, str(name).strip())
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(None, "Não foi possível criar a pasta", str(exc))
+            _uimsg.warning(None, "Não foi possível criar a pasta", str(exc))
             return None
 
     def _generate_setup_sheet(self) -> bool:
@@ -1023,7 +1034,7 @@ class FcamJobViewProvider(_BaseViewProvider):
         try:
             write_setup_sheet(job, path)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(None, "Não foi possível gerar a folha de setup", str(exc))
+            _uimsg.warning(None, "Não foi possível gerar a folha de setup", str(exc))
             return False
         try:
             import FreeCADGui as Gui
@@ -1050,7 +1061,7 @@ class FcamJobViewProvider(_BaseViewProvider):
         if selected_only:
             ops = selected_job_operations(job)
             if not ops:
-                QtWidgets.QMessageBox.information(
+                _uimsg.information(
                     None,
                     "Pós-processar operações selecionadas",
                     "Selecione uma ou mais operações na árvore (Ctrl+clique) e use novamente "
@@ -1061,7 +1072,7 @@ class FcamJobViewProvider(_BaseViewProvider):
         else:
             ops = job_operations(job)
             if not ops:
-                QtWidgets.QMessageBox.information(
+                _uimsg.information(
                     None, "Pós-processar programa inteiro",
                     "O trabalho CAM ainda não tem operações para pós-processar.",
                 )
@@ -1070,7 +1081,7 @@ class FcamJobViewProvider(_BaseViewProvider):
             default_name = f"{base}.nc"
         active_ops = [o for o in ops if not getattr(o, "Suppressed", False)]
         if not active_ops:
-            QtWidgets.QMessageBox.information(
+            _uimsg.information(
                 None, "Pós-processar", "Todas as operações selecionadas estão suprimidas."
             )
             return False
@@ -1083,21 +1094,28 @@ class FcamJobViewProvider(_BaseViewProvider):
             # Valida todas as operações antes de pedir o caminho do arquivo.
             fanuc_program(ops, job=job, **post_opts)
         except PostError as exc:
-            QtWidgets.QMessageBox.warning(None, "Não foi possível pós-processar", str(exc))
+            _uimsg.warning(None, "Não foi possível pós-processar", str(exc))
             return False
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(None, "Não foi possível pós-processar", str(exc))
+            _uimsg.warning(None, "Não foi possível pós-processar", str(exc))
             return False
+        try:
+            from . import post_profiles as _pp
+            _ext = _pp.file_extension(_pp.profile_for_setup(getattr(ops[0], "Setup", None)))
+            if _ext != ".nc" and str(default_name).endswith(".nc"):
+                default_name = str(default_name)[:-3] + _ext
+        except Exception:
+            pass
         path, _filt = QtWidgets.QFileDialog.getSaveFileName(
-            None, "Salvar programa G-code", default_name,
-            "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)",
+            None, "Salvar programa CNC", default_name,
+            "Programa CNC (*.nc *.tap *.gcode *.h *.mpf);;Todos os arquivos (*)",
         )
         if not path:
             return False
         try:
             write_program(ops, path, job=job, **post_opts)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(None, "Não foi possível salvar o G-code", str(exc))
+            _uimsg.warning(None, "Não foi possível salvar o G-code", str(exc))
             return False
         try:
             import FreeCADGui as Gui
@@ -1258,6 +1276,21 @@ class FcamSetupViewProvider(_BaseViewProvider):
 
     def __init__(self, vobj: Any | None = None):
         super().__init__(vobj, icon="fcam_setup")
+
+    def onDelete(self, vobj: Any, *_subelements: Any) -> bool:  # noqa: N802
+        # Apagar o contêiner apaga tudo o que é dele (não deixa WCS/ferramentas soltos na raiz).
+        try:
+            if self.Object is not None:
+                try:
+                    from . import wcs_overlay
+                    wcs_overlay.hide_wcs(self.Object)
+                except Exception:
+                    pass
+                delete_owned_objects(self.Object)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        return True
 
     def attach(self, vobj: Any) -> None:
         super().attach(vobj)
@@ -1638,7 +1671,7 @@ class FcamOperationViewProvider(_BaseViewProvider):
             try:
                 import FreeCAD as App
                 App.Console.PrintWarning(f"Fcam: não foi possível derivar a operação: {exc}\n")
-                QtWidgets.QMessageBox.warning(None, "Derivar operação", str(exc))
+                _uimsg.warning(None, "Derivar operação", str(exc))
             except Exception:
                 pass
             return False
@@ -1696,7 +1729,7 @@ class FcamOperationViewProvider(_BaseViewProvider):
             from PySide2 import QtWidgets  # type: ignore
         if QtWidgets.QApplication.instance() is None:
             return False
-        QtWidgets.QMessageBox.information(
+        _uimsg.information(
             None, f"FCam — Log de {getattr(self.Object, 'Label', 'operação')}",
             self._operation_log_text(),
         )
@@ -1761,7 +1794,7 @@ class FcamOperationViewProvider(_BaseViewProvider):
             try:
                 from PySide6 import QtWidgets
 
-                QtWidgets.QMessageBox.warning(
+                _uimsg.warning(
                     None, "Mover operação para Setup",
                     f"{msg}\n\nA operação continua no Setup de destino para correção ou volte a movê-la.",
                 )
@@ -1787,6 +1820,79 @@ def _is_job(obj: Any) -> bool:
     if not (hasattr(obj, "ActiveSetup") and hasattr(obj, "Group")):
         return False
     return getattr(obj, "TypeId", "") in ("App::DocumentObjectGroupPython", "App::DocumentObjectGroup")
+
+
+# ---------------------------------------------------------------------------
+# Exclusão em cascata: apagar um Setup/Trabalho apaga tudo o que é dele.
+def _group_descendants(obj: Any, out: list[Any]) -> None:
+    for child in list(getattr(obj, "Group", None) or []):
+        if child not in out:
+            out.append(child)
+            _group_descendants(child, out)
+
+
+def owned_objects(container: Any) -> list[Any]:
+    """Objetos FCam pertencentes a um Setup ou Trabalho CAM (sem o próprio)."""
+    out: list[Any] = []
+    if container is None:
+        return out
+    if _is_setup(container):
+        job = None
+        for parent in getattr(container, "InList", []) or []:
+            if hasattr(parent, "ActiveSetup") and hasattr(parent, "Group"):
+                job = parent
+                break
+        for attr in ("WCSObject", "ToolsGroup"):
+            o = getattr(container, attr, None)
+            if o is not None and o not in out:
+                out.append(o)
+                _group_descendants(o, out)
+        for o in list(getattr(job, "Group", []) or []) if job is not None else []:
+            if (_is_operation(o) and getattr(o, "Setup", None) is container) or (
+                    _is_folder(o) and _folder_setup(o, job) is container):
+                if o not in out:
+                    out.append(o)
+                    _group_descendants(o, out)
+    else:
+        _group_descendants(container, out)
+        for o in list(out):
+            for attr in ("WCSObject", "ToolsGroup"):
+                extra = getattr(o, attr, None)
+                if extra is not None and extra not in out:
+                    out.append(extra)
+                    _group_descendants(extra, out)
+    for o in list(out):
+        pg = getattr(o, "PreviewGroup", None) if _is_operation(o) else None
+        if pg is not None and pg not in out:
+            out.append(pg)
+            _group_descendants(pg, out)
+    return out
+
+
+def delete_owned_objects(container: Any) -> int:
+    """Remove do documento tudo o que pertence ao Setup/Trabalho. Devolve a contagem."""
+    doc = getattr(container, "Document", None)
+    if doc is None:
+        return 0
+    objs = owned_objects(container)
+    for o in objs:
+        if _is_operation(o):
+            try:
+                from . import viewport as _vp
+                _vp.clear_toolpath(o)
+            except Exception:
+                pass
+    removed = 0
+    # Operações primeiro, depois pastas/ferramentas, por último WCS (de dentro para fora).
+    for o in reversed(objs):
+        try:
+            name = o.Name
+            if name != container.Name and doc.getObject(name) is not None:
+                doc.removeObject(name)
+                removed += 1
+        except Exception:
+            pass
+    return removed
 
 
 def _is_setup(obj: Any) -> bool:
@@ -1894,6 +2000,46 @@ def _job_for(doc: Any, job: Any | None) -> Any:
     return job
 
 
+def _add_setup_via_editor(doc: Any, job: Any, operation_type: str) -> Any | None:
+    """Cria o setup pela janela de Setup (invisível) para aplicar TODOS os padrões
+    que o usuário salvou no ⋮ (alturas, estoque, pós, unidade, tolerâncias…),
+    exatamente como um "Novo setup" confirmado sem mudanças. Sem GUI: None."""
+    if not getattr(App, "GuiUp", False):
+        return None
+    try:
+        from PySide6 import QtWidgets  # type: ignore
+    except ImportError:  # pragma: no cover
+        try:
+            from PySide2 import QtWidgets  # type: ignore
+        except ImportError:
+            return None
+    if QtWidgets.QApplication.instance() is None:
+        return None
+    messages: list[str] = []
+    original_warning = QtWidgets.QMessageBox.warning
+
+    def _quiet(*args: Any, **_kw: Any) -> Any:
+        messages.append(str(args[2]) if len(args) > 2 else "")
+        return QtWidgets.QMessageBox.Ok
+
+    try:
+        from .setup_editor import SetupDialog
+        QtWidgets.QMessageBox.warning = _quiet  # sem caixas modais num diálogo oculto
+        dialog = SetupDialog(doc, job, None, default_operation_type=operation_type,
+                             parent=None, freecad_gui=None)
+        dialog._on_accept()
+        setup = getattr(dialog, "created_setup", None)
+        try:
+            dialog.deleteLater()
+        except Exception:
+            pass
+        return setup
+    except Exception:
+        return None
+    finally:
+        QtWidgets.QMessageBox.warning = original_warning
+
+
 def add_setup(
     doc: Any,
     job: Any | None = None,
@@ -1908,8 +2054,13 @@ def add_setup(
     fixture: str = "",
     operation_type: str = "Milling",
     post_processor: str = "fanuc",
+    apply_user_defaults: bool = False,
 ) -> Any:
     job = _job_for(doc, job)
+    if apply_user_defaults:
+        made = _add_setup_via_editor(doc, job, operation_type)
+        if made is not None:
+            return made
     obj = doc.addObject("App::FeaturePython", "FcamSetup")
     FcamSetup(obj)
     if operation_type not in FcamSetup.OPERATION_TYPES:
@@ -1932,6 +2083,20 @@ def add_setup(
     obj.PostProcessor = str(post_processor or "fanuc")
     if model is not None:
         obj.Model = model
+    if apply_user_defaults:
+        # Setup criado sem a janela (ex.: primeira operação): usa as alturas
+        # salvas pelo usuário no ⋮ do Setup, como a janela faria.
+        try:
+            from . import user_defaults as _ud
+            saved = _ud.stored_setup_heights()
+            if saved:
+                heights = operation_params.heights_from_setup(obj)
+                for key, entry in saved.items():
+                    if key in heights:
+                        heights[key].update(entry)
+                obj.DefaultHeightsJson = operation_params.heights_to_setup_json(heights)
+        except Exception:
+            pass
     job.addObject(obj)
     job.ActiveSetup = obj
     _attach_view_provider(obj, FcamSetupViewProvider())
@@ -1957,7 +2122,7 @@ def add_tool(doc: Any, tool_data: dict[str, Any], job: Any | None = None, *, sou
         raise models.ToolValidationError(errors)
     setup_obj = _resolve_setup(job, setup)
     if setup_obj is None:
-        setup_obj = add_setup(doc, job)
+        setup_obj = add_setup(doc, job, apply_user_defaults=True)
     tools_group = ensure_tools_group(doc, setup_obj, job)
     obj = doc.addObject("App::FeaturePython", "FcamTool")
     FcamTool(obj, tool)
@@ -2006,7 +2171,7 @@ def add_operation(
     setup_obj = _resolve_setup(job, setup)
     if setup_obj is None and setup is None:
         # Uma operação sempre pertence a um setup; cria o primeiro se faltar.
-        setup_obj = add_setup(doc, job)
+        setup_obj = add_setup(doc, job, apply_user_defaults=True)
     if setup_obj is not None:
         obj.Setup = setup_obj
     if tool is not None:

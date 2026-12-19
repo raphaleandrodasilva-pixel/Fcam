@@ -21,6 +21,7 @@ from .program_settings import WCS_CHOICES, apply_program_options, program_option
 from .face_picker import pick_face_nonmodal
 from .icons import icon_path
 from .tool_manager import app_style, apply_dark_palette, style_all_combos
+from . import ui_messages as _uimsg  # noqa: E402
 
 OPERATION_TYPE_LABELS = {
     "Milling": "Fresamento",
@@ -1061,7 +1062,13 @@ class SetupDialog(QtWidgets.QDialog):
         form.addRow("Unidade do programa", self.program_unit_combo)
         self.post_combo = QtWidgets.QComboBox()
         self.post_combo.currentIndexChanged.connect(self._on_post_changed)
-        form.addRow("Pós-processador", self.post_combo)
+        post_row = QtWidgets.QHBoxLayout()
+        post_row.addWidget(self.post_combo, 1)
+        self.post_manage_btn = QtWidgets.QPushButton("Gerenciar…")
+        self.post_manage_btn.setToolTip("Abrir o gerenciador de pós-processadores (por máquina e fabricante).")
+        self.post_manage_btn.clicked.connect(self._on_manage_posts)
+        post_row.addWidget(self.post_manage_btn)
+        form.addRow("Pós-processador", post_row)
         self.post_info_label = QtWidgets.QLabel("")
         self.post_info_label.setObjectName("Muted")
         self.post_info_label.setWordWrap(True)
@@ -1074,6 +1081,15 @@ class SetupDialog(QtWidgets.QDialog):
         layout.addLayout(form)
         layout.addStretch(1)
         self.tabs.addTab(page, "Pós-processamento")
+
+    def _on_manage_posts(self) -> None:
+        current = str(self.post_combo.currentData() or "fanuc")
+        try:
+            from .post_manager import open_post_manager
+            open_post_manager(self)
+        except Exception as exc:
+            _uimsg.warning(self, "Pós-processadores", str(exc))
+        self._refresh_post_choices(current)
 
     def _refresh_post_choices(self, selected: str | None = None) -> None:
         if not hasattr(self, "post_combo"):
@@ -1256,7 +1272,7 @@ class SetupDialog(QtWidgets.QDialog):
         op_type = str(self.op_type_combo.currentData() or "Milling")
         if hasattr(self, "post_combo") and not self._loading:
             current_post = str(self.post_combo.currentData() or "fanuc")
-            if postprof.profile_supports_setup(postprof.PROFILES.get(current_post, postprof.PROFILES["fanuc"]), op_type):
+            if postprof.profile_supports_setup(postprof.all_profiles().get(current_post, postprof.PROFILES["fanuc"]), op_type):
                 self._refresh_post_choices(current_post)
             else:
                 self._refresh_post_choices("fanuc")
@@ -1716,7 +1732,7 @@ class SetupDialog(QtWidgets.QDialog):
             x_dir.normalize()
             self._apply_wcs_axes(x_dir, n)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Alinhar Z à face", f"Face inválida: {exc}")
+            _uimsg.warning(self, "Alinhar Z à face", f"Face inválida: {exc}")
 
     def _align_wcs_x_to_selected_edge(self) -> None:
         ref = self._request_pick("wcs_x", "Edge")
@@ -1730,14 +1746,14 @@ class SetupDialog(QtWidgets.QDialog):
             z_dir = self._wcs_rotation().multVec(App.Vector(0.0, 0.0, 1.0))
             x_dir = self._project_on_plane(d, z_dir)
             if x_dir.Length < 1e-6:
-                QtWidgets.QMessageBox.information(
+                _uimsg.information(
                     self, "Alinhar X à aresta",
                     "A aresta é paralela ao eixo Z do WCS; escolha uma aresta no plano XY do WCS.")
                 return
             x_dir.normalize()
             self._apply_wcs_axes(x_dir, z_dir)
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Alinhar X à aresta", f"Aresta inválida: {exc}")
+            _uimsg.warning(self, "Alinhar X à aresta", f"Aresta inválida: {exc}")
 
     def _on_changed(self, *_args: Any) -> None:
         if self._loading:
@@ -1774,10 +1790,10 @@ class SetupDialog(QtWidgets.QDialog):
         name = self.name_edit.text().strip()
         stock = self._compute_stock()
         if not name:
-            QtWidgets.QMessageBox.warning(self, "Setup", "Informe um nome para o setup.")
+            _uimsg.warning(self, "Setup", "Informe um nome para o setup.")
             return
         if not stock.get("valid"):
-            QtWidgets.QMessageBox.warning(
+            _uimsg.warning(
                 self, "Setup", stock.get("warnings", ["Defina um estoque com medidas maiores que zero."])[0]
             )
             return
@@ -1793,7 +1809,7 @@ class SetupDialog(QtWidgets.QDialog):
         if resolved["top"] <= resolved["bottom"] + 1e-9:
             order_errors.append("A altura do topo precisa ser maior que a altura do fundo.")
         if order_errors:
-            QtWidgets.QMessageBox.warning(self, "Alturas padrão do setup", "\n".join(order_errors))
+            _uimsg.warning(self, "Alturas padrão do setup", "\n".join(order_errors))
             return
         heights_json = op.heights_to_setup_json(heights)
         old_heights_json = str(getattr(self._setup, "DefaultHeightsJson", "") or "") if self._setup is not None else None
@@ -1809,7 +1825,7 @@ class SetupDialog(QtWidgets.QDialog):
         try:
             postprof.validate_profile_for_setup(post_value, op_type_value, unit_value)
         except ValueError as exc:
-            QtWidgets.QMessageBox.warning(self, "Pós-processador incompatível", str(exc))
+            _uimsg.warning(self, "Pós-processador incompatível", str(exc))
             return
         try:
             _rot_vals = self._wcs_rotation()
@@ -1824,10 +1840,10 @@ class SetupDialog(QtWidgets.QDialog):
                     "Use o Fanuc nativo ou zere a rotação do WCS."
                 )
         except coord.CoordinateError as exc:
-            QtWidgets.QMessageBox.warning(self, "WCS inválido", str(exc))
+            _uimsg.warning(self, "WCS inválido", str(exc))
             return
         except ValueError as exc:
-            QtWidgets.QMessageBox.warning(self, "WCS incompatível", str(exc))
+            _uimsg.warning(self, "WCS incompatível", str(exc))
             return
         try:
             if self._setup is None:
@@ -1894,7 +1910,7 @@ class SetupDialog(QtWidgets.QDialog):
                 self._job.ActiveSetup = setup
             self._doc.recompute()
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Não foi possível salvar o setup", str(exc))
+            _uimsg.warning(self, "Não foi possível salvar o setup", str(exc))
             return
         self.accept()
         # OK no Setup: esconde a tríade do WCS no viewport (também após eventos pendentes

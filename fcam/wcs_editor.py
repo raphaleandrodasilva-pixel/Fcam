@@ -20,6 +20,7 @@ from .face_picker import pick_face_nonmodal
 from .icons import icon_path
 from .program_settings import WCS_CHOICES
 from .tool_manager import app_style, apply_dark_palette
+from . import ui_messages as _uimsg  # noqa: E402
 
 
 _STEP_PARAMS = "User parameter:BaseApp/Preferences/Mod/Fcam/WCS"
@@ -294,7 +295,7 @@ class WcsDialog(QtWidgets.QDialog):
         z_dir = self._rotation().multVec(App.Vector(0, 0, 1))
         x_dir = self._project(d, z_dir)
         if x_dir.Length < 1e-6:
-            QtWidgets.QMessageBox.information(self, "Alinhar X à aresta",
+            _uimsg.information(self, "Alinhar X à aresta",
                                               "A aresta é paralela ao eixo Z do WCS; escolha outra.")
             return
         x_dir.normalize()
@@ -330,7 +331,7 @@ class WcsDialog(QtWidgets.QDialog):
                     self._doc.abortTransaction()
             except Exception:
                 pass
-            QtWidgets.QMessageBox.warning(self, "WCS", f"Não foi possível salvar o WCS: {exc}")
+            _uimsg.warning(self, "WCS", f"Não foi possível salvar o WCS: {exc}")
             return
         self.accept()
         self._restore_overlay()

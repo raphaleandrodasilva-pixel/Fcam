@@ -1146,6 +1146,15 @@ def _add_move(moves: list[dict[str, Any]], type_: str, x: float, y: float, z: fl
     moves.append(_mv(type_, x, y, z))
 
 
+def _add_guarded_link(moves: list[dict[str, Any]], x: float, y: float, z: float) -> None:
+    """Ligação em avanço cujo trajeto o próprio gerador já provou livre
+    (não é rebaixada a retração quando a verificação geral fica UNKNOWN)."""
+    n = len(moves)
+    _add_move(moves, "link", x, y, z)
+    if len(moves) > n:
+        moves[-1]["guarded"] = True
+
+
 # ---------------------------------------------------------------------------
 # Rampa acompanhando o percurso (sem sair do contorno)
 # ---------------------------------------------------------------------------
@@ -1276,29 +1285,39 @@ def _append_path_ramp(moves: list[dict[str, Any]], path: list[tuple[float, float
                 cum.append(cum[-1] + math.hypot(raw_pts[i][0] - raw_pts[i - 1][0],
                                                 raw_pts[i][1] - raw_pts[i - 1][1]))
             total_raw = cum[-1]
-            steps = 8 if total_raw > 1e-9 else max(1, len(raw_pts) - 1)
+            # Mantém todos os vértices do percurso (não corta cantos) e acrescenta
+            # pontos intermediários para a descida gradual.
+            targets = sorted(set([round(c, 9) for c in cum]
+                                 + [round(total_raw * i / 8, 9) for i in range(9)]))
             rpts = []
-            for i in range(steps + 1):
-                target = total_raw * i / steps
+            rdist = []
+            for target in targets:
                 j = 1
                 while j < len(cum) and cum[j] < target - 1e-12:
                     j += 1
                 if j >= len(cum):
-                    rpts.append(raw_pts[-1])
+                    pt = raw_pts[-1]
                 elif abs(cum[j] - cum[j - 1]) < 1e-12:
-                    rpts.append(raw_pts[j])
+                    pt = raw_pts[j]
                 else:
-                    t = (target - cum[j - 1]) / (cum[j] - cum[j - 1])
-                    t = max(0.0, min(1.0, t))
-                    rpts.append((
-                        raw_pts[j - 1][0] + (raw_pts[j][0] - raw_pts[j - 1][0]) * t,
-                        raw_pts[j - 1][1] + (raw_pts[j][1] - raw_pts[j - 1][1]) * t,
-                    ))
+                    t = max(0.0, min(1.0, (target - cum[j - 1]) / (cum[j] - cum[j - 1])))
+                    pt = (raw_pts[j - 1][0] + (raw_pts[j][0] - raw_pts[j - 1][0]) * t,
+                          raw_pts[j - 1][1] + (raw_pts[j][1] - raw_pts[j - 1][1]) * t)
+                if rpts and math.hypot(pt[0] - rpts[-1][0], pt[1] - rpts[-1][1]) < 1e-9 and target > 1e-12:
+                    rdist[-1] = target
+                    continue
+                rpts.append(pt)
+                rdist.append(target)
         else:
             rpts = raw_pts * 2 if raw_pts else [path[0], path[0]]
+            total_raw = 0.0
+            rdist = [0.0] * len(rpts)
         for idx, (qx, qy) in enumerate(rpts):
-            dist = ramp_span * (idx / max(1, len(rpts) - 1)) if len(rpts) > 1 else ramp_span
-            zz = z_from - drop * (dist / ramp_span)
+            if total_raw > 1e-12:
+                frac = rdist[idx] / total_raw
+            else:
+                frac = idx / max(1, len(rpts) - 1)
+            zz = z_from - drop * frac
             if idx == len(rpts) - 1:
                 zz = z
             moves.append(_mv("ramp", qx, qy, zz))
@@ -2199,8 +2218,18 @@ def _region_warnings_prefix(r_index: int) -> str:
 def _stock_xy_bounds_wcs(setup: Any, ctx: dict[str, float]) -> tuple[float, float, float, float]:
     model = getattr(setup, "Model", None) if setup is not None else None
     shape = getattr(model, "Shape", None) if model is not None else None
+    mode0 = str(getattr(setup, "StockMode", "FixedBox") or "FixedBox") if setup is not None else "FixedBox"
+    if shape is None and setup is not None and mode0 != "RelativeBox":
+        # Sem modelo (só sketches): bruto de caixa fixa centrado na origem,
+        # como em coords.context_for_setup.
+        length = float(getattr(setup, "StockLength", 0.0) or 0.0)
+        width = float(getattr(setup, "StockWidth", 0.0) or 0.0)
+        if length > 0.0 and width > 0.0:
+            xmin_w, ymin_w = coord.to_wcs_xy(-length / 2.0, -width / 2.0, ctx)
+            xmax_w, ymax_w = coord.to_wcs_xy(length / 2.0, width / 2.0, ctx)
+            return xmin_w, xmax_w, ymin_w, ymax_w
     if shape is None:
-        raise ToolpathError("Selecione um modelo no Setup para gerar a geometria automática do Facear.")
+        raise ToolpathError("Selecione um modelo no Setup (ou use bruto de caixa fixa) para o Facear automático.")
     try:
         if shape.isNull():
             raise ValueError
@@ -2487,6 +2516,32 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     line_index = 0
+    # Fim da passada anterior ainda na profundidade (retração adiada): se a
+    # próxima começa no mesmo Z e a ligação fica toda fora do bruto, liga direto.
+    pending_end: list[float] | None = None
+    try:
+        _sb = _stock_xy_bounds_wcs(setup, ctx)
+        stock_keepout = (_sb[0] - tool_radius, _sb[1] + tool_radius, _sb[2] - tool_radius, _sb[3] + tool_radius)
+    except Exception:
+        stock_keepout = None
+
+    def _link_outside_stock(a: tuple[float, float], b: tuple[float, float]) -> bool:
+        if stock_keepout is None:
+            return False
+        x0, x1, y0, y1 = stock_keepout
+        n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.25) + 1)
+        for k in range(n + 1):
+            t = k / n
+            px, py = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+            if x0 + 1e-6 < px < x1 - 1e-6 and y0 + 1e-6 < py < y1 - 1e-6:
+                return False
+        return True
+
+    def flush_pending() -> None:
+        nonlocal pending_end
+        if pending_end is not None:
+            _add_move(moves, "retract", pending_end[0], pending_end[1], retract)
+            pending_end = None
 
     def axis_lines(lo: float, hi: float) -> list[float]:
         span = hi - lo
@@ -2495,7 +2550,49 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         n = max(2, int(math.ceil(span / stepover - 1e-9)) + 1)
         return [lo + span * i / (n - 1) for i in range(n)]
 
+    face_jobs: list[tuple[tuple[float, float], tuple[float, float], float]] = []
+
     def emit_line(a: tuple[float, float], b: tuple[float, float], z: float, first: bool) -> None:
+        # Enfileira; a emissão é feita nível a nível em ``flush_face_jobs``.
+        face_jobs.append((a, b, z))
+
+    def flush_face_jobs() -> None:
+        """Emite as linhas nível a nível; no zigue-zague alterna o sentido e
+        serpenteia entre níveis para ligar por fora do bruto sem levantar."""
+        if not face_jobs:
+            return
+        zs = sorted({round(z, 6) for _a, _b, z in face_jobs}, reverse=True)
+        ref = None
+        prev_last_dir = None
+        first_emit = not moves
+        for lvl, zr in enumerate(zs):
+            jobs = [(a, b, z) for a, b, z in face_jobs if abs(round(z, 6) - zr) < 1e-9]
+            if ref is None:
+                a0, b0, _z0 = jobs[0]
+                ref = (b0[0] - a0[0], b0[1] - a0[1])
+            canon = []
+            for a, b, z in jobs:
+                if (b[0] - a[0]) * ref[0] + (b[1] - a[1]) * ref[1] < 0:
+                    a, b = b, a
+                canon.append((a, b, z))
+            if pass_mode != "one_way":
+                if lvl % 2 == 1:
+                    canon.reverse()
+                # 1ª linha do nível no sentido oposto à última do nível anterior.
+                start_fwd = True if prev_last_dir is None else (not prev_last_dir)
+                out_jobs = []
+                for k, (a, b, z) in enumerate(canon):
+                    fwd = start_fwd if k % 2 == 0 else (not start_fwd)
+                    out_jobs.append((a, b, z) if fwd else (b, a, z))
+                    prev_last_dir = fwd
+            else:
+                out_jobs = canon
+            for a, b, z in out_jobs:
+                _emit_line_now(a, b, z, first_emit)
+                first_emit = False
+        face_jobs.clear()
+
+    def _emit_line_now(a: tuple[float, float], b: tuple[float, float], z: float, first: bool) -> None:
         nonlocal cut_length
         if abs(angle_rad) > 1e-12:
             wa, wb = _rotate_pt(a, angle_rad), _rotate_pt(b, angle_rad)
@@ -2506,13 +2603,27 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         ux, uy = (dx / L, dy / L) if L > 1e-9 else (0.0, 0.0)
         sx, sy = (wa[0] - ux * lead_in_size, wa[1] - uy * lead_in_size) if lead_in_size > 0.0 and L > 1e-9 else wa
         ex, ey = (wb[0] + ux * lead_out_size, wb[1] + uy * lead_out_size) if lead_out_size > 0.0 and L > 1e-9 else wb
-        if first:
-            _add_rapid(moves, sx, sy, clearance)
-        _add_rapid(moves, sx, sy, retract)
-        if retract > feed_z + 1e-9:
-            _add_move(moves, "plunge", sx, sy, feed_z)
-        if max(feed_z, retract) > z + 1e-9:
-            _add_move(moves, "plunge", sx, sy, z)
+        nonlocal pending_end
+        linked = False
+        if (pending_end is not None and not first and pass_mode != "one_way"
+                and z <= pending_end[2] + 1e-6
+                and _link_outside_stock((pending_end[0], pending_end[1]), (sx, sy))):
+            # Ligação entre passadas por fora do bruto, no nível em que estava;
+            # se o próximo nível é mais fundo, desce ali mesmo (fora do material).
+            _add_guarded_link(moves, sx, sy, pending_end[2])
+            if pending_end[2] > z + 1e-6:
+                _add_move(moves, "plunge", sx, sy, z)
+            pending_end = None
+            linked = True
+        flush_pending()
+        if not linked:
+            if first:
+                _add_rapid(moves, sx, sy, clearance)
+            _add_rapid(moves, sx, sy, retract)
+            if retract > feed_z + 1e-9:
+                _add_move(moves, "plunge", sx, sy, feed_z)
+            if max(feed_z, retract) > z + 1e-9:
+                _add_move(moves, "plunge", sx, sy, z)
         if lead_in_size > 0.0 and L > 1e-9:
             _add_move(moves, "lead_in", wa[0], wa[1], z)
             cut_length += lead_in_size
@@ -2521,7 +2632,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         if lead_out_size > 0.0 and L > 1e-9:
             _add_move(moves, "lead_out", ex, ey, z)
             cut_length += lead_out_size
-        _add_move(moves, "retract", ex, ey, retract)
+        pending_end = [ex, ey, z]
 
     def _apply_line_masks(intervals: list[tuple[float, float]], fixed: float,
                           horizontal: bool) -> list[tuple[float, float]]:
@@ -2594,6 +2705,120 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                         a, b = ((lo, fixed), (hi, fixed)) if forward else ((hi, fixed), (lo, fixed))
                         emit_line(a, b, z, first=(line_index == 0 and li == 0))
                         line_index += 1
+
+    face_pattern = str(passes_cfg.get("face_pattern", "lines") or "lines")
+    face_start = str(passes_cfg.get("face_start", "outside_in") or "outside_in")
+    face_climb = str(geom_cfg.get("direction", "climb") or "climb") != "conventional"
+    face_ramp_type = str(linking.get("ramp_type", "none") or "none")
+    face_ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
+    face_ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
+    spiral_supported = not (trim_scan_outer or check_scan)
+
+    def _spiral_loops(base: list[tuple[float, float]]) -> list[list[tuple[float, float]]]:
+        loops_s: list[list[tuple[float, float]]] = []
+        d = 0.0
+        last_ok = None
+        for _ in range(2000):
+            try:
+                lp = offset_contour(base, -d) if d > 1e-12 else list(base)
+            except ToolpathError:
+                break
+            if len(lp) < 3 or abs(_signed_area(lp)) <= 1e-6:
+                break
+            loops_s.append(lp)
+            last_ok = d
+            d += stepover
+        if last_ok is None:
+            return loops_s
+        # Núcleo: se sobrou faixa > meio passo até o colapso, um laço a mais.
+        lo, hi = last_ok, last_ok + stepover
+        for _ in range(14):
+            mid = (lo + hi) / 2.0
+            try:
+                lp = offset_contour(base, -mid)
+                ok = len(lp) >= 3 and abs(_signed_area(lp)) > 1e-6
+            except ToolpathError:
+                ok = False
+            if ok:
+                lo = mid
+            else:
+                hi = mid
+        if lo - last_ok > 0.5 * stepover:
+            try:
+                lp = offset_contour(base, -(lo - 1e-3))
+                if len(lp) >= 3:
+                    loops_s.append(lp)
+            except ToolpathError:
+                pass
+        return loops_s
+
+    def emit_spiral(base_polys: list[list[tuple[float, float]]]) -> None:
+        """Faceamento em espiral (laços concêntricos), periferia↔centro."""
+        nonlocal cut_length, line_index
+        flush_face_jobs()
+        flush_pending()
+        inside_out = face_start == "inside_out"
+        for base in base_polys:
+            loops_s = _spiral_loops(base)
+            if not loops_s:
+                warnings.append("Uma região do faceamento é pequena demais para a espiral.")
+                continue
+            if inside_out:
+                loops_s = list(reversed(loops_s))
+            # Periferia→centro: material por dentro (como contorno externo);
+            # centro→periferia: material por fora (como cavidade).
+            cw = face_climb if not inside_out else (not face_climb)
+            loops_s = [_orient_closed(lp, cw) for lp in loops_s]
+            for li, z in enumerate(levels):
+                prev = None
+                for k, lp in enumerate(loops_s):
+                    if prev is not None and len(lp) > 1:
+                        best = min(range(len(lp)), key=lambda i: (lp[i][0] - prev[0]) ** 2 + (lp[i][1] - prev[1]) ** 2)
+                        if best:
+                            lp = lp[best:] + lp[:best]
+                    start = lp[0]
+                    if k == 0:
+                        first_any = not moves
+                        if not inside_out:
+                            # Entra por fora do bruto, na direção centro→início.
+                            cxm = sum(p[0] for p in lp) / len(lp)
+                            cym = sum(p[1] for p in lp) / len(lp)
+                            ux, uy = start[0] - cxm, start[1] - cym
+                            ln_u = math.hypot(ux, uy) or 1.0
+                            out = (start[0] + ux / ln_u * (tool_radius + 2.0),
+                                   start[1] + uy / ln_u * (tool_radius + 2.0))
+                            if first_any:
+                                _add_rapid(moves, out[0], out[1], clearance)
+                            _add_rapid(moves, out[0], out[1], retract)
+                            if retract > feed_z + 1e-9:
+                                _add_move(moves, "plunge", out[0], out[1], feed_z)
+                            _add_move(moves, "plunge", out[0], out[1], z)
+                            _add_move(moves, "lead_in", start[0], start[1], z)
+                            ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, lp, True, z, 0.0)
+                        else:
+                            if first_any:
+                                _add_rapid(moves, start[0], start[1], clearance)
+                            _add_rapid(moves, start[0], start[1], retract)
+                            z_from = min(feed_z, retract)
+                            if retract > z_from + 1e-9:
+                                _add_move(moves, "plunge", start[0], start[1], z_from)
+                            if face_ramp_type != "none":
+                                # Centro: entra no material em rampa sobre o 1º laço.
+                                ex, ey, _px, _py, ln, _ed = _append_path_ramp(
+                                    moves, lp, True, z_from, z, face_ramp_type, face_ramp_angle,
+                                    face_ramp_length, tool_radius)
+                            else:
+                                _add_move(moves, "plunge", start[0], start[1], z)
+                                ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, lp, True, z, 0.0)
+                    else:
+                        _add_move(moves, "cut", start[0], start[1], z)
+                        cut_length += math.hypot(start[0] - prev[0], start[1] - prev[1])
+                        ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, lp, True, z, 0.0)
+                    cut_length += ln
+                    prev = (ex, ey)
+                    line_index += 1
+                if prev is not None:
+                    _add_move(moves, "retract", prev[0], prev[1], retract)
 
     tolerance_face = float(passes_cfg.get("tolerance", 0.01) or 0.0)
     smoothing_face = int(passes_cfg.get("smoothing", 0) or 0)
@@ -2671,7 +2896,13 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                     island_eff.append(island)
         if not outer_eff:
             raise ToolpathError("A fronteira selecionada não deixou nenhuma área usinável para Facear.")
-        emit_clipped_lines(outer_eff, island_eff)
+        if face_pattern == "spiral" and spiral_supported and not island_eff:
+            emit_spiral([[_rotate_pt(pt, angle_rad) for pt in poly] if abs(angle_rad) > 1e-12 else list(poly)
+                         for poly in outer_eff])
+        else:
+            if face_pattern == "spiral":
+                warnings.append("Espiral não suporta ilhas/Trim/Check no faceamento; usando linhas.")
+            emit_clipped_lines(outer_eff, island_eff)
         region_bounds = [min(p[0] for poly in outer_eff for p in poly),
                          max(p[0] for poly in outer_eff for p in poly),
                          min(p[1] for poly in outer_eff for p in poly),
@@ -2706,12 +2937,23 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             if eff_radius <= 1e-6:
                 raise ToolpathError("A ferramenta/offset não deixa área usinável no bruto cilíndrico.")
             eff_poly = _circle_polygon(cx, cy, eff_radius)
-            emit_clipped_lines([eff_poly], [])
+            if face_pattern == "spiral" and spiral_supported:
+                emit_spiral([[_rotate_pt(pt, angle_rad) for pt in eff_poly] if abs(angle_rad) > 1e-12 else eff_poly])
+            else:
+                emit_clipped_lines([eff_poly], [])
             region_bounds = [cx - stock_radius, cx + stock_radius, cy - stock_radius, cy + stock_radius]
         else:
             xmin, xmax, ymin, ymax = _stock_xy_bounds_wcs(setup, ctx)
             boundaries.append([[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]])
-            if abs(angle_rad) > 1e-12:
+            if face_pattern == "spiral" and spiral_supported:
+                rect = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+                try:
+                    base_rect = offset_contour(rect, delta) if abs(delta) > 1e-12 else rect
+                except ToolpathError as exc:
+                    raise ToolpathError("A posição/offset da ferramenta não deixa área usinável no bruto.") from exc
+                emit_spiral([base_rect])
+                region_bounds = [xmin, xmax, ymin, ymax]
+            elif abs(angle_rad) > 1e-12:
                 rect = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
                 rect_scan = [_rotate_pt(pt, -angle_rad) for pt in rect]
                 try:
@@ -2768,6 +3010,8 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 region_bounds = [xmin, xmax, ymin, ymax]
         boundary_z = round(z_stock_top, 4)
 
+    flush_face_jobs()
+    flush_pending()
     if moves:
         last = moves[-1]
         _add_rapid(moves, last["x"], last["y"], clearance)
@@ -2814,7 +3058,7 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
     # Lado por contorno (dentro/fora) também na prévia ao vivo, que passa a
     # geometria do editor em ``geometry_override``. A chamada recursiva abaixo
     # remove ``adaptive_contours``, então não há laço.
-    if getattr(operation, "Kind", "") == "mill_adaptive":
+    if getattr(operation, "Kind", "") in ("mill_adaptive", "mill_pocket_2d"):
         saved_groups = geometry.get("adaptive_contours") if isinstance(geometry, dict) else None
         if isinstance(saved_groups, list):
             grouped_refs: dict[str, list[Any]] = {"inside": [], "outside": []}
@@ -3024,66 +3268,11 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
     return regions, warnings
 
 
-def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
-    doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
-    heights = op.resolved_heights(params, ctx, setup)
-    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
-    regions, geom_warnings = _pocket_geometry(operation, doc, params, ctx, heights)
-    geometry = operation.Proxy.get_geometry(operation)
-    passes_cfg = params.get("passes", {})
-    stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
-    stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
-    stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
-    stepover_min = float(passes_cfg.get("stepover_min", 0.0) or 0.0)
-    stepover_max = float(passes_cfg.get("stepover_max", 0.0) or 0.0)
-    if stepover_max > 0.0:
-        stepover = min(stepover, stepover_max)
-    if stepover_min > 0.0:
-        stepover = max(stepover, stepover_min)
-    if stepover <= 1e-9:
-        raise ToolpathError("O passo lateral precisa ser maior que zero para Cavidade 2D.")
-    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
-    if tool_radius <= 0.0:
-        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
-    if stepover >= 2.0 * tool_radius - 1e-9:
-        raise ToolpathError(
-            f"O passo lateral ({stepover:.2f} mm) precisa ser menor que o diâmetro da ferramenta ({2.0 * tool_radius:.2f} mm)."
-        )
-    pocket_pattern = str(passes_cfg.get("pocket_pattern", "offset") or "offset")
-    clearance_margin = tool_radius + stock_radial
-    multiple = bool(passes_cfg.get("multiple_depths", True))
-    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
-    bottom_finish_passes = int(passes_cfg.get("bottom_finish_passes", 0) or 0)
-    spring_pass = bool(passes_cfg.get("spring_pass", False))
-    pocket_corner_radius = max(0.0, float(passes_cfg.get("pocket_corner_radius", 0.0) or 0.0))
-    flat_detection = bool(passes_cfg.get("flat_area_detection", False))
-    rest_machining_p = bool(passes_cfg.get("rest_machining", False))
-    rest_tool_dia_p = float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0)
-    rest_extra_p = 0
-    depth_order = str(passes_cfg.get("depth_order", "by_region") or "by_region")
-    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
-    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
-    direction = str(params.get("geometry", {}).get("direction", "climb"))
-    linking = params.get("linking", {})
-    ramp_type = str(linking.get("ramp_type", "none"))
-    ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
-    ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
-    every_pass = bool(linking.get("every_pass", True))
-    keep_down = bool(linking.get("keep_down", False))
-    keep_down_distance = float(linking.get("keep_down_distance", 50.0) or 0.0)
-    keep_down_lift = float(linking.get("keep_down_lift", 0.5) or 0.0)
-    entry_cfg = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
-    origin_x = float(ctx.get("origin_x", 0.0))
-    origin_y = float(ctx.get("origin_y", 0.0))
-    entry_xy = None
-    if entry_cfg.get("mode") in ("absolute", "point"):
-        try:
-            entry_xy = coord.to_wcs_xy(float(entry_cfg.get("x", 0.0)), float(entry_cfg.get("y", 0.0)), ctx)
-        except (TypeError, ValueError):
-            entry_xy = None
-    warnings = list(geom_warnings)
+def apply_stock_boundary(doc: Any, geometry_cfg: dict[str, Any], ctx: dict[str, float],
+                         regions: list[dict[str, Any]], clearance_margin: float,
+                         warnings: list[str]) -> list[dict[str, Any]]:
+    """Recorta as regiões pela "Fronteira do bruto" selecionada (Cavidade e Adaptive)."""
     stock_boundary_poly: list[tuple[float, float]] | None = None
-    geometry_cfg = geometry if isinstance(geometry, dict) else {}
     stock_boundary = geometry_cfg.get("stock_boundary") if isinstance(geometry_cfg, dict) else None
     sb_refs = stock_boundary.get("refs") if isinstance(stock_boundary, dict) else None
     if sb_refs:
@@ -3119,6 +3308,244 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         if len(clipped_regions) < len(regions):
             warnings.append("Cavidade sem interseção com o contorno do bruto foi ignorada.")
         regions = clipped_regions
+    return regions
+
+
+def _raster_link_ok(a: tuple[float, float], b: tuple[float, float],
+                    polys: list[list[tuple[float, float]]]) -> bool:
+    """Ligação reta a→b dentro de ``polys[0]`` e fora das ilhas ``polys[1:]``.
+
+    Verifica cruzamento de bordas e pontos intermediários (pega cordas que
+    cortam uma quina com as duas pontas sobre as bordas).
+    """
+    if not polys:
+        return True
+    for poly in polys:
+        n = len(poly)
+        for i in range(n):
+            if _segments_intersect(a, b, poly[i], poly[(i + 1) % n]):
+                return False
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    samples = max(3, min(200, int(length / 0.25)))
+    for k in range(1, samples):
+        t = k / samples
+        p = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        if len(polys[0]) >= 3 and not _point_in_polygon(p, polys[0]) \
+                and _polyline_min_distance([p], False, polys[0]) > 1e-4:
+            return False
+        for isl in polys[1:]:
+            if len(isl) >= 3 and _point_in_polygon(p, isl) \
+                    and _polyline_min_distance([p], False, isl) > 1e-4:
+                return False
+    return True
+
+
+def pocket_raster_chains(inner_boundary: list[tuple[float, float]],
+                         expanded_islands: list[list[tuple[float, float]]],
+                         stepover: float, angle_deg: float, zigzag: bool) -> list[list[tuple[float, float]]]:
+    """Varredura da cavidade em linhas paralelas ao ângulo dado.
+
+    ``inner_boundary``/``expanded_islands`` já são o espaço do centro da ferramenta.
+    Zigue-zague liga linhas vizinhas com um passe de corte quando a ligação fica
+    dentro da área; paralelo devolve uma cadeia por linha, todas no mesmo sentido.
+    """
+    if stepover <= 1e-9 or len(inner_boundary) < 3:
+        return []
+    ang = math.radians(float(angle_deg or 0.0))
+    ca, sa = math.cos(ang), math.sin(ang)
+
+    def to_local(p: tuple[float, float]) -> tuple[float, float]:
+        return (p[0] * ca + p[1] * sa, -p[0] * sa + p[1] * ca)
+
+    def to_world(p: tuple[float, float]) -> tuple[float, float]:
+        return (p[0] * ca - p[1] * sa, p[0] * sa + p[1] * ca)
+
+    polys = [[to_local(p) for p in inner_boundary]] + [[to_local(p) for p in isl] for isl in expanded_islands]
+    ys = [p[1] for p in polys[0]]
+    y0, y1 = min(ys), max(ys)
+    span = y1 - y0
+    if span <= 1e-9:
+        return []
+    nrows = max(1, int(math.ceil(span / stepover - 1e-9)))
+    step = span / nrows
+    rows: list[list[tuple[float, float]]] = []  # por linha: segmentos (x0, x1)
+    row_y: list[float] = []
+    eps = 1e-6
+    for r in range(nrows + 1):
+        y = y0 + r * step
+        y = min(max(y, y0 + eps), y1 - eps)
+        xs: list[float] = []
+        for poly in polys:
+            n = len(poly)
+            for i in range(n):
+                (ax, ay), (bx, by) = poly[i], poly[(i + 1) % n]
+                if (ay <= y < by) or (by <= y < ay):
+                    xs.append(ax + (y - ay) * (bx - ax) / (by - ay))
+        xs.sort()
+        segs = [(xs[k], xs[k + 1]) for k in range(0, len(xs) - 1, 2) if xs[k + 1] - xs[k] > 1e-4]
+        rows.append(segs)
+        row_y.append(y)
+    used = [[False] * len(segs) for segs in rows]
+    chains: list[list[tuple[float, float]]] = []
+    if not zigzag:
+        for r, segs in enumerate(rows):
+            for (xa, xb) in segs:
+                chains.append([to_world((xa, row_y[r])), to_world((xb, row_y[r]))])
+        return chains
+    for r0 in range(len(rows)):
+        for k0 in range(len(rows[r0])):
+            if used[r0][k0]:
+                continue
+            used[r0][k0] = True
+            forward = True
+            xa, xb = rows[r0][k0]
+            pts = [(xa, row_y[r0]), (xb, row_y[r0])]
+            r = r0
+            while r + 1 < len(rows):
+                end = pts[-1]
+                nxt_forward = not forward
+                best = None
+                for k, (ca_x, cb_x) in enumerate(rows[r + 1]):
+                    if used[r + 1][k]:
+                        continue
+                    start_x = ca_x if nxt_forward else cb_x
+                    start = (start_x, row_y[r + 1])
+                    # Ligação curta (≈ passo) e sem cruzar bordas.
+                    if abs(start_x - end[0]) > 3.0 * step + 1e-6:
+                        continue
+                    if not _raster_link_ok(end, start, polys):
+                        continue
+                    best = (k, start, (cb_x if nxt_forward else ca_x))
+                    break
+                if best is None:
+                    break
+                k, start, other_x = best
+                used[r + 1][k] = True
+                pts.append(start)
+                pts.append((other_x, row_y[r + 1]))
+                forward = nxt_forward
+                r += 1
+            chains.append([to_world(p) for p in pts])
+    return chains
+
+
+def offset_region_loops(boundary: list[tuple[float, float]],
+                        islands: list[list[tuple[float, float]]],
+                        distance: float) -> list[tuple[list[tuple[float, float]], bool]]:
+    """Offset interno da região (contorno menos ilhas) a ``distance``.
+
+    Devolve [(laço, é_ilha)], com as fusões/divisões entre parede e ilhas
+    resolvidas pelo OCCT. Lista vazia quando a região some.
+    """
+    try:
+        import FreeCAD as App
+        import Part
+    except Exception as exc:  # pragma: no cover
+        raise ToolpathError(f"FreeCAD Part indisponível: {exc}") from exc
+
+    def _wire(pts: list[tuple[float, float]]) -> Any:
+        loop = _ccw(pts)
+        return Part.makePolygon([App.Vector(x, y, 0.0) for x, y in loop + [loop[0]]])
+
+    # Parede deslocada para dentro menos as ilhas deslocadas para fora (booleana):
+    # o offset direto de face com furo falha no OCCT com junção em quina.
+    try:
+        d = float(distance)
+        region = Part.Face(_wire(boundary))
+        if d > 1e-12:
+            region = region.makeOffset2D(-d, 2)
+        for isl in islands:
+            hole = Part.Face(_wire(isl))
+            if d > 1e-12:
+                hole = hole.makeOffset2D(d, 2)
+            region = region.cut(hole)
+        faces = list(getattr(region, "Faces", []) or [])
+    except Exception:
+        return []
+    out: list[tuple[list[tuple[float, float]], bool]] = []
+    for f in faces:
+        try:
+            outer = f.OuterWire
+        except Exception:
+            continue
+        for w in f.Wires:
+            try:
+                raw = w.discretize(Deflection=0.05)
+            except Exception:
+                continue
+            pts = _clean_loop([(float(p.x), float(p.y)) for p in raw])
+            if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+                continue
+            out.append((_ccw(pts), not w.isSame(outer)))
+    return out
+
+
+def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
+    doc, setup, tool, params, ctx = _prepare_operation(operation, doc)
+    heights = op.resolved_heights(params, ctx, setup)
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    regions, geom_warnings = _pocket_geometry(operation, doc, params, ctx, heights)
+    geometry = operation.Proxy.get_geometry(operation)
+    passes_cfg = params.get("passes", {})
+    stock_axial = float(passes_cfg.get("stock_to_leave_axial", 0.0) or 0.0)
+    stock_radial = float(passes_cfg.get("stock_to_leave_radial", 0.0) or 0.0)
+    stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
+    stepover_min = float(passes_cfg.get("stepover_min", 0.0) or 0.0)
+    stepover_max = float(passes_cfg.get("stepover_max", 0.0) or 0.0)
+    if stepover_max > 0.0:
+        stepover = min(stepover, stepover_max)
+    if stepover_min > 0.0:
+        stepover = max(stepover, stepover_min)
+    if stepover <= 1e-9:
+        raise ToolpathError("O passo lateral precisa ser maior que zero para Cavidade 2D.")
+    tool_radius = float(tool.get("diameter", 0.0)) / 2.0
+    if tool_radius <= 0.0:
+        raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
+    if stepover >= 2.0 * tool_radius - 1e-9:
+        raise ToolpathError(
+            f"O passo lateral ({stepover:.2f} mm) precisa ser menor que o diâmetro da ferramenta ({2.0 * tool_radius:.2f} mm)."
+        )
+    pocket_pattern = str(passes_cfg.get("pocket_pattern", "offset") or "offset")
+    pocket_start = str(passes_cfg.get("pocket_start", "outside_in") or "outside_in")
+    try:
+        pocket_angle = float(passes_cfg.get("pocket_angle", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        pocket_angle = 0.0
+    raster = pocket_pattern in ("zigzag", "parallel")
+    clearance_margin = tool_radius + stock_radial
+    multiple = bool(passes_cfg.get("multiple_depths", True))
+    max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
+    bottom_finish_passes = int(passes_cfg.get("bottom_finish_passes", 0) or 0)
+    spring_pass = bool(passes_cfg.get("spring_pass", False))
+    pocket_corner_radius = max(0.0, float(passes_cfg.get("pocket_corner_radius", 0.0) or 0.0))
+    flat_detection = bool(passes_cfg.get("flat_area_detection", False))
+    rest_machining_p = bool(passes_cfg.get("rest_machining", False))
+    rest_tool_dia_p = float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0)
+    rest_extra_p = 0
+    depth_order = str(passes_cfg.get("depth_order", "by_region") or "by_region")
+    tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
+    smoothing = int(passes_cfg.get("smoothing", 0) or 0)
+    direction = str(params.get("geometry", {}).get("direction", "climb"))
+    linking = params.get("linking", {})
+    ramp_type = str(linking.get("ramp_type", "none"))
+    ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
+    ramp_length = float(linking.get("ramp_length", 5.0) or 5.0)
+    every_pass = bool(linking.get("every_pass", True))
+    keep_down = bool(linking.get("keep_down", False))
+    keep_down_distance = float(linking.get("keep_down_distance", 50.0) or 0.0)
+    keep_down_lift = float(linking.get("keep_down_lift", 0.5) or 0.0)
+    entry_cfg = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
+    origin_x = float(ctx.get("origin_x", 0.0))
+    origin_y = float(ctx.get("origin_y", 0.0))
+    entry_xy = None
+    if entry_cfg.get("mode") in ("absolute", "point"):
+        try:
+            entry_xy = (float(entry_cfg.get("x", 0.0)), float(entry_cfg.get("y", 0.0)))  # já no WCS
+        except (TypeError, ValueError):
+            entry_xy = None
+    warnings = list(geom_warnings)
+    geometry_cfg = geometry if isinstance(geometry, dict) else {}
+    regions = apply_stock_boundary(doc, geometry_cfg, ctx, regions, clearance_margin, warnings)
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
     initialized = False
@@ -3227,7 +3654,63 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 if other_ok:
                     island_loops.append(loop)
                 distance += stepover
-        loops = boundary_loops + island_loops
+        region_ordered: list[list[tuple[float, float]]] = []
+        if islands and not raster:
+            # Com ilhas: offsets da região inteira (parede − ilhas), sem faixas
+            # sem usinar entre os laços da parede e os da ilha.
+            rb: list[list[tuple[float, float]]] = []
+            ri: list[list[tuple[float, float]]] = []
+            dist = clearance_margin
+            levels_r: list[list[tuple[list[tuple[float, float]], bool]]] = []
+            for _g in range(1000):
+                lvl = offset_region_loops(boundary, islands, dist)
+                if not lvl:
+                    break
+                levels_r.append(lvl)
+                for lp, is_hole in lvl:
+                    (ri if is_hole else rb).append(lp)
+                dist += stepover
+            # Ordem por região (árvore de contenção): termina um lado da ilha
+            # antes de ir para o outro, em vez de alternar a cada laço.
+            nodes: list[dict[str, Any]] = []
+            prev_outers: list[dict[str, Any]] = []
+            for lvl in levels_r:
+                outers = [{"loop": lp, "holes": [], "kids": []} for lp, h in lvl if not h]
+                for lp, h in lvl:
+                    if not h:
+                        continue
+                    host = next((o_ for o_ in outers if _point_in_polygon(lp[0], o_["loop"])), None)
+                    if host is not None:
+                        host["holes"].append(lp)
+                    elif outers:
+                        outers[0]["holes"].append(lp)
+                for node in outers:
+                    parent = next((p_ for p_ in prev_outers if _point_in_polygon(node["loop"][0], p_["loop"])), None)
+                    if parent is not None:
+                        parent["kids"].append(node)
+                    else:
+                        nodes.append(node)
+                prev_outers = outers
+
+            def _walk(node: dict[str, Any]) -> None:
+                region_ordered.append(node["loop"])
+                region_ordered.extend(node["holes"])
+                for kid in node["kids"]:
+                    _walk(kid)
+
+            for root in nodes:
+                _walk(root)
+            if region_ordered:
+                boundary_loops, island_loops = rb, ri
+        if raster:
+            loops = []
+        elif region_ordered:
+            loops = list(reversed(region_ordered)) if pocket_start == "inside_out" else list(region_ordered)
+        elif pocket_start == "inside_out":
+            # Do centro para fora: laços mais afastados das paredes/ilhas primeiro.
+            loops = list(reversed(boundary_loops + island_loops))
+        else:
+            loops = boundary_loops + island_loops
         if rest_machining_p and rest_tool_dia_p > 2.0 * tool_radius + 1e-6:
             rest_delta = (rest_tool_dia_p - 2.0 * tool_radius) / 2.0
             try:
@@ -3237,13 +3720,36 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                     rest_extra_p += 1
             except ToolpathError:
                 pass
-        if not loops:
+        raster_chains: list[list[tuple[float, float]]] = []
+        if raster:
+            raster_chains = pocket_raster_chains(
+                inner_boundary, expanded_islands, stepover, pocket_angle, pocket_pattern == "zigzag"
+            )
+            # Passe de contorno nas paredes e ilhas depois da varredura (tira as cristas).
+            wall_loops = boundary_loops[:1] + [
+                isl for isl in expanded_islands
+                if all(_point_in_polygon(p, boundary) for p in isl)
+            ]
+            loops = wall_loops + loops
+        if not loops and not raster_chains:
             raise ToolpathError(
                 f"{prefix}: a ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (nenhum percurso seguro)."
             )
         scheduled: list[list[tuple[float, float]]] = []
+        closed_flags: list[bool] = []
+        for chain in raster_chains:
+            ch = list(chain)
+            if entry_xy is not None and not scheduled and len(ch) > 1:
+                # Começa a primeira cadeia pela ponta mais próxima do ponto de entrada.
+                d0 = (ch[0][0] - entry_xy[0]) ** 2 + (ch[0][1] - entry_xy[1]) ** 2
+                d1 = (ch[-1][0] - entry_xy[0]) ** 2 + (ch[-1][1] - entry_xy[1]) ** 2
+                if d1 < d0 and pocket_pattern == "zigzag":
+                    ch = ch[::-1]
+            scheduled.append(ch)
+            closed_flags.append(False)
+        island_ids = {id(lp) for lp in island_loops} | {id(lp) for lp in expanded_islands}
         for idx in range(len(loops)):
-            is_island_loop = idx >= len(boundary_loops)
+            is_island_loop = id(loops[idx]) in island_ids
             cw = (direction != "conventional") if is_island_loop else (direction == "conventional")
             lp = _orient_closed(loops[idx], cw)
             if pocket_corner_radius > 1e-9:
@@ -3254,6 +3760,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 if best:
                     lp = lp[best:] + lp[:best]
             scheduled.append(lp)
+            closed_flags.append(True)
         target_bottom = _effective_bottom(top, floor_z, stock_axial, "cavidade")
         levels = _depth_levels(
             top, target_bottom, multiple, max_stepdown,
@@ -3265,15 +3772,17 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             levels = sorted({round(float(z), 4) for z in list(levels) + extra}, reverse=True)
         all_levels.extend(levels)
         plans.append({
-            "prefix": prefix, "loops": scheduled, "levels": levels, "top": top,
+            "prefix": prefix, "loops": scheduled, "closed": closed_flags, "levels": levels, "top": top,
+            "guard": [inner_boundary] + expanded_islands,
             "target_bottom": target_bottom,
         })
 
     pattern_cont = pocket_pattern in ("spiral", "morph")
 
-    def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
+    def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool,
+                  closed: bool = True, guard: list[list[tuple[float, float]]] | None = None) -> None:
         nonlocal cut_length, initialized, last_x, last_y, last_z
-        if pocket_pattern == "morph" and initialized and len(loop) > 1:
+        if pocket_pattern == "morph" and closed and initialized and len(loop) > 1:
             best = min(range(len(loop)),
                        key=lambda i: (loop[i][0] - last_x) ** 2 + (loop[i][1] - last_y) ** 2)
             if best:
@@ -3286,8 +3795,10 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             (keep_down or (pattern_cont and last_z != 0.0 and abs(last_z - z) < 1e-9))
             and last_z != 0.0
             and (pattern_cont or math.hypot(start[0] - last_x, start[1] - last_y) <= keep_down_distance + 1e-9)
+            # Ligação baixa só se a reta não atravessar ilha/parede.
+            and _raster_link_ok((last_x, last_y), (start[0], start[1]), guard or [])
         )
-        if last_z != 0.0 and not can_keep and pattern_cont and last_z < retract - 1e-9:
+        if last_z != 0.0 and not can_keep and last_z < retract - 1e-9:
             _add_move(moves, "retract", last_x, last_y, retract)
             last_z = retract
         if can_keep:
@@ -3295,23 +3806,42 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             if pattern_cont and not keep_down:
                 lift_z = max(last_z, z_from)
             if abs(lift_z - last_z) > 1e-9:
-                _add_move(moves, "link", last_x, last_y, lift_z)
-            _add_move(moves, "link", start[0], start[1], lift_z)
+                _add_guarded_link(moves, last_x, last_y, lift_z)
+            _add_guarded_link(moves, start[0], start[1], lift_z)
             if lift_z > z_from + 1e-9:
                 _add_move(moves, "plunge", start[0], start[1], z_from)
         else:
             _add_rapid(moves, start[0], start[1], retract)
             if retract > z_from + 1e-9:
                 _add_move(moves, "plunge", start[0], start[1], z_from)
-        if use_ramp:
+        if use_ramp and not closed and len(loop) >= 2:
+            # Linha aberta (zigue-zague/paralelo): rampa vai-e-volta no 1º trecho,
+            # volta ao início na profundidade e corta a linha inteira (sem sobra).
+            p0, p1 = loop[0], loop[1]
+            seg = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            run = max(2.0 * tool_radius, ramp_length if ramp_length > 0 else 2.0 * tool_radius)
+            if seg > run and seg > 1e-9:
+                t = run / seg
+                p1 = (p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t)
+            if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-6 and ramp_type != "none":
+                rtype = "zigzag" if ramp_type == "helix" else ramp_type
+                _ex, _ey, _px, _py, ln, _ed = _append_path_ramp(
+                    moves, [p0, p1], True, z_from, z, rtype, ramp_angle, ramp_length, tool_radius
+                )
+                cut_length += ln
+            elif z_from > z + 1e-9:
+                _add_move(moves, "plunge", start[0], start[1], z)
+            ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, False, z, 0.0)
+            cut_length += ln
+        elif use_ramp:
             ex, ey, _px, _py, ln, _ed = _append_path_ramp(
-                moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+                moves, loop, closed, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
             )
             cut_length += ln
         else:
             if z_from > z + 1e-9:
                 _add_move(moves, "plunge", start[0], start[1], z)
-            ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, True, z, 0.0)
+            ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, closed, z, 0.0)
             cut_length += ln
         if not keep_down and not pattern_cont:
             _add_move(moves, "retract", ex, ey, retract)
@@ -3326,11 +3856,12 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         z_from = prev_z
         if z_from > z + 1e-9:
             z_from = min(z_from, retract)
+        flags = plan.get("closed") or [True] * len(plan["loops"])
         for li2, loop in enumerate(plan["loops"]):
             first_loop = (li2 == 0)
             use_ramp = ((ramp_type != "none") and (every_pass or li == 0) and first_loop
                         and (force_ramp_first or every_pass or li == 0))
-            emit_loop(loop, z, z_from, use_ramp and first_loop)
+            emit_loop(loop, z, z_from, use_ramp and first_loop, flags[li2], plan.get("guard"))
             total_loops += 1
             z_from = z
         return z
@@ -3361,8 +3892,9 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 z_from = last_z if last_z != 0.0 else feed_z
                 if z_from > z + 1e-9:
                     z_from = min(z_from, retract)
-                for loop in plan["loops"]:
-                    emit_loop(loop, z, z_from, False)
+                flags = plan.get("closed") or [True] * len(plan["loops"])
+                for loop, closed in zip(plan["loops"], flags):
+                    emit_loop(loop, z, z_from, False, closed, plan.get("guard"))
                     total_loops += 1
                     z_from = z
 
@@ -3392,6 +3924,9 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         "rest_passes": rest_extra_p,
         "pocket_corner_radius": pocket_corner_radius,
         "flat_detection": flat_detection,
+        "pocket_pattern": pocket_pattern,
+        "pocket_start": pocket_start,
+        "pocket_angle": pocket_angle,
     }
 
 
@@ -3538,6 +4073,25 @@ def detect_holes(doc: Any, refs: list[Any]) -> list[dict[str, Any]]:
                     add_hole(center.x, center.y, z_face, radius, [obj_name, sub], f"{label_base} · {sub}",
                              bottom_z=cyl.get("bottom_z"), top_z=cyl.get("top_z", z_face))
                     break
+        elif sub in ("", "Sketch") or (str(getattr(obj, "TypeId", "")).startswith("Sketcher::")
+                                         and not sub.startswith("Edge")):
+            # Sketch/objeto 2D inteiro: cada círculo completo é um furo.
+            for idx_e, edge in enumerate(getattr(shape, "Edges", []) or []):
+                curve = getattr(edge, "Curve", None)
+                if curve is None or curve.__class__.__name__ != "Circle":
+                    continue
+                try:
+                    if not edge.isClosed():
+                        continue
+                    center = curve.Center
+                    radius = float(curve.Radius)
+                except Exception:
+                    continue
+                key2 = (round(center.x, 3), round(center.y, 3), round(radius * 2.0, 3))
+                cyl = lookup.get(key2, {})
+                esub = f"Edge{idx_e + 1}"
+                add_hole(center.x, center.y, float(center.z), radius, [obj_name, esub], f"{label_base} · {esub}",
+                         bottom_z=cyl.get("bottom_z"), top_z=cyl.get("top_z", float(center.z)))
         elif sub.startswith("Edge"):
             try:
                 edge = shape.getElement(sub)
@@ -3681,6 +4235,31 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
     tip_through = bool(passes_cfg.get("drill_tip_through", False))
     tip_extra = _drill_tip_extra(tool) if tip_through else 0.0
     linking = params.get("linking", {})
+    tool_type = str(tool.get("type", "") or "")
+    tool_dia = float(tool.get("diameter", 0.0) or 0.0)
+    if cycle in ("tap", "tap_left"):
+        # G84/G74: avanço = rotação × passo. Sem macho/passo o macho quebra.
+        if tool_type != "tap":
+            raise ToolpathError("O ciclo Roscar (G84/G74) exige uma ferramenta do tipo Macho.")
+        if float(tool.get("pitch", 0.0) or 0.0) <= 0.0:
+            raise ToolpathError("O macho não tem passo definido; informe o passo da rosca na ferramenta.")
+    ret_plane = str(passes_cfg.get("drill_return_plane", "G99") or "G99")
+    spot_mode = drill_template == "spot_drill"
+    try:
+        spot_depth_cfg = max(0.0, float(passes_cfg.get("spot_depth", 0.0) or 0.0))
+    except (TypeError, ValueError):
+        spot_depth_cfg = 0.0
+    tip_angle = float(tool.get("tip_angle", 90.0) or 90.0)
+    max_top_wcs = None
+    for _wx, _wy, _d, _h in selected:
+        try:
+            _t = coord.to_wcs_z(float(_h.get("top_z")), ctx)
+        except Exception:
+            _t = float(heights["top"])
+        max_top_wcs = _t if max_top_wcs is None else max(max_top_wcs, _t)
+    # Plano R acompanha o topo de cada furo, com a mesma folga que a retração
+    # tem acima do furo mais alto (furos no topo continuam com R = retração).
+    r_gap = max(0.5, float(retract) - float(max_top_wcs if max_top_wcs is not None else heights["top"]))
 
     def point_xy(which: str) -> tuple[float, float] | None:
         cfg = linking.get(which) if isinstance(linking.get(which), dict) else {}
@@ -3726,6 +4305,10 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             bottom = coord.to_wcs_z(float(hole.get("bottom_z")), ctx)
         except Exception:
             bottom = float(heights["bottom"])
+        if abs(top - bottom) <= 1e-9:
+            # Furo 2D (círculo de sketch/aresta sem cilindro): profundidade
+            # vem da altura Fundo da operação.
+            bottom = float(heights["bottom"])
         if bottom > top:
             bottom, top = top, bottom
         if tip_through and tip_extra > 0.0:
@@ -3734,17 +4317,31 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             bottom -= breakthrough
         if top - bottom <= 1e-9:
             raise ToolpathError("Profundidade de furação nula; verifique a geometria do furo.")
-        if cycle == "ream" and ream_allowance > 0.0:
-            bottom = min(top - 1e-6, bottom - ream_allowance)
+        if spot_mode:
+            # Ponto de centro: só o cone (Ø do furo na boca) ou a profundidade dada.
+            half = math.radians(max(10.0, min(170.0, tip_angle)) / 2.0)
+            auto = (diameter / 2.0) / math.tan(half) if diameter > 0.0 else 1.0
+            depth = spot_depth_cfg if spot_depth_cfg > 0.0 else auto
+            bottom = max(bottom, top - depth)
         if cycle == "counterbore" and counterbore_depth > 0.0:
-            bottom = max(top - counterbore_depth, top - (top - bottom))
-            if counterbore_diameter > 0.0 and counterbore_diameter > diameter + 1e-6:
-                warnings.append(
-                    f"Escareamento Ø{counterbore_diameter:.2f} mm maior que a ferramenta Ø{diameter:.2f} mm."
-                )
-        _add_rapid(moves, xw, yw, clearance)
-        _add_rapid(moves, xw, yw, retract)
-        if cycle == "tap":
+            bottom = max(top - counterbore_depth, bottom)
+        if not spot_mode and cycle not in ("tap", "tap_left", "counterbore") and tool_dia > 0.0 \
+                and abs(tool_dia - diameter) > 0.05:
+            msg = f"Ferramenta Ø{tool_dia:.2f} mm em furo Ø{diameter:.2f} mm (diâmetros diferentes)."
+            if msg not in warnings:
+                warnings.append(msg)
+        r_z = min(float(retract), top + r_gap)
+        same_group = (bool(hole_list_out) and ret_plane == "G99"
+                      and abs(float(hole_list_out[-1]["r_z"]) - r_z) < 1e-6)
+        if same_group:
+            # G99: entre furos da mesma altura anda no plano R.
+            _add_rapid(moves, xw, yw, r_z)
+        else:
+            if moves:
+                _add_rapid(moves, moves[-1]["x"], moves[-1]["y"], clearance)
+            _add_rapid(moves, xw, yw, clearance)
+            _add_rapid(moves, xw, yw, r_z)
+        if cycle in ("tap", "tap_left"):
             # Roscar: desce em avanço e sobe em avanço (sem rápido dentro do furo).
             _add_move(moves, "plunge", xw, yw, top)
             _add_move(moves, "plunge", xw, yw, bottom)
@@ -3785,7 +4382,7 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
                 cut_length += z_cur - z_next
                 z_cur = z_next
                 if z_cur > bottom + 1e-9:
-                    _add_move(moves, "retract", xw, yw, retract)
+                    _add_move(moves, "retract", xw, yw, r_z)
             if dwell_time > 0.0:
                 dm = _mv("dwell", xw, yw, bottom); dm["seconds"] = dwell_time; moves.append(dm)
         else:
@@ -3797,10 +4394,11 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
                 dm = _mv("dwell", xw, yw, bottom)
                 dm["seconds"] = dwell_time
                 moves.append(dm)
-        _add_move(moves, "retract", xw, yw, retract)
+        # G99 volta ao plano R; G98 ao nível inicial (clearance).
+        _add_move(moves, "retract", xw, yw, r_z if ret_plane == "G99" else clearance)
         hole_list_out.append({
             "x": round(xw, 4), "y": round(yw, 4), "diameter": round(diameter, 4),
-            "top_z": round(top, 4), "bottom_z": round(bottom, 4),
+            "top_z": round(top, 4), "bottom_z": round(bottom, 4), "r_z": round(r_z, 4),
         })
     if not moves:
         raise ToolpathError("Nenhum furo gerou movimentos.")
@@ -3810,12 +4408,21 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         _add_rapid(moves, exit_xy[0], exit_xy[1], clearance)
     else:
         _add_rapid(moves, last["x"], last["y"], clearance)
-    _audit_rapids(moves, retract, clearance)
-    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    r_floor = min([float(retract)] + [float(h["r_z"]) for h in hole_list_out])
+    _audit_rapids(moves, r_floor, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup, kind="mill_drill")
     warnings = list(summary.get("warnings", [])) + warnings
-    if cycle == "tap":
-        if str(tool.get("type", "")) not in ("tap", "thread_mill"):
-            warnings.append("O ciclo de roscar foi usado com uma ferramenta que não é macho/fresa de rosca.")
+    if cycle == "counterbore" and counterbore_diameter > 0.0 and tool_dia > 0.0 \
+            and abs(counterbore_diameter - tool_dia) > 0.01:
+        warnings.append(
+            f"O rebaixo pede Ø{counterbore_diameter:.2f} mm, mas a ferramenta tem Ø{tool_dia:.2f} mm "
+            "(o ciclo G82 não aumenta o diâmetro; use uma ferramenta do Ø do rebaixo)."
+        )
+    if cycle == "chip_break":
+        warnings.append(
+            "G73: o recuo do quebra-cavaco é parâmetro da máquina (Fanuc 5114); "
+            "o valor da tela vale só para a simulação."
+        )
     return {
         "kind": "mill_drill",
         "moves": moves,
@@ -3824,6 +4431,8 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
         "passes": 1,
         "holes": len(selected),
         "cycle": cycle,
+        "return_plane": ret_plane,
+        "dwell_time": dwell_time,
         "cut_length": round(cut_length, 3),
         "origin": _origin(ctx),
         "hole_list": hole_list_out,
@@ -3833,6 +4442,175 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
 # ---------------------------------------------------------------------------
 # Dispatcher
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Ponto de entrada escolhido pelo usuário (inclusive fora do bruto, estilo NX)
+# ---------------------------------------------------------------------------
+
+_DESCENT_TYPES = ("plunge", "ramp", "helix")
+
+
+def _entry_descents(moves: list[dict[str, Any]], top: float) -> list[tuple[int, int]]:
+    """Descidas que entram no material: (índice do rápido acima do topo,
+    índice do primeiro movimento de corte depois da descida)."""
+    out: list[tuple[int, int]] = []
+    n = len(moves)
+    i = 0
+    while i < n - 1:
+        mv = moves[i]
+        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) >= top - 1e-6:
+            j = i + 1
+            while j < n and moves[j].get("type") in _DESCENT_TYPES:
+                j += 1
+            if j > i + 1 and j < n and float(moves[j - 1].get("z", 0.0)) < top - 1e-6 \
+                    and moves[j].get("type") not in ("rapid", "retract"):
+                out.append((i, j))
+                i = j
+                continue
+        i += 1
+    return out
+
+
+def _entry_path_clear(part_shape: Any, pts_world: list[tuple[float, float]], z_world: float,
+                      radius: float, height: float) -> bool:
+    """O cortador varrendo a polilinha em Z não toca a peça (False se não der para verificar).
+
+    Volume varrido = cilindros nos vértices + caixas ao longo de cada trecho."""
+    if part_shape is None:
+        return True
+    try:
+        import FreeCAD as App
+        import Part
+
+        r = max(0.01, radius - 0.01)
+        h = max(0.1, height)
+        pieces = [Part.makeCylinder(r, h, App.Vector(x, y, z_world)) for x, y in pts_world]
+        for (ax, ay), (bx, by) in zip(pts_world[:-1], pts_world[1:]):
+            length = math.hypot(bx - ax, by - ay)
+            if length < 1e-6:
+                continue
+            box = Part.makeBox(length, 2.0 * r, h)
+            box.translate(App.Vector(0.0, -r, 0.0))
+            box.rotate(App.Vector(0, 0, 0), App.Vector(0, 0, 1), math.degrees(math.atan2(by - ay, bx - ax)))
+            box.translate(App.Vector(ax, ay, z_world))
+            pieces.append(box)
+        for piece in pieces:
+            if piece.common(part_shape).Volume > 1e-3:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def apply_entry_point(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Entrada pelo ponto escolhido (coordenada ou clique), também fora do bruto.
+
+    Em cada descida para dentro do material, a ferramenta vai ao ponto, desce
+    ali (mergulho reto ou rampa em zigue-zague) e avança em linha reta até o
+    início do corte. Trechos que atravessariam a peça mantêm a entrada
+    automática, com aviso. Com pré-furação ligada, quem manda é o pré-furo.
+    """
+    if not isinstance(result, dict) or not result.get("moves"):
+        return result
+    try:
+        params = op.merge_parameters(operation.Proxy.get_parameters(operation))
+    except Exception:
+        return result
+    if bool(params.get("passes", {}).get("pre_drill_entry", False)):
+        return result
+    linking = params.get("linking", {}) or {}
+    entry = linking.get("entry") if isinstance(linking.get("entry"), dict) else {}
+    if entry.get("mode") not in ("absolute", "point"):
+        return result
+    setup = getattr(operation, "Setup", None)
+    tool_obj = getattr(operation, "Tool", None)
+    try:
+        ex, ey = float(entry.get("x", 0.0)), float(entry.get("y", 0.0))
+        ctx = stock_context_for_setup(setup)
+        heights = op.resolved_heights(params, ctx, setup)
+        tool = tool_obj.Proxy.get_tool_data(tool_obj) if tool_obj is not None else {}
+    except Exception:
+        return result
+    radius = float(tool.get("diameter", 0.0) or 0.0) / 2.0
+    if radius <= 0.0:
+        return result
+    top = float(heights["top"])
+    feed_z = max(float(heights["feed"]), top)
+    descent = str(entry.get("descent", "plunge") or "plunge")
+    ramp_angle = float(linking.get("ramp_angle", 3.0) or 3.0)
+    ramp_len = max(1.0, float(linking.get("ramp_length", 5.0) or 5.0), 2.0 * radius)
+    ox, oy, oz = (float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0)),
+                  float(ctx.get("origin_z", 0.0)))
+    model = getattr(setup, "Model", None) if setup is not None else None
+    part_shape = getattr(model, "Shape", None) if model is not None else None
+    flute = float(tool.get("flute_length", 0.0) or 0.0) or 2.0 * radius
+
+    moves = [dict(m) for m in result["moves"]]
+    descents = _entry_descents(moves, top)
+    if not descents:
+        return result
+    new_moves: list[dict[str, Any]] = []
+    cursor = 0
+    applied = 0
+    blocked = 0
+    checks: dict[tuple[float, float, float], bool] = {}
+    for i_rapid, j_cut in descents:
+        new_moves.extend(moves[cursor:i_rapid + 1])
+        cursor = i_rapid + 1
+        start = moves[j_cut - 1]
+        px, py, zc = float(start["x"]), float(start["y"]), float(start["z"])
+        safe_z = float(moves[i_rapid]["z"])
+        dx, dy = px - ex, py - ey
+        dist = math.hypot(dx, dy)
+        ux, uy = (dx / dist, dy / dist) if dist > 1e-9 else (1.0, 0.0)
+        # Rampa em zigue-zague para trás do ponto (longe do material).
+        rx, ry = ex - ux * ramp_len, ey - uy * ramp_len
+        path_pts = [(ex, ey), (px, py)] if dist > 1e-6 else [(ex, ey), (ex + 1e-3, ey)]
+        if descent == "ramp":
+            path_pts = [(rx, ry)] + path_pts
+        key = (round(px, 3), round(py, 3), round(zc, 3))
+        if key not in checks:
+            checks[key] = _entry_path_clear(
+                part_shape, [(x + ox, y + oy) for x, y in path_pts], zc + oz, radius, flute)
+        if not checks[key]:
+            blocked += 1
+            continue
+        applied += 1
+        new_moves.append(_mv("rapid", ex, ey, safe_z))
+        if descent == "ramp":
+            new_moves.append(_mv("rapid", ex, ey, feed_z))
+            drop = max(1e-3, ramp_len * math.tan(math.radians(max(0.5, min(45.0, ramp_angle)))))
+            z = feed_z
+            at_e = True
+            while z > zc + 1e-6:
+                z = max(zc, z - drop)
+                tx, ty = (rx, ry) if at_e else (ex, ey)
+                new_moves.append(_mv("ramp", tx, ty, z))
+                at_e = not at_e
+            if not at_e:
+                new_moves.append(_mv("ramp", ex, ey, zc))
+        else:
+            new_moves.append(_mv("plunge", ex, ey, zc))
+        if dist > 1e-6:
+            new_moves.append(_mv("cut", px, py, zc))
+        cursor = j_cut
+    new_moves.extend(moves[cursor:])
+    warnings = list(result.get("warnings", []) or [])
+    label = "rampa" if descent == "ramp" else "mergulho reto"
+    if applied:
+        warnings.append(
+            f"Entrada pelo ponto X {ex:.3f} Y {ey:.3f} ({label}) em {applied} descida(s)."
+        )
+    if blocked:
+        warnings.append(
+            f"{blocked} descida(s) mantiveram a entrada automática: o caminho do ponto de entrada até o "
+            "corte atravessaria a peça (ou não pôde ser verificado)."
+        )
+    out = dict(result)
+    out["moves"] = new_moves
+    out["warnings"] = warnings
+    return out
+
 
 def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
     """E7: pré-furação como operação de furação separada, com ferramenta própria.
@@ -3871,7 +4649,7 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     xy = None
     if entry.get("mode") in ("absolute", "point"):
         try:
-            xy = coord.to_wcs_xy(float(entry.get("x", 0.0)), float(entry.get("y", 0.0)), ctx)
+            xy = (float(entry.get("x", 0.0)), float(entry.get("y", 0.0)))  # já no WCS
         except (TypeError, ValueError):
             xy = None
     if xy is None:
@@ -4296,6 +5074,78 @@ def _apply_3d_rest_option(operation: Any, result: dict[str, Any], params: dict[s
     return result
 
 
+def _demote_unsafe_stay_down(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+    """"Permanecer abaixo" seguro: ligação em avanço que bate na peça (UNSAFE)
+    ou que não pôde ser verificada (UNKNOWN, sem prova do gerador) vira
+    retração → rápido → descida, só naquele trecho."""
+    moves = list(result.get("moves") or [])
+    if not moves:
+        return result
+
+    def _bad(mv: dict[str, Any]) -> bool:
+        st = str(mv.get("link_state", ""))
+        if st == linkmod.UNSAFE:
+            return True
+        return st == linkmod.UNKNOWN and not mv.get("guarded")
+
+    if not any(str(m.get("type", "")) == "link" and _bad(m) for m in moves):
+        return result
+    reasons = []
+    for m in moves:
+        if str(m.get("type", "")) == "link" and _bad(m):
+            rs = str(m.get("link_reason", "") or m.get("link_state", ""))
+            if rs and rs not in reasons:
+                reasons.append(rs)
+    try:
+        setup = getattr(operation, "Setup", None)
+        ctx = stock_context_for_setup(setup)
+        retract = float(op.resolved_heights(params, ctx, setup).get("retract", 0.0))
+    except Exception:
+        return result
+    out: list[dict[str, Any]] = []
+    demoted = 0
+    i = 0
+    n = len(moves)
+    while i < n:
+        mv = moves[i]
+        if str(mv.get("type", "")) != "link":
+            out.append(mv)
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and str(moves[j + 1].get("type", "")) == "link":
+            j += 1
+        run = moves[i:j + 1]
+        if not any(_bad(m) for m in run) or not out:
+            out.extend(run)
+            i = j + 1
+            continue
+        prev = out[-1]
+        last = run[-1]
+        if float(prev.get("z", 0.0)) < retract - 1e-9:
+            out.append(_mv("retract", float(prev["x"]), float(prev["y"]), retract))
+        out.append(_mv("rapid", float(last["x"]), float(last["y"]), max(retract, float(prev.get("z", 0.0)))))
+        if float(last.get("z", 0.0)) < retract - 1e-9:
+            out.append(_mv("plunge", float(last["x"]), float(last["y"]), float(last["z"])))
+        demoted += 1
+        i = j + 1
+    res = dict(result)
+    res["moves"] = [{k: v for k, v in m.items() if k not in ("link_state", "link_reason")} for m in out]
+    try:
+        res = linkmod.annotate_result(operation, res)
+    except Exception:
+        pass
+    warns = list(res.get("warnings") or [])
+    warns.append(
+        f"Permanecer abaixo: {demoted} ligação(ões) por baixo trocada(s) por retração "
+        "(colisão com a peça ou trajeto sem verificação geométrica)."
+    )
+    res["warnings"] = warns
+    res["stay_down_demoted"] = demoted
+    res["stay_down_reasons"] = reasons[:5]
+    return res
+
+
 def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     """Aplica a política de retração somente com ligações verificadas CLEAR.
 
@@ -4317,6 +5167,8 @@ def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str,
             # Prévia ao vivo: sem verificação de ligações/colisão (cara); ela roda
             # ao criar/salvar a operação e antes do pós.
             out = dict(res) if preview_only else linkmod.annotate_result(operation, res)
+            if not preview_only:
+                out = _demote_unsafe_stay_down(operation, out, params)
         except Exception as exc:
             out = dict(res)
             warns = list(out.get("warnings") or [])
@@ -4360,37 +5212,73 @@ def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str,
         if str(mv.get("type", "")) in cut_types:
             nxt_z = float(mv.get("z", 0.0))
         next_cut[idx] = nxt_z
-    out: list[dict[str, Any]] = []
-    changed = False
+    # Cada trecho entre blocos de corte é uma ligação; ligações reduzidas que
+    # ficarem UNSAFE/UNKNOWN voltam à retração completa individualmente.
+    gap_of = [0] * n
+    gap = 0
     for idx, mv in enumerate(moves):
-        typ = str(mv.get("type", ""))
-        if typ in ("retract", "rapid"):
-            z = float(mv.get("z", 0.0))
-            pz, nz = prev_cut[idx], next_cut[idx]
-            if abs(z - retract) <= 1e-5 and pz is not None and nz is not None:
-                travel = min(retract, max(pz, nz) + safe)
-                if travel < retract - 1e-5:
-                    nm = dict(mv)
-                    nm["z"] = round(travel, 4)
-                    changed = True
-                    if typ == "retract" and policy == "shortest":
+        if str(mv.get("type", "")) in cut_types:
+            if idx + 1 < n and str(moves[idx + 1].get("type", "")) not in cut_types:
+                gap += 1
+        gap_of[idx] = gap
+
+    def _build(keep_full: set[int]) -> tuple[list[dict[str, Any]], list[int], set[int]]:
+        out_l: list[dict[str, Any]] = []
+        origin: list[int] = []
+        reduced: set[int] = set()
+        for idx, mv in enumerate(moves):
+            typ = str(mv.get("type", ""))
+            if typ in ("retract", "rapid") and gap_of[idx] not in keep_full:
+                z = float(mv.get("z", 0.0))
+                pz, nz = prev_cut[idx], next_cut[idx]
+                if abs(z - retract) <= 1e-5 and pz is not None and nz is not None:
+                    travel = min(retract, max(pz, nz) + safe)
+                    if travel < retract - 1e-5:
+                        nm = dict(mv)
+                        nm["z"] = round(travel, 4)
+                        reduced.add(gap_of[idx])
+                        if typ == "retract" and policy == "shortest":
+                            continue
+                        out_l.append(nm)
+                        origin.append(idx)
                         continue
-                    out.append(nm)
-                    continue
-        out.append(mv)
-    if not changed:
+            out_l.append(mv)
+            origin.append(idx)
+        return out_l, origin, reduced
+
+    keep_full: set[int] = set()
+    out, origin, reduced = _build(keep_full)
+    if not reduced:
         return _finalize(result, applied=False, reason="nenhuma retração candidata à redução")
-    candidate = dict(result)
-    candidate["moves"] = out
-    candidate_ann = _finalize(candidate, applied=True, reason=f"política {policy} aplicada com ligações CLEAR")
-    counts = candidate_ann.get("link_counts") or {}
-    if counts.get("UNSAFE", 0) or counts.get("UNKNOWN", 0):
-        detail = linkmod.summary_text(counts)
-        return _finalize(
-            result, applied=False,
-            reason=f"retração completa mantida: candidato {policy} ficou {detail} (sem prova CLEAR)",
-        )
-    return candidate_ann
+    total = len(reduced)
+    last_detail = ""
+    for _round in range(4):
+        candidate = dict(result)
+        candidate["moves"] = out
+        candidate_ann = _finalize(candidate, applied=True, reason=f"política {policy} aplicada com ligações CLEAR")
+        bad = {
+            gap_of[origin[j]]
+            for j, mv in enumerate(candidate_ann.get("moves") or [])
+            if j < len(origin) and str(mv.get("link_state", "CLEAR")) in ("UNSAFE", "UNKNOWN")
+        }
+        bad &= reduced
+        last_detail = linkmod.summary_text(candidate_ann.get("link_counts") or {})
+        if not bad:
+            kept = len(reduced)
+            if kept < total:
+                candidate_ann["retract_policy_reason"] = (
+                    f"política {policy} aplicada em {kept} de {total} ligações; "
+                    f"{total - kept} mantiveram a retração completa (sem prova CLEAR)"
+                )
+            return candidate_ann
+        keep_full |= bad
+        out, origin, reduced = _build(keep_full)
+        if not reduced:
+            break
+    return _finalize(
+        result, applied=False,
+        reason=f"retração completa mantida: candidato {policy} ficou {last_detail} (sem prova CLEAR)",
+    )
 
 def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     """Insere movimentos de entrada/saída (lead-in/out) em Adaptive e 3D."""
@@ -4561,6 +5449,7 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             )
         if kind in ("mill_adaptive", "mill_pocket_2d", "mill_contour_2d", "mill_chamfer_2d", "mill_slot"):
             result = apply_pre_drill_entry(operation, result)
+            result = apply_entry_point(operation, result)
             result["ok"] = True
         if kind.startswith("mill_3d_"):
             try:

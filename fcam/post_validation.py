@@ -22,7 +22,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     "milling": {
         "id": "fanuc_mill", "units": ("mm", "in"), "decimal_precision": 3,
         "arc_format": "I/J/K", "planes": ("G17", "G18", "G19"),
-        "cycles": ("G81", "G82", "G83", "G73", "G84", "G85", "G86", "G89"),
+        "cycles": ("G81", "G82", "G83", "G73", "G84", "G74", "G85", "G86", "G89", "G76"),
         "return_planes": ("G98", "G99"), "axis_limits": "AxisLimitsJson (mm)",
         "start": "%, O, unidade/planos, T/M06/G43, S/M03, refrigeração, WCS",
         "end": "G40, G00 Z seguro, M09, M05, retorno Z, M30, %",
@@ -55,6 +55,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
 _DRILL_CYCLE_CODES = {
     "drill": "G81", "peck": "G83", "chip_break": "G73", "tap": "G84",
     "ream": "G85", "bore": "G86/G89", "counterbore": "G82",
+    "tap_left": "G74", "fine_bore": "G76",
 }
 
 

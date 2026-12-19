@@ -77,6 +77,16 @@ DRILL_ORDERS: dict[str, str] = {
     "shortest": "Menor caminho",
 }
 
+BORE_PITCH_MODES: dict[str, str] = {
+    "pitch": "Passo por volta (mm)",
+    "angle": "Ângulo da rampa (°)",
+}
+
+BORE_DIRECTIONS: dict[str, str] = {
+    "climb": "Concordante (anti-horário no furo)",
+    "conventional": "Discordante (horário no furo)",
+}
+
 CIRCLE_MODES: dict[str, str] = {
     "hole": "Furo (interno)",
     "boss": "Pino (externo)",
@@ -119,19 +129,39 @@ WIRE_BRIDGE_STOPS: dict[str, str] = {
 }
 
 DRILL_TEMPLATES: dict[str, str] = {
+    # Modelos de UM ciclo (uma ferramenta). Para várias operações reais
+    # (centro + furo + rosca) use "Criar sequência" (drill_templates.py).
     "custom": "Personalizado",
-    "spot_drill": "Centro + furo (spot)",
-    "drill_tap": "Furo + rosca",
-    "drill_peck": "Furo com quebra-cavaco",
-    "drill_ream": "Furar + alargar",
-    "drill_bore": "Furar + mandrilar",
-    "drill_counterbore": "Furar + escarear",
+    "spot_drill": "Ponto de centro (raso, G82)",
+    "drill_tap": "Roscar com macho (G84)",
+    "drill_peck": "Pica-pau (G83)",
+    "drill_ream": "Alargar (G85)",
+    "drill_bore": "Mandrilar (G86/G89)",
+    "drill_counterbore": "Rebaixar com espera (G82)",
 }
 
 POCKET_PATTERNS: dict[str, str] = {
     "offset": "Deslocamento (concêntrico)",
     "spiral": "Espiral",
     "morph": "Morph",
+    "zigzag": "Zigue-zague (vai-e-volta)",
+    "parallel": "Paralelo (um sentido)",
+}
+
+FACE_PATTERNS: dict[str, str] = {
+    "lines": "Linhas (zigue-zague / mão única)",
+    "spiral": "Espiral (concêntrico)",
+}
+
+FACE_STARTS: dict[str, str] = {
+    "outside_in": "Da periferia para o centro",
+    "inside_out": "Do centro para a periferia",
+}
+
+# Ordem dos laços nos padrões concêntricos (deslocamento/espiral/morph).
+POCKET_STARTS: dict[str, str] = {
+    "outside_in": "De fora para dentro",
+    "inside_out": "Do centro para fora",
 }
 
 BOUNDARY_MODES: dict[str, str] = {
@@ -156,13 +186,20 @@ ROUGHING_KINDS = {
 }
 
 DRILL_CYCLES: dict[str, str] = {
-    "drill": "Furar (G81)",
-    "chip_break": "Quebra-cavaco (G73)",
-    "peck": "Pica-pau (G83)",
-    "tap": "Roscar (G84)",
-    "ream": "Alargar (G85)",
-    "bore": "Mandrilar (G86/G89)",
-    "counterbore": "Escarear (G82)",
+    "drill": "Furo direto (G81)",
+    "counterbore": "Furo com espera no fundo / rebaixo (G82)",
+    "chip_break": "Pica-pau com quebra-cavaco (G73)",
+    "peck": "Pica-pau com saída total (G83)",
+    "tap": "Rosquear com macho — rosca direita (G84)",
+    "tap_left": "Rosquear com macho — rosca esquerda (G74)",
+    "ream": "Alargar / mandrilar com saída em avanço (G85)",
+    "bore": "Mandrilar — para o fuso e sai rápido (G86) / com espera (G89)",
+    "fine_bore": "Mandrilamento fino — orienta e afasta antes de sair (G76)",
+}
+
+# Direção do afastamento no mandrilamento fino (G76 / Heidenhain Q214).
+BORE_SHIFT_DIRS: dict[str, str] = {
+    "-X": "−X", "+X": "+X", "-Y": "−Y", "+Y": "+Y",
 }
 
 DRILL_RETURN_PLANES: dict[str, str] = {
@@ -239,6 +276,8 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "stepover_min": 0.0,
         "stepover_max": 0.0,
         "pocket_pattern": "offset",
+        "pocket_start": "outside_in",
+        "pocket_angle": 0.0,
         "stock_to_leave_radial": 0.0,
         "stock_to_leave_axial": 0.0,
         "finish_passes": 1,
@@ -274,6 +313,8 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "pre_drill_depth": 0.0,
         "pass_direction": "x",
         "pass_mode": "zigzag",
+        "face_pattern": "lines",
+        "face_start": "outside_in",
         "pass_angle": 0.0,
         "stock_extension": 2.0,
         "blank_distance": 0.0,
@@ -287,12 +328,19 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "ream_allowance": 0.0,
         "counterbore_diameter": 0.0,
         "counterbore_depth": 0.0,
+        "spot_depth": 0.0,
+        "bore_shift": 0.2,
+        "bore_shift_dir": "-X",
         "peck_depth": 2.0,
         "chip_break_retract": 1.0,
         "drill_tip_through": False,
         "drill_breakthrough": 0.0,
         "bore_diameter": 0.0,
         "bore_pitch": 1.0,
+        "bore_pitch_mode": "pitch",
+        "bore_ramp_angle": 3.0,
+        "bore_direction": "climb",
+        "bore_bottom_pass": True,
         "bore_depth": 0.0,
         "circle_mode": "hole",
         "circle_diameter": 0.0,
@@ -441,10 +489,13 @@ _FLOAT_FIELDS = {
     ("passes", "pre_drill_depth"),
     ("passes", "stepover_min"),
     ("passes", "stepover_max"),
+    ("passes", "pocket_angle"),
     ("passes", "dwell_time"),
     ("passes", "ream_allowance"),
     ("passes", "counterbore_diameter"),
     ("passes", "counterbore_depth"),
+    ("passes", "spot_depth"),
+    ("passes", "bore_shift"),
     ("passes", "pass_angle"),
     ("passes", "stock_extension"),
     ("passes", "blank_distance"),
@@ -452,6 +503,7 @@ _FLOAT_FIELDS = {
     ("passes", "wall_stock"),
     ("passes", "bore_diameter"),
     ("passes", "bore_pitch"),
+    ("passes", "bore_ramp_angle"),
     ("passes", "bore_depth"),
     ("passes", "circle_diameter"),
     ("passes", "circle_offset"),
@@ -665,6 +717,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
         params["cutting"]["material"] = ""
     params["passes"]["multiple_depths"] = bool(params["passes"]["multiple_depths"])
     params["passes"]["drill_tip_through"] = bool(params["passes"].get("drill_tip_through", False))
+    params["passes"]["bore_bottom_pass"] = bool(params["passes"].get("bore_bottom_pass", True))
     for which in ("entry", "exit"):
         raw_point = data.get("linking", {}).get(which) if isinstance(data, dict) and isinstance(data.get("linking"), dict) else None
         default_point = copy.deepcopy(DEFAULT_PARAMETERS["linking"][which])
@@ -679,6 +732,8 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
                         default_point[axis] = value
                 except (TypeError, ValueError):
                     pass
+            if which == "entry" and str(raw_point.get("descent", "")) == "ramp":
+                default_point["descent"] = "ramp"  # ausente = mergulho reto
             if mode == "point" and isinstance(raw_point.get("ref"), (list, tuple)) and len(raw_point["ref"]) == 2:
                 default_point["ref"] = [str(raw_point["ref"][0]), str(raw_point["ref"][1])]
                 if raw_point.get("label"):
@@ -743,8 +798,11 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
     for key, options in (("pass_direction", PASS_DIRECTIONS), ("pass_mode", PASS_MODES),
                          ("depth_order", DEPTH_ORDERS), ("tab_mode", TAB_MODES),
                          ("tab_shape", TAB_SHAPES), ("pocket_pattern", POCKET_PATTERNS),
-                         ("drill_cycle", DRILL_CYCLES), ("drill_order", DRILL_ORDERS),
+                         ("pocket_start", POCKET_STARTS),
+                         ("face_pattern", FACE_PATTERNS), ("face_start", FACE_STARTS),
+                         ("drill_cycle", DRILL_CYCLES), ("bore_shift_dir", BORE_SHIFT_DIRS), ("drill_order", DRILL_ORDERS),
                          ("drill_template", DRILL_TEMPLATES), ("circle_mode", CIRCLE_MODES),
+                         ("bore_pitch_mode", BORE_PITCH_MODES), ("bore_direction", BORE_DIRECTIONS),
                          ("drill_return_plane", DRILL_RETURN_PLANES), ("thread_mode", THREAD_MODES)):
         if params["passes"].get(key) not in options:
             params["passes"][key] = DEFAULT_PARAMETERS["passes"][key]
@@ -960,6 +1018,9 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("O diâmetro do Bore não pode ser negativo.")
     if float(passes.get("bore_pitch", 1.0)) <= 0.0:
         errors.append("O passo helicoidal do Bore precisa ser maior que zero.")
+    if passes.get("bore_pitch_mode", "pitch") == "angle" and not (
+            0.0 < float(passes.get("bore_ramp_angle", 3.0)) < 89.0):
+        errors.append("O ângulo da rampa do Bore precisa estar entre 0 e 89°.")
     if float(passes.get("bore_depth", 0.0)) < 0.0:
         errors.append("A profundidade do Bore não pode ser negativa.")
     if passes.get("circle_mode", "hole") not in CIRCLE_MODES:
@@ -1247,7 +1308,7 @@ def effective_feed_rate(params: dict[str, Any], tool: dict[str, Any] | None = No
 
 def computed_summary(params: dict[str, Any], tool: dict[str, Any] | None = None,
                      stock_context: dict[str, float] | None = None,
-                     *, setup: Any | None = None) -> dict[str, Any]:
+                     *, setup: Any | None = None, kind: str = "") -> dict[str, Any]:
     """Números derivados mostrados no painel (sem gerar trajetória)."""
     ctx = default_stock_context()
     if stock_context:
@@ -1280,7 +1341,11 @@ def computed_summary(params: dict[str, Any], tool: dict[str, Any] | None = None,
             )
         if max_stepdown > 0.0 and flute_length > 0.0 and max_stepdown > flute_length + 1e-9:
             warnings.append("A profundidade por passe é maior que o comprimento de corte da ferramenta.")
-        if (tool.get("type") or "") not in ("flat_end_mill", "bull_nose_end_mill", "ball_end_mill", "chamfer_mill"):
+        mill_types = ("flat_end_mill", "bull_nose_end_mill", "ball_end_mill", "chamfer_mill")
+        if kind == "mill_thread":
+            mill_types = mill_types + ("thread_mill",)
+        # Furação aceita broca/macho/fresa; o diâmetro é conferido no gerador.
+        if kind != "mill_drill" and (tool.get("type") or "") not in mill_types:
             warnings.append(
                 f"O tipo de ferramenta selecionado ({tool_type_label(tool)}) não é uma fresa de fresamento."
             )

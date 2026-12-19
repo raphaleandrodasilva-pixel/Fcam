@@ -88,9 +88,9 @@ class P6Test(unittest.TestCase):
         self.assertTrue(r["ok"], r.get("error"))
         self.assertIn("pre_drill", r)
         pd = r["pre_drill"]
-        # Ponto global (25,22) - origem WCS (32? centro 30/20 + folgas) = WCS
-        self.assertAlmostEqual(pd["x"], 25.0 - self.ctx["origin_x"], places=3)
-        self.assertAlmostEqual(pd["y"], 22.0 - self.ctx["origin_y"], places=3)
+        # O ponto de entrada é gravado no WCS (como no editor e no Contorno).
+        self.assertAlmostEqual(pd["x"], 25.0, places=3)
+        self.assertAlmostEqual(pd["y"], 22.0, places=3)
         self.assertAlmostEqual(pd["bottom"], pd["top"] - 3.0, places=3)
         # E7: pré-furação é uma operação separada de furação com ferramenta própria.
         self.assertTrue(pd.get("separate_operation"), pd)

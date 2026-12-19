@@ -15,7 +15,7 @@ OP_TYPES: dict[str, dict[str, str]] = {
     "mill_drill": {"label": "Furação", "icon": "mill_drill", "family": "milling"},
     "mill_slot": {"label": "Canal", "icon": "mill_slot", "family": "milling"},
     "mill_chamfer_2d": {"label": "Chanfro 2D", "icon": "mill_chamfer", "family": "milling"},
-    "mill_bore": {"label": "Bore (furo)", "icon": "mill_bore", "family": "milling"},
+    "mill_bore": {"label": "Interpolação helicoidal (furo)", "icon": "mill_bore", "family": "milling"},
     "mill_circle": {"label": "Circular", "icon": "mill_circle", "family": "milling"},
     "mill_thread": {"label": "Roscar (fresamento)", "icon": "mill_thread", "family": "milling"},
     "mill_trace": {"label": "Trace", "icon": "mill_trace", "family": "milling"},

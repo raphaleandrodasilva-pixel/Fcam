@@ -348,7 +348,7 @@ def main_editors():
             # Perfis de pós funcionais no Setup (Fanuc nativo + FreeCAD CAM).
             assert edit_setup.post_combo.isEnabled()
             post_ids = [edit_setup.post_combo.itemData(i) for i in range(edit_setup.post_combo.count())]
-            for pid in ("fanuc", "grbl", "linuxcnc", "mach3_mach4", "heidenhain"):
+            for pid in ("fanuc", "grbl", "linuxcnc", "mach3_mach4", "heidenhain_klartext"):
                 assert pid in post_ids, post_ids
             assert "Unidades" in edit_setup.post_info_label.text()
             edit_setup.post_combo.setCurrentIndex(edit_setup.post_combo.findData("grbl"))
@@ -1698,9 +1698,10 @@ def main_p1_live_selection_and_linking_visibility():
                         selection_dialog._poll_live_selection()
                         app.processEvents()
                         assert selection_mini.contours_list.count() == 1
+                        # Cavidade usa a mesma lista com lado Dentro/Fora do Adaptive.
                         assert selection_mini.contours_list.itemWidget(
                             selection_mini.contours_list.item(0)
-                        ) is None
+                        ) is not None
                         selection_mini.accept_btn.click()
                         app.processEvents()
                         assert selection_dialog._contour_refs() == [["Bloco", "Face5"]]
@@ -1756,8 +1757,14 @@ def main_p1_live_selection_and_linking_visibility():
                 od.tabs.setCurrentIndex(4)
                 app.processEvents()
                 assert od.ramp_combo.isVisible()
-                assert not od.helix_diameter_spin.isVisible(), kind
+                # Adaptive usa o diâmetro da hélice na entrada (area.Adaptive2d).
+                assert od.helix_diameter_spin.isVisible() == (kind == "mill_adaptive"), kind
                 assert not od.every_pass_check.isVisible(), kind
+                if kind == "mill_adaptive":
+                    assert not od.ramp_length_spin.isVisible()
+                    assert od.adaptive_ramp_note.isVisible()
+                    assert not od._exit_point_block.isVisible()
+                    assert not od._lead_in_group.isHidden()
                 od.close()
                 app.processEvents()
             # Contorno continua mostrando hélice (campo usado no aviso de hélice).
@@ -1964,7 +1971,8 @@ def main_tolerance_boundary_open_chain():
         for kind, expected, boundary_visible in (
             ("mill_adaptive", 0.035, False),
             ("mill_contour_2d", 0.015, False),
-            ("mill_pocket_2d", 0.035, True),
+            # Lado da área vem de cada contorno (Dentro/Fora); combo oculto.
+            ("mill_pocket_2d", 0.035, False),
         ):
             d = OperationDialog(doc, job, None, initial_kind=kind, family="milling", freecad_gui=None)
             d.show()
