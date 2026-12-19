@@ -4,7 +4,8 @@ Bancada CAM própria para FreeCAD com fluxo por operação no estilo dos CAMs
 modernos: setup, operação, ferramenta, geometria, alturas, passes e ligações
 (lead-in, lead-out, rampa) definidos no mesmo lugar, com prévia imediata.
 Cobre **fresamento 2D/3D, torneamento, fio (erosão), simulação com remoção de
-material, verificação de colisão e pós-processador Fanuc**.
+material, verificação de colisão e pós-processadores Fanuc, Fagor, Heidenhain
+e dialetos GRBL/LinuxCNC/Mach3/Mach4**.
 
 Estado atual: fresamento 2D/3D, furação, torno, fio, simulação e pós estão
 implementados, com testes de núcleo, interface e um cenário 2D de ponta a
@@ -26,14 +27,32 @@ geometria e os movimentos são os mesmos que viram G-code.
 
 ![Adaptive visto de cima: engajamento constante contornando o ressalto](docs/capturas/adaptive_topo.png)
 
-Uma peça programada no FreeCAD com o FCam: faceamento (rosa), Adaptive 2D
-(azul) e Cavidade 2D (verde) na mesma montagem.
+### Peça programada no FCam — capturas do workbench
 
-![Peça programada: facear, Adaptive e Cavidade](docs/capturas/peca_operacoes.png)
+Peça aberta no FreeCAD 26.3 com o workbench **FCam** ativo. O trabalho CAM tem
+o setup com WCS G54 e cinco operações geradas: **Facear 1**, **Adaptive 2D 1**,
+**Cavidade 2D 1**, **Furação 1** e **Interpolação helicoidal (furo) 1**.
 
-Em azul os movimentos de corte, em laranja tracejado os rápidos; no
-contorno (verde) aparecem as passadas em profundidade e na furação (rosa) os
-ciclos nos furos.
+![Workbench FCam com a peça programada, árvore de operações e trajetórias](docs/capturas/peca_fcam_isometrico.png)
+
+Vista isométrica: cortes em azul, rápidos/ligações em laranja e fronteiras em
+rosa; na árvore aparecem o trabalho CAM, o setup, o WCS, as ferramentas e as
+cinco operações programadas.
+
+![Peça programada vista de topo com as trajetórias das operações](docs/capturas/peca_fcam_topo.png)
+
+Vista de topo da mesma peça, mostrando a distribuição das passadas de Facear,
+Adaptive 2D, Cavidade 2D, Furação e Interpolação helicoidal.
+
+![Operação selecionada na árvore com o painel de propriedades do CAM](docs/capturas/peca_fcam_operacoes.png)
+
+Operação selecionada com o painel de propriedades do FCam: parâmetros,
+ferramenta, status, grupo de prévia e dados da trajetória.
+
+![Simulação 3D do percurso no workbench FCam](docs/capturas/peca_fcam_simulacao.png)
+
+Simulação 3D do percurso da operação selecionada, com ferramenta, haste,
+suporte, bruto, peça, player, velocidade e comparação com a peça.
 
 ### Preferências
 
@@ -133,10 +152,12 @@ limitação):
   atravessando bruto restante, haste/suporte contra peça e bruto, lista de
   ocorrências clicável e cancelamento cooperativo.
 - **Pós-processadores por perfil no Setup:** Fanuc nativo (fresamento, torno
-  e fio) e scripts do FreeCAD CAM (GRBL, LinuxCNC, Mach3/Mach4 e Heidenhain)
-  para fresamento; a incompatibilidade de família/unidade/rotação de WCS é
-  bloqueada com mensagem clara. G-code só para operação **Gerada** (recusa
-  Rascunho, Desatualizada ou Erro; no fio incompleto pede confirmação).
+  e fio), Heidenhain e Fagor, além dos dialetos GRBL, LinuxCNC e
+  Mach3/Mach4; gerenciador de pós por tipo de máquina e fabricante, com perfis
+  editáveis, originais de fábrica preservados e restauração. A
+  incompatibilidade de família/unidade/rotação de WCS é bloqueada com mensagem
+  clara; G-code só para operação **Gerada** (recusa Rascunho, Desatualizada ou
+  Erro; no fio incompleto pede confirmação).
 - **WCS manipulável no Setup:** nó `WCS — G5x` na árvore com origem e rotação
   (campos X/Y/Z e alinhar Z à face / X à aresta selecionada), tríade no
   viewport e compensação de peça inclinada no pós Fanuc nativo (arcos são
@@ -180,6 +201,10 @@ limitação):
   **avanço de corte (mm/min) em destaque** com o avanço por dente recalculado
   e a fórmula Vf = fz × Z × n; avanços de entrada, saída, transição, rampa,
   mergulho e retração na mesma aba.
+- **Ilustração animada do parâmetro em foco:** ao editar passes, passo lateral,
+  profundidades, rampa, alturas, furação, ligações ou velocidades, o painel
+  lateral mostra um esquema animado com os valores atuais da operação (estilo
+  NX), mantendo o foco no campo escolhido.
 - **Refrigeração com código M:** Inundação (M08) e Ar comprimido (M07); os
   demais ficam sem código fixo (variam por fabricante).
 - **Chanfro 2D** pela largura do chanfro e afastamento da ponta (geometria
@@ -191,8 +216,10 @@ limitação):
   `area.Adaptive2d` com tolerância mínima configurável e pré-filtro rápido da
   verificação de ligações.
 - **Preferências (Editar → Preferências → FCam):** liga/desliga dos recursos
-  que dependem da interface do FreeCAD e padrões (Adaptive rápido, colisão com
-  ferramenta modelada, velocidade do player).
+  que dependem da interface do FreeCAD (incluindo painel de propriedades só
+  para elementos do CAM), padrões (Adaptive rápido, colisão com ferramenta
+  modelada, velocidade do player), conjunto de ícones automático/claro/escuro
+  e restauração das bibliotecas de ferramentas e pós-processadores de fábrica.
 - **Diagnóstico de compatibilidade** (menu FCam ou Preferências): depois de
   atualizar o FreeCAD, testa motor do Adaptive, OpenCASCADE, painéis, menu,
   seleção, vista 3D e Measure e grava `fcam_diagnostico.txt` com OK/FALHOU.
@@ -303,9 +330,16 @@ fcam/
   wcs_editor.py, wcs_manipulator.py, wcs_overlay.py   WCS e manipulador estilo NX
   user_defaults.py          padrões do usuário (botão ⋮)
   preferences.py            página Editar → Preferências → FCam
+  user_defaults.py, ui_messages.py, factory.py
+                            padrões do usuário, mensagens e restauração
+  property_filter.py        painel de propriedades só para seleção CAM
   diagnostics.py            diagnóstico de compatibilidade com o FreeCAD
   post.py, post_profiles.py, post_validation.py, post_freecad.py, post_dialog.py
                             pós-processadores, perfis e validação
+  post_heidenhain.py        dialeto Heidenhain Klartext
+  post_manager.py           gerenciador de pós por máquina/fabricante
+  factory.py                bibliotecas de fábrica e restauração
+  param_illustration.py     ilustração animada do parâmetro em foco
   tool_preview.py           prévia 3D da ferramenta selecionada na árvore
   mill3d/                   3D (base/drop-cutter, toolpath, OCL opcional)
   lathe/                    torno (geo, toolpath, post)
