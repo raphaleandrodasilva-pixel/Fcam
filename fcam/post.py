@@ -624,6 +624,11 @@ def fanuc_gcode(operation: Any, *, program_number: int | None = None,
             raise PostError(str(exc)) from exc
     if not kind:
         raise PostError("Objeto selecionado não é uma operação CAM.")
+    try:
+        from .op_state import refresh_status as _refresh_status
+        _refresh_status(operation)
+    except Exception:
+        pass
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
     message = str(getattr(operation, "StatusMessage", "") or "")
     if status == "Erro":
@@ -827,6 +832,11 @@ def _operation_section(operation: Any, index: int | None = None, *,
             return wire_section_lines(operation, index=index, unit=unit, strict_links=strict_links)
         except WirePostError as exc:
             raise PostError(str(exc)) from exc
+    try:
+        from .op_state import refresh_status as _refresh_status
+        _refresh_status(operation)
+    except Exception:
+        pass
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
     message = str(getattr(operation, "StatusMessage", "") or "")
     if status == "Erro":

@@ -588,6 +588,8 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         report_progress(92, "Gravando trajetória na operação…")
         operation.ToolpathJson = json.dumps(result, ensure_ascii=False)
         operation.Status = "Gerada"
+        from ..op_state import mark_generated
+        mark_generated(operation, result)
         if kind == "mill_drill":
             msg = f"{result['holes']} furo(s), {len(result['moves'])} movimentos, {result['cut_length']:.1f} mm de furação"
         elif kind == "mill_face":

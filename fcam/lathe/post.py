@@ -83,6 +83,11 @@ def _validate(operation: Any, strict_links: bool = False) -> tuple[str, dict[str
     label = str(getattr(operation, "Label", "Operação") or "Operação")
     if not kind.startswith("lathe_"):
         raise LathePostError(f'"{label}" não é uma operação de torneamento.')
+    try:
+        from ..op_state import refresh_status as _refresh_status
+        _refresh_status(operation)
+    except Exception:
+        pass
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
     message = str(getattr(operation, "StatusMessage", "") or "")
     if getattr(operation, "Suppressed", False):

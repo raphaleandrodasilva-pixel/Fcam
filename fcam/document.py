@@ -681,6 +681,8 @@ class FcamOperation:
         if not hasattr(obj, "PatternOffsetY"):
             obj.addProperty("App::PropertyFloat", "PatternOffsetY", "Fcam", "Deslocamento Y do padrão de operações (mm)")
             obj.PatternOffsetY = 0.0
+        from . import op_state
+        op_state.ensure_state_props(obj)
 
     # Acesso estruturado aos parâmetros e à geometria --------------------
     def get_parameters(self, obj: Any) -> dict[str, Any]:
@@ -1468,7 +1470,8 @@ class FcamOperationViewProvider(_BaseViewProvider):
         if status == "Desatualizada":
             return "status_stale"
         if status == "Gerada":
-            return "status_ok"
+            from .op_state import warning_count
+            return "status_warning" if warning_count(obj) > 0 else "status_ok"
         return operations.op_icon_name(getattr(obj, "Kind", "") if obj is not None else "")
 
     def attach(self, vobj: Any) -> None:
@@ -1499,6 +1502,11 @@ class FcamOperationViewProvider(_BaseViewProvider):
         status = str(getattr(obj, "Status", "Rascunho") or "Rascunho")
         message = str(getattr(obj, "StatusMessage", "") or "")
         text = f"{getattr(obj, 'Label', 'Operação')} — {operations.op_type_label(getattr(obj, 'Kind', ''))} · {status}"
+        if status == "Gerada":
+            from .op_state import warning_count
+            n_warn = warning_count(obj)
+            if n_warn:
+                text += f" com {n_warn} aviso(s)"
         try:
             from .times import estimate_operation_time, format_duration
             est = estimate_operation_time(obj)
@@ -2722,6 +2730,14 @@ class _FcamDocumentCleanupObserver:
 
     def slotFinishRecompute(self, *args: Any) -> None:
         return None
+
+    def slotRecomputedDocument(self, doc: Any, *args: Any) -> None:
+        # Modelo da peça alterado: operações geradas a partir dele ficam desatualizadas.
+        try:
+            from .op_state import refresh_document
+            refresh_document(doc)
+        except Exception:
+            pass
 
 
 def install_document_cleanup_observer() -> None:

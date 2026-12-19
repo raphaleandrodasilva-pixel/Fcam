@@ -1,0 +1,99 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import FreeCAD as App  # noqa: E402
+import Part  # noqa: E402
+
+from fcam import document as camdoc  # noqa: E402
+from fcam import op_state  # noqa: E402
+from fcam import operation_params as opp  # noqa: E402
+from fcam import post  # noqa: E402
+from fcam import toolpath as tpv  # noqa: E402
+from fcam.library import ToolCatalog  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_toolpath import top_edges  # noqa: E402
+
+
+class OperationStateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.doc = App.newDocument("FcamOpStateTest")
+        self.catalog = ToolCatalog(user_path=Path(self.tmp.name) / "user.fctools")
+        self.box = self.doc.addObject("Part::Feature", "Bloco")
+        self.box.Shape = Part.makeBox(60.0, 40.0, 10.0)
+        self.doc.recompute()
+        self.job = camdoc.create_job(self.doc)
+        self.setup = camdoc.add_setup(self.doc, self.job, model=self.box, stock=(64.0, 44.0, 12.0), stock_type="Box")
+        self.setup.StockMode = "RelativeBox"
+        self.setup.StockSideOffset = 2.0
+        self.setup.StockTopOffset = 1.0
+        self.setup.StockBottomOffset = 1.0
+        self.tool = camdoc.add_tool(self.doc, self.catalog.all_tools()[1], self.job, setup=self.setup)
+
+    def tearDown(self):
+        if self.doc.Name in App.listDocuments():
+            App.closeDocument(self.doc.Name)
+        self.tmp.cleanup()
+
+    def _op(self, **passes):
+        params = opp.default_parameters(self.tool.Proxy.get_tool_data(self.tool),
+                                        tpv.stock_context_for_setup(self.setup))
+        params["geometry"]["side"] = "outside"
+        params["passes"].update(passes)
+        op = camdoc.add_operation(self.doc, "mill_contour_2d", job=self.job, setup=self.setup, tool=self.tool,
+                                  parameters=params)
+        refs = [["Bloco", s] for s in top_edges(self.box.Shape, 10.0)]
+        op.Proxy.set_geometry(op, {"contour": {"refs": refs}})
+        return op
+
+    def test_model_change_marks_generated_operation_stale(self):
+        op = self._op()
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertEqual(op.Status, "Gerada")
+        self.assertTrue(op.SourceSignature)
+        self.assertEqual(op_state.refresh_document(self.doc), 0)     # nada mudou
+        self.assertIn("G", post.fanuc_gcode(op))
+        # Recompute sem mudança de forma não desatualiza.
+        self.box.touch()
+        self.doc.recompute()
+        self.assertFalse(op_state.refresh_status(op))
+        self.assertEqual(op.Status, "Gerada")
+        # Modelo alterado (bloco mais alto): operação fica desatualizada.
+        self.box.Shape = Part.makeBox(60.0, 40.0, 15.0)
+        self.doc.recompute()   # o observador do documento confere após o recompute
+        op_state.refresh_document(self.doc)
+        self.assertEqual(op.Status, "Desatualizada")
+        self.assertIn("modelo", op.StatusMessage.lower())
+
+    def test_post_refuses_after_model_change(self):
+        op = self._op()
+        self.assertTrue(tpv.generate_operation(op)["ok"])
+        self.box.Shape = Part.makeBox(70.0, 40.0, 10.0)
+        with self.assertRaises(post.PostError) as cm:
+            post.fanuc_gcode(op)
+        self.assertIn("desatualizada", str(cm.exception).lower())
+
+    def test_warning_count_and_tooltip(self):
+        op = self._op(multiple_depths=True, max_stepdown=60.0)   # > comprimento de corte => W_PARAM
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertTrue(any("[W_PARAM]" in w for w in res["warnings"]), res["warnings"])
+        self.assertEqual(op.WarningCount, len(res["warnings"]))
+        self.assertGreater(op.WarningCount, 0)
+        vp = camdoc.FcamOperationViewProvider()
+        vp.Object = op
+        self.assertEqual(vp._status_icon(), "status_warning")
+        self.assertIn("aviso", vp.getToolTip())
+
+
+if __name__ == "__main__":
+    unittest.main()

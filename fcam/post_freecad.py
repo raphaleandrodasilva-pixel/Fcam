@@ -47,6 +47,11 @@ def _validate_profile_operation(operation: Any, profile: dict[str, Any], *, unit
         )
     if getattr(operation, "Suppressed", False):
         raise _post_error(f'Operação "{label}" está suprimida; reative-a antes de gerar G-code.')
+    try:
+        from .op_state import refresh_status as _refresh_status
+        _refresh_status(operation)
+    except Exception:
+        pass
     status = str(getattr(operation, "Status", "Rascunho") or "Rascunho")
     message = str(getattr(operation, "StatusMessage", "") or "")
     if status == "Erro":
