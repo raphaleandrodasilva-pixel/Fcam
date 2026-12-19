@@ -502,8 +502,7 @@ class Mill3DBaseTest(unittest.TestCase):
             mesh = ramp_mesh()
             self.assertAlmostEqual(m3base.drop_cutter(mesh, m3base.Cutter("ball", 6.0), 0.0, 0.0), 0.354, places=3)
             self.assertAlmostEqual(m3base.drop_cutter(mesh, m3base.Cutter("flat", 6.0), 0.0, 0.0), 1.5, places=3)
-            self.assertIn("OpenCamLib", m3base.missing_ocl_warning())
-            # Aviso visível no resultado da operação 3D quando falta OCL.
+            # Sem OCL: motor próprio (validado) e sem aviso de OpenCamLib.
             params = self._make_pyramid_setup()
             params["passes"].update({"stepover": 4.0, "pass_angle": 0.0, "pass_mode": "zigzag",
                                      "tolerance": 0.05, "stock_3d": 0.0, "multiple_depths": False})
@@ -512,9 +511,9 @@ class Mill3DBaseTest(unittest.TestCase):
                                       tool=self.tool, parameters=params)
             res = tpv.generate_operation(op)
             self.assertTrue(res["ok"], res.get("error"))
-            self.assertEqual(res.get("backend"), "fallback")
-            self.assertTrue(any("OpenCamLib" in w for w in res["warnings"]), res["warnings"])
-            self.assertIn("OpenCamLib", op.StatusMessage)
+            self.assertEqual(res.get("backend"), "fcam")
+            self.assertFalse(any("OpenCamLib" in w for w in res["warnings"]), res["warnings"])
+            self.assertNotIn("OpenCamLib", op.StatusMessage)
         finally:
             m3pkg.HAS_OCL = old_has
             m3pkg.ocl = old_ocl

@@ -512,10 +512,7 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             try:
                 from ..mill3d import base as m3base
                 if not m3base.ocl_available():
-                    warns = list(result.get("warnings", []) or [])
-                    warns.insert(0, m3base.missing_ocl_warning())
-                    result["warnings"] = warns
-                    result["backend"] = "fallback"
+                    result["backend"] = "fcam"   # motor próprio validado: sem aviso
                 else:
                     result["backend"] = "opencamlib"
                     warns = list(result.get("warnings", []) or [])

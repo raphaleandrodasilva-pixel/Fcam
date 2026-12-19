@@ -2182,9 +2182,8 @@ def main_tolerance_boundary_open_chain():
             de9._on_changed()
             app.processEvents()
             tip = de9.warning_label.toolTip()
-            assert "OpenCamLib" in tip and "não validada" in tip, tip
-            assert "máquina do autor" in " ".join(tip.split())
-            assert de9.warning_label.isVisible()
+            # Motor 3D próprio validado: sem aviso de OpenCamLib no painel.
+            assert "OpenCamLib" not in tip, tip
         finally:
             de9.close()
             app.processEvents()

@@ -425,7 +425,7 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
         "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
         "cutter_kind": cutter.kind, "stock_allowance": stock_s,
         "waterline_range": [min_slope, max_slope],
-        "backend": "opencamlib" if used_ocl else "fallback",
+        "backend": "opencamlib" if used_ocl else "fcam",
     }
 
 

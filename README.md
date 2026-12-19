@@ -117,7 +117,8 @@ limitação):
 - **Estratégias 3D:** Desbaste, Paralelo, Contorno 3D (waterline), Horizontal,
   Scallop, Pencil e Sobra 3D; classificação de arestas de canto
   convexas/concavas, metadados de tolerância/suavização; cálculo próprio
-  (drop-cutter/waterline e offsets) e uso de OpenCamLib quando disponível.
+  (drop-cutter/waterline exatos, validados contra geometria analítica);
+  OpenCamLib opcional com `FCAM_USE_OCL=1`.
 - **Torneamento:** Facear, Perfil externo, Mandrilar, Canal, Corte, Rosca
   (G76 externa/interna, multi-entradas, acabamento e passadas vazias) e Furar
   centro; detecção de perfil no modelo, remoção de rebaixos não usináveis com
@@ -228,12 +229,12 @@ limitação):
 
 - **Mapa de alturas 3 eixos não representa rebaixos/undercuts** — limitação
   técnica documentada (não é mais exibida como aviso no painel de simulação).
-- **Rosca no torno usa perfil simplificado na simulação** — aviso no painel de
-  simulação ao abrir uma operação de rosca do torno.
-- **OpenCamLib real não validada** — o cálculo próprio (drop-cutter/waterline
-  3D) é usado como fallback com aviso no painel de operação 3D e na mensagem
-  de status/resultado da operação; mesmo quando a OpenCamLib é detectada, o
-  aviso orienta conferir o percurso e testar na máquina do autor.
+- **Rosca no torno** — simulada com o filete helicoidal em V (passo, entradas e
+  ângulo da operação), na profundidade final do ciclo G76.
+- **OpenCamLib opcional e não validada** — o padrão é o cálculo próprio
+  (drop-cutter/waterline 3D exatos, conferidos em `tests/test_mill3d_exact.py`).
+  A OpenCamLib só é usada com `FCAM_USE_OCL=1` e, nesse caso, aparece um aviso
+  para conferir o percurso. Ela não tem pacote para o Python 3.12 do FreeCAD 1.x.
 
 Outras simplificações conhecidas:
 Rest 2D booleano cobre contorno fechado (Cavidade/Adaptive seguem com seus

@@ -434,8 +434,7 @@ class LatheRemoval(MaterialSimulation):
                  stock_top: float, stock_bottom: float, resolution: float = 1.0,
                  operation_kind: str = ""):
         super().__init__(resolution)
-        if str(operation_kind or "") == "lathe_thread":
-            self.warnings = ["Rosca no torno usa perfil simplificado na simulação."]
+        self.threads: list[dict[str, Any]] = []
         self.cx = float(axis_cx)
         self.cy = float(axis_cy)
         self.face_z = float(face_z)
@@ -458,15 +457,53 @@ class LatheRemoval(MaterialSimulation):
         self.snapshot_stride = 8
 
     def _copy_state(self):
+        threads = [dict(t) for t in getattr(self, "threads", [])]
         if np is not None:
-            return (self.outer.copy(), self.inner.copy(), self.color_ids.copy())
-        return (self.outer[:], self.inner[:], self.color_ids[:])
+            return (self.outer.copy(), self.inner.copy(), self.color_ids.copy(), threads)
+        return (self.outer[:], self.inner[:], self.color_ids[:], threads)
 
     def _restore_state(self, state) -> None:
         if np is not None:
             self.outer = state[0].copy(); self.inner = state[1].copy(); self.color_ids = state[2].copy()
         else:
             self.outer = state[0][:]; self.inner = state[1][:]; self.color_ids = state[2][:]
+        self.threads = [dict(t) for t in (state[3] if len(state) > 3 else [])]
+
+    def _apply_thread(self, meta: dict[str, Any], op_index: int) -> None:
+        """Registra a zona de rosca (o filete é desenhado na malha, em hélice)."""
+        z0, z1 = float(meta.get("z0", 0.0)), float(meta.get("z1", 0.0))
+        for t in self.threads:
+            if abs(t["z0"] - z0) < 1e-6 and abs(t["z1"] - z1) < 1e-6 and t["mode"] == meta.get("mode"):
+                if t["mode"] == "internal":
+                    t["r_cut"] = max(t["r_cut"], float(meta.get("r_cut", 0.0)))
+                else:
+                    t["r_cut"] = min(t["r_cut"], float(meta.get("r_cut", 0.0)))
+                return
+        self.threads.append({"z0": z0, "z1": z1, "r_cut": float(meta.get("r_cut", 0.0)),
+                             "pitch": max(0.05, float(meta.get("pitch", 1.5))),
+                             "starts": max(1, int(meta.get("starts", 1))),
+                             "angle": float(meta.get("angle", 60.0) or 60.0),
+                             "mode": str(meta.get("mode", "external")), "op": int(op_index)})
+        for i in range(self.nz):
+            zl = self.zmin + (self.zmax - self.zmin) * i / max(1, self.nz - 1)
+            if z0 - 1e-9 <= zl <= z1 + 1e-9:
+                self.color_ids[i] = int(op_index)
+
+    def _thread_radius(self, z: float, theta: float, r_out: float, r_in: float) -> tuple[float, float]:
+        """Raios externo/interno com o sulco helicoidal em V das roscas registradas."""
+        for t in self.threads:
+            if not (t["z0"] - 1e-9 <= z <= t["z1"] + 1e-9):
+                continue
+            pitch = t["pitch"]
+            lead = pitch * t["starts"]
+            u = (z - t["z0"] - lead * theta / (2.0 * math.pi)) % pitch
+            s_ax = abs(u - pitch / 2.0)
+            slope = 1.0 / max(1e-6, math.tan(math.radians(t["angle"]) / 2.0))
+            if t["mode"] == "internal":
+                r_in = max(r_in, min(r_out, t["r_cut"] - s_ax * slope))
+            else:
+                r_out = min(r_out, max(r_in, t["r_cut"] + s_ax * slope))
+        return r_out, r_in
 
     def snapshot(self, index: int) -> None:
         self.snapshots[int(index)] = self._copy_state()
@@ -480,6 +517,10 @@ class LatheRemoval(MaterialSimulation):
     def apply_point(self, point: dict[str, Any], context: dict[str, Any], op_index: int = 0) -> None:
         mtype = str(point.get("type", "cut"))
         if mtype in ("rapid", "retract", "dwell"):
+            return
+        if isinstance(point.get("thread"), dict):
+            self._apply_thread(point["thread"], op_index)
+            self.state_version += 1
             return
         tool = context.get("tool") or {}
         kind = str(context.get("operation") and getattr(context["operation"], "Kind", "") or "")
@@ -538,32 +579,44 @@ class LatheRemoval(MaterialSimulation):
 
     def mesh(self, color_transparent: float = 0.25, slice_colors: Any = None):
         verts, tris, colors = [], [], []
-        ntheta = 36
+        threads = list(getattr(self, "threads", []) or [])
+        ntheta = 72 if threads else 36
         nz = self.nz
-        def z_at(i):
-            return self.face_z + self.zmin + (self.zmax - self.zmin) * i / max(1, nz - 1)
+        span = self.zmax - self.zmin
+        rows = [self.zmin + span * i / max(1, nz - 1) for i in range(nz)]
+        for t in threads:   # linhas extras na zona da rosca (filete visível)
+            step = t["pitch"] / 10.0
+            n_extra = min(3000, int(math.ceil((t["z1"] - t["z0"]) / max(1e-6, step))))
+            rows.extend(t["z0"] + (t["z1"] - t["z0"]) * j / max(1, n_extra) for j in range(n_extra + 1))
+        rows = sorted(set(round(z, 6) for z in rows))
+        nrows = len(rows)
         # superfície externa e interna + tampas, em coordenadas globais (eixo Z no centro)
-        for i in range(nz):
-            z = z_at(i)
-            ro = float(self.outer[i]); ri = float(self.inner[i])
+        row_zi = []
+        for z in rows:
+            zi = self._zi(z)
+            row_zi.append(zi)
+            zg = self.face_z + z
+            ro0 = float(self.outer[zi]); ri0 = float(self.inner[zi])
             for k in range(ntheta):
                 a = 2.0 * math.pi * k / ntheta
+                ro, ri = (self._thread_radius(z, a, ro0, ri0) if threads else (ro0, ri0))
                 ca, sa = math.cos(a), math.sin(a)
-                verts.append((self.cx + ro * ca, self.cy + ro * sa, z))  # externa
-                verts.append((self.cx + ri * ca, self.cy + ri * sa, z))  # interna
+                verts.append((self.cx + ro * ca, self.cy + ro * sa, zg))  # externa
+                verts.append((self.cx + ri * ca, self.cy + ri * sa, zg))  # interna
         stride = ntheta * 2
 
         def vid(i, k, inner):
             return i * stride + ((k % ntheta) * 2 + (1 if inner else 0))
 
-        for i in range(nz - 1):
-            if slice_colors is not None and i < len(slice_colors):
+        for i in range(nrows - 1):
+            zi = row_zi[i]
+            if slice_colors is not None and zi < len(slice_colors):
                 try:
-                    col = tuple(float(v) for v in slice_colors[i])
+                    col = tuple(float(v) for v in slice_colors[zi])
                 except Exception:
-                    col = op_color(int(self.color_ids[i]))
+                    col = op_color(int(self.color_ids[zi]))
             else:
-                col = op_color(int(self.color_ids[i]))
+                col = op_color(int(self.color_ids[zi]))
             for k in range(ntheta):
                 # externa
                 a = vid(i, k, False); b = vid(i, k + 1, False)
@@ -576,7 +629,7 @@ class LatheRemoval(MaterialSimulation):
                 tris.append((a, b, c)); tris.append((a, c, d))
                 colors.extend([col, col])
         # tampas superior/inferior (anéis)
-        for i, flip in ((0, True), (nz - 1, False)):
+        for i, flip in ((0, True), (nrows - 1, False)):
             for k in range(ntheta):
                 o0 = vid(i, k, False); o1 = vid(i, k + 1, False)
                 i0 = vid(i, k, True); i1 = vid(i, k + 1, True)

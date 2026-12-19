@@ -106,41 +106,34 @@ def _arc_steps(move: dict[str, Any], previous: dict[str, Any], base_steps: int =
 
 
 def _expand_thread_moves(operation: Any, moves: list[dict[str, Any]], data: dict[str, Any]) -> list[dict[str, Any]]:
-    """Converte thread_pass (G76) em hélices visualizáveis para a simulação."""
+    """Converte thread_pass (G76) no movimento real da ferramenta para a simulação.
+
+    No torno quem gira é a peça: a ferramenta entra até a profundidade final e
+    corre ao longo de Z. Cada ponto leva os dados da rosca (passo, entradas,
+    ângulo) para a remoção desenhar o filete helicoidal.
+    """
     out: list[dict[str, Any]] = []
-    geom_origin = data.get("origin") or [0.0, 0.0, 0.0]
     for mv in moves:
         if str(mv.get("type", "")) != "thread_pass":
             out.append(mv)
             continue
-        pitch = _num(data, "thread_pitch", 1.5)
+        pitch = max(0.05, _num(mv, "thread_pitch", _num(data, "thread_pitch", 1.5)))
         length = _num(data, "thread_length", abs(_num(mv, "z")))
         starts = max(1, int(_num(data, "thread_starts", 1)))
-        mode = str(data.get("thread_mode", "external"))
-        dia = _num(data, "thread_diameter", 10.0)
-        x_final = _num(data, "x_final_diameter", dia)
+        mode = str(mv.get("thread_mode", data.get("thread_mode", "external")) or "external")
+        angle = _num(mv, "thread_angle", 60.0) or 60.0
+        height = _num(mv, "thread_height", 0.6134 * pitch) or 0.6134 * pitch
+        r_cut = _num(mv, "x")
         z_end = _num(mv, "z")
         z_start = z_end + length
-        # Raio externo do perfil: interno na crista (diâmetro nominal), externo no fundo.
-        if mode == "internal":
-            x_radius = dia / 2.0
-        else:
-            x_radius = x_final / 2.0
-        turns = max(1.0 / 36.0, length / max(0.05, pitch))
-        steps = max(8, int(math.ceil(turns * 36)))
-        for start_i in range(starts if not mv.get("spring") else 1):
-            a0 = 2.0 * math.pi * start_i / starts
-            prev = {"type": "rapid", "x": x_radius, "y": 0.0, "z": z_start}
-            for i in range(steps + 1):
-                frac = i / steps
-                ang = a0 + 2.0 * math.pi * turns * frac
-                m = {
-                    "type": "cut", "x": x_radius * math.cos(ang), "y": 0.0,
-                    "z": z_start - length * frac,
-                    "feed": mv.get("feed", pitch),
-                }
-                out.append(m)
-                prev = m
+        meta = {"pitch": pitch, "starts": starts, "angle": angle, "mode": mode,
+                "z0": min(z_start, z_end), "z1": max(z_start, z_end), "r_cut": r_cut, "height": height}
+        out_r = r_cut + 2.0 * height if mode != "internal" else max(0.0, r_cut - 2.0 * height)
+        feed = mv.get("feed", pitch)
+        out.append({"type": "rapid", "x": out_r, "y": 0.0, "z": z_start})
+        out.append({"type": "cut", "x": r_cut, "y": 0.0, "z": z_start, "feed": feed, "thread": meta})
+        out.append({"type": "cut", "x": r_cut, "y": 0.0, "z": z_end, "feed": feed, "thread": meta})
+        out.append({"type": "retract", "x": out_r, "y": 0.0, "z": z_end})
     return out
 
 
@@ -188,7 +181,8 @@ def build_path(operation: Any, moves: list[dict[str, Any]] | None = None,
                 "global": g, "move": mi, "t": t,
                 "type": str(mv.get("type", "cut")), "feed": mv.get("feed"),
             }
-            for extra_key in ("guide_upper", "guide_lower", "top_xy", "bottom_xy", "u", "v", "pass_index", "code"):
+            for extra_key in ("guide_upper", "guide_lower", "top_xy", "bottom_xy", "u", "v", "pass_index", "code",
+                              "thread"):
                 if extra_key in mv:
                     pt_item[extra_key] = mv.get(extra_key)
             points.append(pt_item)

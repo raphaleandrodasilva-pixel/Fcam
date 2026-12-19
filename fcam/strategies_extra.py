@@ -482,34 +482,49 @@ def _tess_triangles(shape: Any, cache: dict[str, Any] | None = None) -> list[dic
     key = "tris"
     if cache is not None and key in cache:
         return cache[key]
+    # Tesselação por face: cada triângulo guarda a face de origem para a normal
+    # exata da superfície (a da malha sai "em degraus" em superfícies curvas).
+    groups: list[tuple[int, list, list]] = []
+    faces = list(getattr(shape, "Faces", []) or [])
     try:
-        verts, facets = shape.tessellate(0.5)
+        if faces:
+            for fi, face in enumerate(faces):
+                fv, ff = face.tessellate(0.5)
+                groups.append((fi, fv, ff))
+        else:
+            fv, ff = shape.tessellate(0.5)
+            groups.append((-1, fv, ff))
     except Exception:
-        return []
-    pts = [(float(v.x), float(v.y), float(v.z)) for v in verts]
+        try:
+            fv, ff = shape.tessellate(0.5)
+            groups = [(-1, fv, ff)]
+        except Exception:
+            return []
     try:
         com = shape.CenterOfMass
         com_xyz = (float(com.x), float(com.y), float(com.z))
     except Exception:
         com_xyz = (0.0, 0.0, 0.0)
     tris: list[dict[str, Any]] = []
-    for facet in facets:
-        if len(facet) < 3:
-            continue
-        for k in range(1, len(facet) - 1):
-            a, b, c = pts[facet[0]], pts[facet[k]], pts[facet[k + 1]]
-            ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
-            vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
-            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-            nl = math.sqrt(nx * nx + ny * ny + nz * nz)
-            if nl <= 1e-14:
+    for face_idx, verts, facets in groups:
+        pts = [(float(v.x), float(v.y), float(v.z)) for v in verts]
+        for facet in facets:
+            if len(facet) < 3:
                 continue
-            nx, ny, nz = nx / nl, ny / nl, nz / nl
-            cx, cy, cz = (a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0
-            if (cx - com_xyz[0]) * nx + (cy - com_xyz[1]) * ny + (cz - com_xyz[2]) * nz < 0.0:
-                nx, ny, nz = -nx, -ny, -nz
-            tris.append({"a": a, "b": b, "c": c, "n": (nx, ny, nz),
-                         "cent": (cx, cy, cz)})
+            for k in range(1, len(facet) - 1):
+                a, b, c = pts[facet[0]], pts[facet[k]], pts[facet[k + 1]]
+                ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+                vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+                nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+                nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+                if nl <= 1e-14:
+                    continue
+                nx, ny, nz = nx / nl, ny / nl, nz / nl
+                cx, cy, cz = (a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0
+                if (cx - com_xyz[0]) * nx + (cy - com_xyz[1]) * ny + (cz - com_xyz[2]) * nz < 0.0:
+                    nx, ny, nz = -nx, -ny, -nz
+                tris.append({"a": a, "b": b, "c": c, "n": (nx, ny, nz),
+                             "cent": (cx, cy, cz), "face": face_idx})
     if cache is not None:
         cache[key] = tris
     return tris
@@ -532,6 +547,33 @@ def _inside_tri_projection(p: tuple[float, float, float], a: tuple[float, float,
     return w0 >= -1e-4 and w1 >= -1e-4 and w2 >= -1e-4
 
 
+def _exact_face_normal(shape: Any, tri: dict[str, Any], point: tuple[float, float, float]
+                       ) -> tuple[float, float, float]:
+    """Normal exata da superfície da face de origem do triângulo (sentido da malha)."""
+    approx = tri["n"]
+    fi = int(tri.get("face", -1))
+    if fi < 0:
+        return approx
+    try:
+        import FreeCAD as App
+        face = shape.Faces[fi]
+        u, v = face.Surface.parameter(App.Vector(*point))
+        nv = face.normalAt(u, v)
+        n = (float(nv.x), float(nv.y), float(nv.z))
+        ln = math.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2)
+        if ln <= 1e-12:
+            return approx
+        n = (n[0] / ln, n[1] / ln, n[2] / ln)
+        if n[0] * approx[0] + n[1] * approx[1] + n[2] * approx[2] < 0.0:
+            n = (-n[0], -n[1], -n[2])
+        # Proteção: se a projeção caiu longe (parâmetro fora da face), fica a da malha.
+        if n[0] * approx[0] + n[1] * approx[1] + n[2] * approx[2] < 0.5:
+            return approx
+        return n
+    except Exception:
+        return approx
+
+
 def _surface_normal_at(shape: Any, point: tuple[float, float, float],
                        cache: dict[str, Any] | None = None) -> tuple[float, float, float]:
     tris = _tess_triangles(shape, cache)
@@ -545,7 +587,7 @@ def _surface_normal_at(shape: Any, point: tuple[float, float, float],
             continue
         d = abs((point[0] - a[0]) * n[0] + (point[1] - a[1]) * n[1] + (point[2] - a[2]) * n[2])
         if best is None or d < best[0]:
-            best = (d, n)
+            best = (d, n, tri)
     if best is None:
         # Fora da projeção de todas as faces: usa a mais próxima apenas se o
         # ponto estiver sobre/pouco acima da superfície; caso contrário, normal Z.
@@ -557,13 +599,13 @@ def _surface_normal_at(shape: Any, point: tuple[float, float, float],
                 n = tri["n"]
                 a = tri["a"]
                 dist = abs((point[0] - a[0]) * n[0] + (point[1] - a[1]) * n[1] + (point[2] - a[2]) * n[2])
-                near = (d2, dist, n)
+                near = (d2, dist, n, tri)
         if near is not None and near[1] <= 0.75:
-            return near[2]
+            return _exact_face_normal(shape, near[3], point)
         return (0.0, 0.0, 1.0)
     if best[0] > 0.75:
         return (0.0, 0.0, 1.0)
-    return best[1]
+    return _exact_face_normal(shape, best[2], point)
 
 
 def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:

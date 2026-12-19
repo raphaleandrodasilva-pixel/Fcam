@@ -229,8 +229,6 @@ class LivePreviewMixin:
                 from ..mill3d import base as m3base
                 if m3base.ocl_available():
                     warnings.append(m3base.opencamlib_unvalidated_warning())
-                else:
-                    warnings.append(m3base.missing_ocl_warning())
             except Exception:
                 pass
 

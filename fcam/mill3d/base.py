@@ -328,16 +328,25 @@ def ocl_probe_state() -> bool | None:
 
 
 def opencamlib_unvalidated_warning() -> str:
-    return ("OpenCamLib real em uso, mas ainda não validada: conferir o percurso e testar na máquina do autor.")
+    return ("OpenCamLib ativada (FCAM_USE_OCL=1) e não validada no FCam: confira o percurso "
+            "no simulador. O cálculo próprio padrão é validado contra geometria exata.")
+
+
+def own_engine_note() -> str:
+    """Informação (não é aviso) sobre o motor 3D padrão."""
+    return ("Cálculo 3D próprio do FCam (drop-cutter e waterline exatos, validados contra "
+            "geometria analítica em tests/test_mill3d_exact.py).")
 
 
 def missing_ocl_warning() -> str:
-    tail = " OpenCamLib real não validada; testar na máquina do autor."
-    if _OCL_PROBE is False:
-        return ("OpenCamLib instalada mas instável/indisponível neste ambiente: usando cálculo próprio "
-                "(fallback) para drop-cutter/waterline 3D." + tail)
-    return ("OpenCamLib não instalada: usando cálculo próprio (fallback) para drop-cutter/waterline 3D."
-            + tail)
+    """Compatibilidade: antes o cálculo próprio era tratado como 'fallback'."""
+    return own_engine_note()
+
+
+def ocl_enabled() -> bool:
+    """A OpenCamLib real só é usada quando pedida (FCAM_USE_OCL=1)."""
+    import os
+    return str(os.environ.get("FCAM_USE_OCL", "") or "").strip() in ("1", "true", "sim", "yes")
 
 
 def _is_real_ocl(ocl_mod: Any) -> bool:
@@ -395,7 +404,7 @@ def ocl_available() -> bool:
         if not (HAS_OCL and ocl is not None):
             return False
         if _is_real_ocl(ocl):
-            return _probe_real_ocl()
+            return ocl_enabled() and _probe_real_ocl()
         # OCL simulada/injetada em testes (sem arquivo nativo) roda em processo.
         return True
     except Exception:

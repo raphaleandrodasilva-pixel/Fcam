@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 import tempfile
@@ -78,7 +79,7 @@ class E9AddonPackageTest(unittest.TestCase):
                     "preferencias_fcam.png", "proposta_painel_simulacao.png"):
             self.assertIn(cap, readme)
             self.assertTrue((root_dir / "docs" / "capturas" / cap).is_file(), cap)
-        for needle in ("rebaixos", "perfil simplificado", "OpenCamLib"):
+        for needle in ("rebaixos", "OpenCamLib"):
             self.assertIn(needle, readme, needle)
 
 
@@ -95,16 +96,12 @@ class E9OnScreenLimitationsTest(unittest.TestCase):
     def test_e9_warnings_texts(self):
         lm = simmat.LatheRemoval(0.0, 0.0, 0.0, 20.0, 0.0, -20.0, resolution=1.0,
                                  operation_kind="lathe_thread")
-        self.assertTrue(any("perfil simplificado" in w for w in lm.warnings), lm.warnings)
-        lm2 = simmat.LatheRemoval(0.0, 0.0, 0.0, 20.0, 0.0, -20.0, resolution=1.0)
-        self.assertFalse(any("perfil simplificado" in w for w in lm2.warnings), lm2.warnings)
-        fallback = m3base.missing_ocl_warning()
-        self.assertIn("OpenCamLib", fallback)
-        self.assertIn("não validada", fallback)
-        self.assertIn("máquina do autor", fallback)
+        self.assertFalse(any("perfil simplificado" in w for w in lm.warnings), lm.warnings)
+        # Motor próprio é o padrão validado (nota, não aviso); a OpenCamLib é opcional.
+        self.assertIn("validados", m3base.own_engine_note())
         ocl_warn = m3base.opencamlib_unvalidated_warning()
+        self.assertIn("OpenCamLib", ocl_warn)
         self.assertIn("não validada", ocl_warn)
-        self.assertIn("máquina do autor", ocl_warn)
 
     def test_e9_thread_simulation_panel_warning(self):
         c1 = Part.makeCylinder(20.0, 30.0, App.Vector(0, 0, -30.0))
@@ -166,8 +163,23 @@ class E9OnScreenLimitationsTest(unittest.TestCase):
             sess.panel = _Panel()
             sess._layout_overlays = lambda: None
             sess._init_material()
-            self.assertIn("perfil simplificado", sess.panel.material_warning_label.text())
-            self.assertTrue(any("perfil simplificado" in w for w in sess._material_warns))
+            # Rosca agora é simulada em hélice (sem aviso de perfil simplificado).
+            self.assertNotIn("perfil simplificado", sess.panel.material_warning_label.text())
+            mat = sess.material
+            sess._update_material(len(sess.points) - 1)
+            self.assertTrue(mat.threads, "zona de rosca não registrada")
+            th = mat.threads[0]
+            # A peça não pode ser "comida" na zona da rosca (antes o raio ia a zero).
+            zmid = (th["z0"] + th["z1"]) / 2.0
+            self.assertGreater(mat.outer_at(zmid), th["r_cut"])
+            verts, _tris, _cols = mat.mesh()
+            radii = [math.hypot(v[0] - mat.cx, v[1] - mat.cy) for v in verts[0::2]
+                     if th["z0"] + 1.0 < v[2] - mat.face_z < th["z1"] - 1.0]
+            self.assertTrue(radii)
+            self.assertAlmostEqual(min(radii), th["r_cut"], delta=0.05)    # fundo do filete
+            crest = min(mat.outer_at(zmid), th["r_cut"] + (th["pitch"] / 2.0)
+                        / math.tan(math.radians(th["angle"]) / 2.0))
+            self.assertAlmostEqual(max(radii), crest, delta=0.05)  # crista do V
         finally:
             try:
                 sess.close()
