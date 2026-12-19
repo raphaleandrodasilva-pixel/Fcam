@@ -675,6 +675,11 @@ def show_ribbon() -> Any | None:
     except Exception:
         pass
     _RIBBON["active"] = True
+    try:
+        from . import property_filter
+        property_filter.activate()
+    except Exception:
+        pass
     _hide_tasks_dock()
     try:
         QtCore.QTimer.singleShot(0, _hide_tasks_dock)
@@ -702,6 +707,11 @@ def finalize_ribbon() -> None:
 
 
 def hide_ribbon(*, restore_tasks: bool = True) -> None:
+    try:
+        from . import property_filter
+        property_filter.deactivate()
+    except Exception:
+        pass
     toolbar = _RIBBON.get("toolbar")
     if toolbar is not None:
         try:

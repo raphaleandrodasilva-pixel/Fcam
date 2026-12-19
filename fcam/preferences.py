@@ -23,6 +23,9 @@ BOOL_PREFS: dict[str, tuple[bool, str, str]] = {
                               "No modo overlay o FreeCAD mostra o painel de baixo junto com o painel de tarefas."),
     "VerifySelectableTool": (True, "Verificar posição: ferramenta selecionável (medir) e ímã de arestas",
                              "A ferramenta vira sólidos temporários no documento para medir com o Measure."),
+    "CamOnlyProperties": (True, "Painel de propriedades só para elementos do CAM",
+                          "Na bancada FCam, clicar na peça não mostra as propriedades do Part Design; "
+                          "o painel aparece ao selecionar trabalho, setup, ferramenta, operação ou caminho."),
     "AdaptiveFast": (True, "Adaptive rápido (tolerância mínima 0,05 mm no motor)",
                      "Desligado usa a tolerância da operação sem limite: mais preciso e bem mais lento."),
     "CollisionToolModel": (True, "Novas operações: colisão com a ferramenta modelada",
@@ -171,6 +174,12 @@ class FcamPreferencePage:
             set_bool(key, cb.isChecked())
         for key, sp in self._spins.items():
             set_float(key, sp.value())
+        try:
+            from . import property_filter, ribbon
+            if ribbon._RIBBON.get("active"):
+                property_filter.activate()
+        except Exception:
+            pass
         old_set = _grp().GetString("IconSet", "auto")
         new_set = str(self._icon_combo.currentData() or "auto")
         _grp().SetString("IconSet", new_set)
