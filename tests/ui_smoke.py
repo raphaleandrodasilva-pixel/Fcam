@@ -548,6 +548,23 @@ def main_editors():
             edit_op = OperationDialog(doc, job, operation)
             edit_op.show()
             app.processEvents()
+            # P5: todo campo da tabela de destaque existe no editor e o destaque funciona.
+            from fcam.opeditor.field_map import FIELD_WIDGETS
+            missing = [f"{k}->{v}" for k, v in FIELD_WIDGETS.items() if getattr(edit_op, v, None) is None]
+            assert not missing, missing
+            _p = edit_op._collect_params()
+            _p["passes"]["stepover"] = -1.0
+            _errs = opp.validate_parameters(_p, edit_op._get_tool_data(), edit_op._stock_context())
+            _errs.insert(0, "Mensagem sem campo")
+            assert _errs.fields[0] == "" and "passes.stepover" in _errs.fields
+            _first = edit_op._show_field_issues(_errs, None)
+            assert _first is edit_op.stepover_spin
+            assert "#D92D20" in edit_op.stepover_spin.styleSheet()
+            assert edit_op.stepover_spin.toolTip().startswith("Erro:")
+            assert edit_op.tabs.widget(edit_op.tabs.currentIndex()).isAncestorOf(edit_op.stepover_spin)
+            edit_op.stepover_spin.setValue(edit_op.stepover_spin.value() + 1.0)   # editar limpa o destaque
+            assert "#D92D20" not in edit_op.stepover_spin.styleSheet()
+            edit_op._clear_field_issues()
             assert not edit_op.kind_combo.isEnabled()
             assert edit_op.name_edit.text() == "Contorno externo"
             assert edit_op.rpm_spin.value() == 6000
@@ -2357,6 +2374,58 @@ def main_tolerance_boundary_open_chain():
         tmp.cleanup()
 
 
+def main_machine_manager():
+    """P3: janela de máquinas grava/relê um arquivo isolado (não toca o do usuário)."""
+    import json as _json
+    from pathlib import Path as _Path
+    from fcam.machine_manager import MachineManagerDialog
+    tmp = tempfile.TemporaryDirectory()
+    try:
+        path = _Path(tmp.name) / "machines.json"
+        dlg = MachineManagerDialog(None, path=path)
+        assert dlg.list.count() == 0 and not dlg.form_box.isEnabled()
+        dlg._add()
+        dlg.name_edit.setText("VMC Teste")
+        dlg.travel["X"][0].setValue(-300.0)
+        dlg.travel["X"][1].setValue(300.0)
+        dlg.rpm_spin.setValue(9000)
+        dlg.capacity_spin.setValue(24)
+        dlg.wcs_edit.setText("G54, G55")
+        dlg.axes_spin.setValue(4)
+        dlg.rotary_edit.setText("A -110 110")
+        dlg._duplicate()
+        assert dlg.list.count() == 2
+        dlg._save()
+        data = _json.loads(path.read_text(encoding="utf-8"))
+        assert [m["name"] for m in data] == ["VMC Teste", "VMC Teste (cópia)"], data
+        assert data[0]["travel"]["X"] == [-300.0, 300.0] and data[0]["max_rpm"] == 9000
+        assert data[0]["rotary"] == {"A": [-110.0, 110.0]} and data[0]["wcs"] == ["G54", "G55"]
+        assert data[1]["id"] != data[0]["id"]
+        dlg2 = MachineManagerDialog(None, path=path)
+        assert dlg2.list.count() == 2 and dlg2.name_edit.text() == "VMC Teste"
+        dlg2.name_edit.setText("")          # nome vazio não salva
+        dlg2._save()
+        assert "nome" in dlg2.error_label.text().lower()
+        dlg2._delete()
+        assert dlg2.list.count() == 1
+        dlg.close(); dlg2.close()
+    finally:
+        tmp.cleanup()
+    # P4: diálogo de sugestão de dados de corte.
+    from fcam.tool_editor import CuttingSuggestionDialog
+    from fcam import models as _models
+    t = _models.normalize_tool(dict(_models.empty_tool("flat_end_mill"), diameter=10.0, flutes=4, flute_length=25.0))
+    sd = CuttingSuggestionDialog(t)
+    sd.material_combo.setCurrentIndex(sd.material_combo.findData("mild_steel"))
+    sd.pass_combo.setCurrentIndex(sd.pass_combo.findData("rough"))
+    assert "5730 rpm" in sd.result_label.text(), sd.result_label.text()
+    sd.max_rpm_spin.setValue(4000)
+    assert "4000 rpm" in sd.result_label.text() and "limitada" in sd.result_label.text()
+    sd._accept()
+    assert sd.row["material"] == "mild_steel" and sd.row["rpm"] == 4000, sd.row
+    sd.close()
+
+
 try:
     _stages = [
         ("main", main),
@@ -2369,6 +2438,7 @@ try:
         ("main_sim_panel_layout", main_sim_panel_layout),
         ("main_e3_live_preview", main_e3_live_preview),
         ("main_tolerance_boundary_open_chain", main_tolerance_boundary_open_chain),
+        ("main_machine_manager", main_machine_manager),
     ]
     for _name, _fn in _stages:
         _t0 = time.perf_counter()

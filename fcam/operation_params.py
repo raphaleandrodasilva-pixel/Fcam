@@ -938,8 +938,21 @@ class IssueList(list):
         self.fields: list[str] = [""] * len(self)
 
     def add(self, field: str, message: str) -> None:
-        self.append(message)
+        super().append(message)
         self.fields.append(str(field or ""))
+
+    # Mensagens acrescentadas sem campo mantêm ``fields`` alinhado à lista.
+    def append(self, message: Any) -> None:
+        self.add("", message)
+
+    def insert(self, index: int, message: Any) -> None:
+        super().insert(index, message)
+        self.fields.insert(index, "")
+
+    def extend(self, messages: Any) -> None:
+        fields = list(getattr(messages, "fields", []) or [])
+        for i, m in enumerate(list(messages)):
+            self.add(fields[i] if i < len(fields) else "", m)
 
     def by_field(self) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}

@@ -81,10 +81,11 @@ from .opeditor.live_preview import LivePreviewMixin
 from .opeditor.geometry_lists import GeometryListsMixin
 from .opeditor.actions import ActionsMixin
 from .opeditor.live_selection import LiveSelectionMixin
+from .opeditor.field_issues import FieldIssuesMixin
 from .opeditor.extra_groups import ExtraGroupsMixin
 
 
-class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadCollectMixin, ToolSpeedsMixin, LivePreviewMixin, GeometryListsMixin, ActionsMixin, LiveSelectionMixin, ExtraGroupsMixin, QtWidgets.QDialog):
+class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadCollectMixin, ToolSpeedsMixin, LivePreviewMixin, GeometryListsMixin, ActionsMixin, LiveSelectionMixin, ExtraGroupsMixin, FieldIssuesMixin, QtWidgets.QDialog):
     """Cria ou edita uma operação de fresamento com prévia e validação ao vivo."""
 
     def __init__(self, doc: Any, job: Any, operation: Any | None = None, *,
@@ -727,8 +728,14 @@ class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadColle
             else:
                 self._geometry["diameter_min"] = float(self.diameter_min_spin.value())
                 self._geometry["diameter_max"] = float(self.diameter_max_spin.value())
+        param_errors = errors
+        try:
+            param_warns = op.parameter_warnings(params, tool_data, ctx, kind=kind, setup=self._get_setup())
+        except Exception:
+            param_warns = []
+        self._show_field_issues(param_errors, param_warns)
         if errors:
-            self._set_status("Corrija os erros antes de salvar.", "error")
+            self._set_status("Corrija os erros antes de salvar (campos destacados em vermelho).", "error")
             _uimsg.warning(
                 self, "Não foi possível salvar a operação",
                 "Corrija os pontos abaixo:\n\n" + "\n".join(f"• {msg}" for msg in errors),
