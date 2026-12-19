@@ -14,6 +14,8 @@ configurada é mantida (ou o pós bloqueia, conforme a opção ``strict``).
 
 from __future__ import annotations
 
+from . import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -184,7 +186,7 @@ def _tool_rise(tool: dict[str, Any] | None, d: float) -> float:
     corner = max(0.0, min(r, _num(tool.get("corner_radius", 0.0))))
     if kind == "ball_end_mill":
         return r - math.sqrt(max(0.0, r * r - d * d))
-    if kind == "bull_nose_end_mill" and corner > 1e-9:
+    if kind == "bull_nose_end_mill" and corner > _tol.EPS:
         flat = r - corner
         if d <= flat:
             return 0.0
@@ -192,7 +194,7 @@ def _tool_rise(tool: dict[str, Any] | None, d: float) -> float:
         return corner - math.sqrt(max(0.0, corner * corner - dd * dd))
     if kind in ("drill", "lathe_center_drill"):
         ang = max(10.0, min(170.0, _num(tool.get("tip_angle", 118.0))))
-        cone_h = r / max(1e-6, math.tan(math.radians(ang / 2.0)))
+        cone_h = r / max(_tol.POINT, math.tan(math.radians(ang / 2.0)))
         return cone_h * (d / r)
     return 0.0
 
@@ -234,9 +236,9 @@ def _height_collision(mat: Any, gx: float, gy: float, radius: float, z_limit: fl
             dy = yv[:, None] - gy
             d = np.sqrt(dx * dx + dy * dy)
             h = np.asarray(heights[iy0:iy1 + 1, ix0:ix1 + 1], dtype=float)
-            mask = (d <= radius_eff + 1e-9) & np.isfinite(h)
+            mask = (d <= radius_eff + _tol.EPS) & np.isfinite(h)
             zmin = float(getattr(mat, "zmin", -1e18))
-            mask &= (h > zmin + 1e-6)
+            mask &= (h > zmin + _tol.POINT)
             if not bool(mask.any()):
                 return False
             kind = str((tool or {}).get("type", "flat_end_mill") or "flat_end_mill")
@@ -255,7 +257,7 @@ def _height_collision(mat: Any, gx: float, gy: float, radius: float, z_limit: fl
             elif kind in ("drill", "lathe_center_drill"):
                 rr = max(0.05, _num(tool.get("diameter", 0.0)) / 2.0)
                 ang = max(10.0, min(170.0, _num(tool.get("tip_angle", 118.0))))
-                cone_h = rr / max(1e-6, math.tan(math.radians(ang / 2.0)))
+                cone_h = rr / max(_tol.POINT, math.tan(math.radians(ang / 2.0)))
                 rise = cone_h * (np.minimum(d, rr) / rr)
             else:
                 rise = 0.0
@@ -267,13 +269,13 @@ def _height_collision(mat: Any, gx: float, gy: float, radius: float, z_limit: fl
             for ix in range(ix0, ix1 + 1):
                 cx = float(xs[ix])
                 d = math.hypot(cx - gx, cy - gy)
-                if d > radius_eff + 1e-9:
+                if d > radius_eff + _tol.EPS:
                     continue
                 h = row[ix]
                 if h is None:
                     continue
                 h = float(h)
-                if h <= float(getattr(mat, "zmin", -1e18)) + 1e-6:
+                if h <= float(getattr(mat, "zmin", -1e18)) + _tol.POINT:
                     continue
                 rise = _tool_rise(tool, d)
                 if math.isfinite(rise) and h > float(z_limit) + rise + 0.05:
@@ -298,7 +300,7 @@ def _height_collision(mat: Any, gx: float, gy: float, radius: float, z_limit: fl
             if h is None:
                 continue
             h = float(h)
-            if h <= float(getattr(mat, "zmin", -1e18)) + 1e-6:
+            if h <= float(getattr(mat, "zmin", -1e18)) + _tol.POINT:
                 continue
             d = math.hypot(sx - gx, sy - gy)
             rise = _tool_rise(tool, d)
@@ -360,7 +362,7 @@ class _PartEnvelope:
             l1 = ((B[1] - C[1]) * (gx - C[0]) + (C[0] - B[0]) * (gy - C[1])) / den
             l2 = ((C[1] - A[1]) * (gx - C[0]) + (A[0] - C[0]) * (gy - C[1])) / den
             l3 = 1.0 - l1 - l2
-            m = (l1 >= -1e-9) & (l2 >= -1e-9) & (l3 >= -1e-9)
+            m = (l1 >= -_tol.EPS) & (l2 >= -_tol.EPS) & (l3 >= -_tol.EPS)
             if m.any():
                 z = l1 * A[2] + l2 * B[2] + l3 * C[2]
                 sub = h[j0:j1 + 1, i0:i1 + 1]
@@ -431,7 +433,7 @@ def _upper_components(tool: dict[str, Any], holder: dict[str, Any] | None) -> li
         out.append(("neck", neck_d / 2.0, top))
         top += neck_l
     shank_d = _num(tool.get("shank_diameter", 0.0))
-    if shank_d > 0.0 and overall > top + 1e-6:
+    if shank_d > 0.0 and overall > top + _tol.POINT:
         out.append(("shank", shank_d / 2.0, top))
     hd = holder or tool.get("holder") or {}
     if _num(hd.get("diameter", 0.0)) > 0.0 and _num(hd.get("length", 0.0)) > 0.0:
@@ -525,7 +527,7 @@ def _check_milling_sample(tool: dict[str, Any], mat: Any, part_shape: Any,
             may_touch = not (
                 gx + reach < pb.XMin or gx - reach > pb.XMax or
                 gy + reach < pb.YMin or gy - reach > pb.YMax or
-                gz + top < pb.ZMin or gz > pb.ZMax + 1e-6
+                gz + top < pb.ZMin or gz > pb.ZMax + _tol.POINT
             )
             if may_touch and part_env is not None and part_env.clear_below(gx, gy, reach, gz):
                 may_touch = False
@@ -576,7 +578,7 @@ def _check_turning_sample(tool: dict[str, Any], mat: Any, part_shape: Any,
     _ = simcol, part_shape, gx, gy, gz
     if mat is not None and hasattr(mat, "profile_at"):
         try:
-            if wz > float(getattr(mat, "zmax", 1e18)) + 1e-6 or wz < float(getattr(mat, "zmin", -1e18)) - 1e-6:
+            if wz > float(getattr(mat, "zmax", 1e18)) + _tol.POINT or wz < float(getattr(mat, "zmin", -1e18)) - _tol.POINT:
                 return hits
             ri, ro = mat.profile_at(wz)
             if ro > 0.0 and wx < ro - 0.05 and wx > ri + 0.05:
@@ -701,7 +703,7 @@ def verify_links(operation: Any, data: dict[str, Any] | None = None) -> dict[str
         reason_global = "família fio não possui remoção de material modelada"
     elif not part_ok:
         reason_global = "geometria da peça ausente"
-    elif pat_offset > 1e-9:
+    elif pat_offset > _tol.EPS:
         reason_global = "padrão deslocado não transforma o modelo/estoque; verificação geométrica não aplicável"
     elif tool is None:
         reason_global = "dados de ferramenta ausentes"

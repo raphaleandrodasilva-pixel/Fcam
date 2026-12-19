@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import copy
 import json
 import math
@@ -59,7 +61,7 @@ def _apply_3d_rest_option(operation: Any, result: dict[str, Any], params: dict[s
         prev_d = float(passes.get("rest_tool_diameter", 0.0) or 0.0)
     except (TypeError, ValueError):
         prev_d = 0.0
-    if dia <= 0.0 or prev_d <= dia + 1e-6:
+    if dia <= 0.0 or prev_d <= dia + _tol.POINT:
         return result
     try:
         from ..mill3d import toolpath as tp3
@@ -139,10 +141,10 @@ def _demote_unsafe_stay_down(operation: Any, result: dict[str, Any], params: dic
             continue
         prev = out[-1]
         last = run[-1]
-        if float(prev.get("z", 0.0)) < retract - 1e-9:
+        if float(prev.get("z", 0.0)) < retract - _tol.EPS:
             out.append(_mv("retract", float(prev["x"]), float(prev["y"]), retract))
         out.append(_mv("rapid", float(last["x"]), float(last["y"]), max(retract, float(prev.get("z", 0.0)))))
-        if float(last.get("z", 0.0)) < retract - 1e-9:
+        if float(last.get("z", 0.0)) < retract - _tol.EPS:
             out.append(_mv("plunge", float(last["x"]), float(last["y"]), float(last["z"])))
         demoted += 1
         i = j + 1
@@ -202,7 +204,7 @@ def _apply_link_policy(operation: Any, result: dict[str, Any], params: dict[str,
         return _finalize(result, applied=False, reason="prévia: ligações não verificadas")
     if policy not in ("minimal", "shortest"):
         return _finalize(result, applied=False, reason="política completa (altura de retração configurada)")
-    if safe <= 1e-9:
+    if safe <= _tol.EPS:
         return _finalize(result, applied=False, reason="distância de segurança zero; retração completa mantida")
     moves = list(result.get("moves") or [])
     if not moves:
@@ -310,7 +312,7 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
         out_size = max(0.0, float(linking.get("lead_out_size", 0.0) or 0.0)) if out_type != "none" else 0.0
     except (TypeError, ValueError):
         return result
-    if in_size <= 1e-9 and out_size <= 1e-9:
+    if in_size <= _tol.EPS and out_size <= _tol.EPS:
         return result
     moves = list(result.get("moves") or [])
     if not moves:
@@ -370,12 +372,12 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                 dy = float(p1.get("y", 0.0)) - float(p0.get("y", 0.0))
                 L = math.hypot(dx, dy)
                 prev = out[-1]
-                if L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract") and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5:
+                if L > _tol.EPS and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract") and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5:
                     ux, uy = dx / L, dy / L
                     ax = float(p0.get("x", 0.0)) - ux * in_size
                     ay = float(p0.get("y", 0.0)) - uy * in_size
                 lead_mv = None
-                if (in_type == "arc" and L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
+                if (in_type == "arc" and L > _tol.EPS and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
                         and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5):
                     pxy = (float(p0.get("x", 0.0)), float(p0.get("y", 0.0)))
                     for left in (True, False):  # lado livre de Check/Avoid/Trim
@@ -385,7 +387,7 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                             lead_mv = {"type": "lead_in", "x": round(pxy[0], 4), "y": round(pxy[1], 4),
                                        "z": float(p0.get("z", 0.0)), "arc": ak, "i": round(ai, 4), "j": round(aj, 4)}
                             break
-                if lead_mv is None and (L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
+                if lead_mv is None and (L > _tol.EPS and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
                         and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5
                         and seg_ok(ax, ay, float(p0.get("x", 0.0)), float(p0.get("y", 0.0)),
                                    float(p0.get("z", 0.0)))):
@@ -403,12 +405,12 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                     dx = float(b.get("x", 0.0)) - float(a.get("x", 0.0))
                     dy = float(b.get("y", 0.0)) - float(a.get("y", 0.0))
                     L = math.hypot(dx, dy)
-                    if L > 1e-9:
+                    if L > _tol.EPS:
                         ux, uy = dx / L, dy / L
                         ex = float(b.get("x", 0.0)) + ux * out_size
                         ey = float(b.get("y", 0.0)) + uy * out_size
                     out_mv = None
-                    if L > 1e-9 and out_type == "arc":
+                    if L > _tol.EPS and out_type == "arc":
                         bxy = (float(b.get("x", 0.0)), float(b.get("y", 0.0)))
                         for left in (True, False):
                             _s, en, ai, aj, ak = _tangent_lead_arc(bxy, (ux, uy), out_size, out_sweep, left, False)
@@ -416,7 +418,7 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                                 out_mv = {"type": "lead_out", "x": round(en[0], 4), "y": round(en[1], 4),
                                           "z": float(b.get("z", 0.0)), "arc": ak, "i": round(ai, 4), "j": round(aj, 4)}
                                 break
-                    if out_mv is None and L > 1e-9 and seg_ok(float(b.get("x", 0.0)), float(b.get("y", 0.0)), ex, ey,
+                    if out_mv is None and L > _tol.EPS and seg_ok(float(b.get("x", 0.0)), float(b.get("y", 0.0)), ex, ey,
                                                               float(b.get("z", 0.0))):
                         out_mv = {"type": "lead_out", "x": round(ex, 4), "y": round(ey, 4), "z": float(b.get("z", 0.0))}
                     if out_mv is not None:

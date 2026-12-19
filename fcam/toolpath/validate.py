@@ -10,6 +10,8 @@ ficam registrados no resultado.
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -334,7 +336,7 @@ def check_part_gouge(operation: Any, moves: list[dict[str, Any]], tool: dict[str
     for idx, x, y, z in _sample_cut_points(moves, max(0.2, d / 4.0), GOUGE_MAX_SAMPLES):
         zmin = m3.drop_cutter(mesh, cutter, x, y)
         depth = zmin - z
-        if depth > slack and depth > worst + 1e-6:
+        if depth > slack and depth > worst + _tol.POINT:
             worst = depth
             issues = [_issue(severity_code, "error" if severity_code == E_GOUGE else "warning",
                              idx, (x, y, z), depth=depth, x=x, y=y, z=z,

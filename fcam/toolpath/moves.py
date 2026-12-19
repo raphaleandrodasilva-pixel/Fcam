@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -17,8 +19,8 @@ def _mv(type_: str, x: float, y: float, z: float) -> dict[str, Any]:
 def _add_rapid(moves: list[dict[str, Any]], x: float, y: float, z: float) -> None:
     if moves:
         last = moves[-1]
-        if (last["type"] == "rapid" and abs(last["x"] - x) < 1e-4 and
-                abs(last["y"] - y) < 1e-4 and abs(last["z"] - z) < 1e-4):
+        if (last["type"] == "rapid" and abs(last["x"] - x) < _tol.LINEAR and
+                abs(last["y"] - y) < _tol.LINEAR and abs(last["z"] - z) < _tol.LINEAR):
             return
     moves.append(_mv("rapid", x, y, z))
 
@@ -60,7 +62,7 @@ def _path_segments(points: list[tuple[float, float]], closed: bool) -> list[tupl
         a = points[i]
         b = points[(i + 1) % n]
         length = math.hypot(b[0] - a[0], b[1] - a[1])
-        if length > 1e-9:
+        if length > _tol.EPS:
             segs.append((a, b, length))
     return segs
 
@@ -76,7 +78,7 @@ def _path_between(points: list[tuple[float, float]], closed: bool, start_dist: f
     if not segs:
         return list(points[:1])
     total = sum(seg[2] for seg in segs)
-    if total <= 1e-9:
+    if total <= _tol.EPS:
         return [points[0]]
     if closed:
         start_dist = start_dist % total
@@ -101,7 +103,7 @@ def _path_between(points: list[tuple[float, float]], closed: bool, start_dist: f
         return [(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)]
     remaining = span
     guard = 0
-    while remaining > 1e-9 and guard < len(segs) * 4 + 10:
+    while remaining > _tol.EPS and guard < len(segs) * 4 + 10:
         guard += 1
         a, b, length = segs[seg_idx]
         avail = max(0.0, length - offset)
@@ -114,7 +116,7 @@ def _path_between(points: list[tuple[float, float]], closed: bool, start_dist: f
         if not pts or math.hypot(end_pt[0] - pts[-1][0], end_pt[1] - pts[-1][1]) > 1e-7:
             pts.append(end_pt)
         remaining -= take
-        if remaining <= 1e-9:
+        if remaining <= _tol.EPS:
             break
         seg_idx += 1
         if seg_idx >= len(segs):
@@ -127,7 +129,7 @@ def _path_between(points: list[tuple[float, float]], closed: bool, start_dist: f
 
 def _ramp_distance(drop: float, angle_deg: float, path_len: float, closed: bool) -> float:
     ang = math.radians(max(0.2, min(45.0, angle_deg)))
-    dist = drop / max(math.tan(ang), 1e-6)
+    dist = drop / max(math.tan(ang), _tol.POINT)
     max_span = path_len * (0.5 if closed else 0.85)
     return max(0.2, min(dist, max_span))
 
@@ -152,13 +154,13 @@ def _append_path_ramp(moves: list[dict[str, Any]], path: list[tuple[float, float
     Devolve (x_fim, y_fim, x_anterior, y_anterior, comprimento_cortado, dist_fim).
     """
     total = _path_total_length(path, closed)
-    if total <= 1e-9:
+    if total <= _tol.EPS:
         return path[0][0], path[0][1], path[0][0], path[0][1], 0.0, 0.0
     drop = z_from - z
     cut_len = 0.0
     last_xy = path[0]
     prev_xy = path[0]
-    if drop <= 1e-9:
+    if drop <= _tol.EPS:
         ramp_span = 0.0
     elif ramp_type == "none":
         ramp_span = 0.0
@@ -170,7 +172,7 @@ def _append_path_ramp(moves: list[dict[str, Any]], path: list[tuple[float, float
         else:
             ramp_span = _ramp_distance(drop, angle, total, closed)
     # pontos da rampa (amostrados ao longo do percurso para descida gradual)
-    if ramp_span > 1e-9:
+    if ramp_span > _tol.EPS:
         raw_pts = _path_between(path, closed, start_dist, ramp_span)
         if len(raw_pts) >= 2:
             cum = [0.0]
@@ -196,7 +198,7 @@ def _append_path_ramp(moves: list[dict[str, Any]], path: list[tuple[float, float
                     t = max(0.0, min(1.0, (target - cum[j - 1]) / (cum[j] - cum[j - 1])))
                     pt = (raw_pts[j - 1][0] + (raw_pts[j][0] - raw_pts[j - 1][0]) * t,
                           raw_pts[j - 1][1] + (raw_pts[j][1] - raw_pts[j - 1][1]) * t)
-                if rpts and math.hypot(pt[0] - rpts[-1][0], pt[1] - rpts[-1][1]) < 1e-9 and target > 1e-12:
+                if rpts and math.hypot(pt[0] - rpts[-1][0], pt[1] - rpts[-1][1]) < _tol.EPS and target > 1e-12:
                     rdist[-1] = target
                     continue
                 rpts.append(pt)
@@ -224,11 +226,11 @@ def _append_path_ramp(moves: list[dict[str, Any]], path: list[tuple[float, float
         cut_span = total
     else:
         cut_span = max(0.0, total - cut_start)
-    if cut_span > 1e-9:
+    if cut_span > _tol.EPS:
         cpts = _path_between(path, closed, cut_start, cut_span)
         # se não houve rampa, garante primeiro ponto no início do percurso
         for idx, (qx, qy) in enumerate(cpts):
-            if idx == 0 and ramp_span > 1e-9:
+            if idx == 0 and ramp_span > _tol.EPS:
                 continue
             _add_move(moves, "cut", qx, qy, z)
             if idx > 0:
@@ -239,14 +241,14 @@ def _append_path_ramp(moves: list[dict[str, Any]], path: list[tuple[float, float
             last_xy = cpts[0]
     end_dist = (start_dist + ramp_span + (total if closed else max(0.0, total - start_dist - ramp_span)))
     if closed:
-        end_dist = end_dist % total if total > 1e-9 else 0.0
+        end_dist = end_dist % total if total > _tol.EPS else 0.0
     return last_xy[0], last_xy[1], prev_xy[0], prev_xy[1], cut_len, end_dist
 
 
 def _append_flat_loop(moves: list[dict[str, Any]], path: list[tuple[float, float]], closed: bool,
                       z: float, start_dist: float = 0.0) -> tuple[float, float, float, float, float, float]:
     total = _path_total_length(path, closed)
-    if total <= 1e-9:
+    if total <= _tol.EPS:
         return path[0][0], path[0][1], path[0][0], path[0][1], 0.0, 0.0
     pts = _path_between(path, closed, start_dist, total if closed else max(0.0, total - start_dist))
     cut_len = 0.0
@@ -267,7 +269,7 @@ def _append_flat_loop(moves: list[dict[str, Any]], path: list[tuple[float, float
         moves[first_idx]["loop_start"] = [round(pts[0][0], 4), round(pts[0][1], 4)]
         moves[-1]["loop_end"] = True
     end_dist = (start_dist + (total if closed else max(0.0, total - start_dist)))
-    if closed and total > 1e-9:
+    if closed and total > _tol.EPS:
         end_dist %= total
     return last[0], last[1], second_last[0], second_last[1], cut_len, end_dist
 
@@ -296,11 +298,11 @@ def _prepare_operation(operation: Any, doc: Any | None = None) -> tuple[Any, Any
 
 def _audit_rapids(moves: list[dict[str, Any]], retract: float, clearance: float) -> None:
     for mv in moves:
-        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) < float(retract) - 1e-4:
+        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) < float(retract) - _tol.LINEAR:
             raise ToolpathError(
                 "Rápido abaixo do plano de retração detectado na trajetória; operação cancelada."
             )
-        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) > float(clearance) + 1e-4:
+        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) > float(clearance) + _tol.LINEAR:
             raise ToolpathError("Rápido acima do plano de clearance detectado na trajetória.")
 
 
@@ -331,7 +333,7 @@ def _effective_bottom(top: float, bottom: float, stock_axial: float, label: str 
     if stock_axial < 0.0:
         raise ToolpathError("O sobremetal axial não pode ser negativo.")
     target = bottom + stock_axial
-    if target >= top - 1e-9:
+    if target >= top - _tol.EPS:
         raise ToolpathError(
             f"O sobremetal axial ({stock_axial:.2f} mm) é maior ou igual à profundidade total da {label}."
         )
@@ -339,7 +341,7 @@ def _effective_bottom(top: float, bottom: float, stock_axial: float, label: str 
 
 
 def _tab_centers(total: float, passes_cfg: dict[str, Any], warnings: list[str] | None = None) -> list[float]:
-    if total <= 1e-9:
+    if total <= _tol.EPS:
         return []
     mode = str(passes_cfg.get("tab_mode", "count") or "count")
     if mode == "positions":
@@ -367,7 +369,7 @@ def _tab_centers(total: float, passes_cfg: dict[str, Any], warnings: list[str] |
 
 def _tab_intervals(total: float, centers: list[float], width: float) -> list[tuple[float, float]]:
     width = max(0.0, min(float(width), total * 0.9 / max(1, len(centers)) if centers else 0.0))
-    if width <= 1e-9 or not centers:
+    if width <= _tol.EPS or not centers:
         return []
     half = width / 2.0
     intervals: list[tuple[float, float]] = []
@@ -385,9 +387,9 @@ def _tab_intervals(total: float, centers: list[float], width: float) -> list[tup
     intervals.sort()
     merged: list[tuple[float, float]] = []
     for lo, hi in intervals:
-        if hi - lo <= 1e-9:
+        if hi - lo <= _tol.EPS:
             continue
-        if merged and lo <= merged[-1][1] + 1e-9:
+        if merged and lo <= merged[-1][1] + _tol.EPS:
             merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
         else:
             merged.append((lo, hi))
@@ -414,7 +416,7 @@ def _emit_tabbed_loop(moves: list[dict[str, Any]], path: list[tuple[float, float
 
     cursor = 0.0
     for lo, hi in intervals:
-        if lo > cursor + 1e-9:
+        if lo > cursor + _tol.EPS:
             seg = _path_between(path, True, cursor, lo - cursor)
             if len(seg) == 1:
                 seg = [seg[0]]
@@ -434,7 +436,7 @@ def _emit_tabbed_loop(moves: list[dict[str, Any]], path: list[tuple[float, float
             _add_move(moves, "plunge", p_s[0], p_s[1], tab_top)
             dx, dy = p_e[0] - p_s[0], p_e[1] - p_s[1]
             chord = math.hypot(dx, dy)
-            if chord > 1e-9:
+            if chord > _tol.EPS:
                 nx, ny = -dy / chord, dx / chord
                 bulge = chord * 0.35
                 for k in range(1, 5):
@@ -457,7 +459,7 @@ def _emit_tabbed_loop(moves: list[dict[str, Any]], path: list[tuple[float, float
             prev = p_s
             last = p_e
         cursor = hi
-    if cursor < total - 1e-9:
+    if cursor < total - _tol.EPS:
         seg = _path_between(path, True, cursor, total - cursor)
         emit_pts(seg, z)
     # fecha no ponto inicial do laço

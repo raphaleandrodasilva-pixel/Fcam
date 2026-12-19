@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -70,7 +72,7 @@ def detect_holes(doc: Any, refs: list[Any]) -> list[dict[str, Any]]:
 
     def add_hole(cx: float, cy: float, z: float, radius: float, ref: list[str], label: str,
                  bottom_z: float | None = None, top_z: float | None = None) -> None:
-        if radius <= 1e-6:
+        if radius <= _tol.POINT:
             return
         key = (round(cx, 3), round(cy, 3), round(radius * 2.0, 3))
         if key in seen:
@@ -236,7 +238,7 @@ def _drill_tip_extra(tool: dict[str, Any]) -> float:
     tool_type = str(tool.get("type", ""))
     if tool_type not in ("drill", "tap", "thread_mill"):
         return 0.0
-    return radius / max(1e-6, math.tan(math.radians(angle / 2.0)))
+    return radius / max(_tol.POINT, math.tan(math.radians(angle / 2.0)))
 
 
 def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
@@ -280,7 +282,7 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             fx, fy = float(hole.get("x", 0.0)), float(hole.get("y", 0.0))
         except (TypeError, ValueError):
             continue
-        if d_min - 1e-6 <= diameter <= d_max + 1e-6:
+        if d_min - _tol.POINT <= diameter <= d_max + _tol.POINT:
             selected.append((fx, fy, diameter, hole))
     if not selected:
         raise ToolpathError(
@@ -383,7 +385,7 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             bottom = coord.to_wcs_z(float(hole.get("bottom_z")), ctx)
         except Exception:
             bottom = float(heights["bottom"])
-        if abs(top - bottom) <= 1e-9:
+        if abs(top - bottom) <= _tol.EPS:
             # Furo 2D (círculo de sketch/aresta sem cilindro): profundidade
             # vem da altura Fundo da operação.
             bottom = float(heights["bottom"])
@@ -393,7 +395,7 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             bottom -= tip_extra
         if breakthrough > 0.0:
             bottom -= breakthrough
-        if top - bottom <= 1e-9:
+        if top - bottom <= _tol.EPS:
             raise ToolpathError("Profundidade de furação nula; verifique a geometria do furo.")
         if spot_mode:
             # Ponto de centro: só o cone (Ø do furo na boca) ou a profundidade dada.
@@ -410,7 +412,7 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
                 warnings.append(msg)
         r_z = min(float(retract), top + r_gap)
         same_group = (bool(hole_list_out) and ret_plane == "G99"
-                      and abs(float(hole_list_out[-1]["r_z"]) - r_z) < 1e-6)
+                      and abs(float(hole_list_out[-1]["r_z"]) - r_z) < _tol.POINT)
         if same_group:
             # G99: entre furos da mesma altura anda no plano R.
             _add_rapid(moves, xw, yw, r_z)
@@ -439,13 +441,13 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             _add_move(moves, "plunge", xw, yw, top)
             z_cur = top
             guard = 0
-            while z_cur > bottom + 1e-9 and guard < 10000:
+            while z_cur > bottom + _tol.EPS and guard < 10000:
                 guard += 1
                 z_next = max(bottom, z_cur - peck_depth)
                 _add_move(moves, "plunge", xw, yw, z_next)
                 cut_length += z_cur - z_next
                 z_cur = z_next
-                if z_cur > bottom + 1e-9:
+                if z_cur > bottom + _tol.EPS:
                     _add_move(moves, "retract", xw, yw, z_cur + max(0.0, chip_retract))
             if dwell_time > 0.0:
                 dm = _mv("dwell", xw, yw, bottom); dm["seconds"] = dwell_time; moves.append(dm)
@@ -453,13 +455,13 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             _add_move(moves, "plunge", xw, yw, top)
             z_cur = top
             guard = 0
-            while z_cur > bottom + 1e-9 and guard < 10000:
+            while z_cur > bottom + _tol.EPS and guard < 10000:
                 guard += 1
                 z_next = max(bottom, z_cur - peck_depth)
                 _add_move(moves, "plunge", xw, yw, z_next)
                 cut_length += z_cur - z_next
                 z_cur = z_next
-                if z_cur > bottom + 1e-9:
+                if z_cur > bottom + _tol.EPS:
                     _add_move(moves, "retract", xw, yw, r_z)
             if dwell_time > 0.0:
                 dm = _mv("dwell", xw, yw, bottom); dm["seconds"] = dwell_time; moves.append(dm)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -98,7 +100,7 @@ def setup_context(setup: Any, doc: Any | None = None) -> dict[str, Any]:
             wx, wy, wz = float(wcs.x), float(wcs.y), float(wcs.z)
         except Exception:
             wx = wy = wz = 0.0
-        if max(abs(wx), abs(wy), abs(wz)) > 1e-6:
+        if max(abs(wx), abs(wy), abs(wz)) > _tol.POINT:
             raise LatheError(
                 "Torneamento v1 usa zero no centro/face do modelo; WCSOrigin diferente de zero "
                 "não é suportado. Ajuste o zero no controle ou use WCSOrigin=(0,0,0) no Setup."
@@ -109,7 +111,7 @@ def setup_context(setup: Any, doc: Any | None = None) -> dict[str, Any]:
     cx = (float(box.XMin) + float(box.XMax)) / 2.0
     cy = (float(box.YMin) + float(box.YMax)) / 2.0
     face_z = float(box.ZMax)
-    model_len = max(1e-6, float(box.ZLength))
+    model_len = max(_tol.POINT, float(box.ZLength))
     model_radius = max(float(box.XLength), float(box.YLength)) / 2.0
     stock_dia = float(getattr(setup, "StockDiameter", 0.0) or 0.0)
     if stock_dia <= 0.0:
@@ -121,7 +123,7 @@ def setup_context(setup: Any, doc: Any | None = None) -> dict[str, Any]:
     stock_top = face_stock
     stock_bottom = face_stock - stock_len
     chuck = float(getattr(setup, "ChuckPlane", 0.0) or 0.0)
-    if chuck >= stock_bottom - 1e-6:
+    if chuck >= stock_bottom - _tol.POINT:
         chuck = stock_bottom - 5.0
     safe_x = float(getattr(setup, "SafeX", 0.0) or 0.0)
     if safe_x <= stock_dia / 2.0:
@@ -200,7 +202,7 @@ def _edge_primitive(edge: Any, ctx: dict[str, Any]) -> list[dict[str, Any]]:
         return []
     mapped = [_map_point(p, ctx) for p in pts3]
     # seção já está no meio-plano x>=0; protege pequenos erros numéricos
-    if all(p[0] < -1e-4 for p in mapped):
+    if all(p[0] < -_tol.LINEAR for p in mapped):
         return []
     mapped = [(max(0.0, p[0]), p[1]) for p in mapped]
     p0 = mapped[0]
@@ -209,12 +211,12 @@ def _edge_primitive(edge: Any, ctx: dict[str, Any]) -> list[dict[str, Any]]:
     max_dev = 0.0
     dx, dz = p1[0] - p0[0], p1[1] - p0[1]
     L = math.hypot(dx, dz)
-    if L > 1e-9:
+    if L > _tol.EPS:
         for x, z in mapped[1:-1]:
             dev = abs((x - p0[0]) * dz - (z - p0[1]) * dx) / L
             max_dev = max(max_dev, dev)
-    if L <= 1e-9 or max_dev <= 1e-4:
-        if L <= 1e-6:
+    if L <= _tol.EPS or max_dev <= _tol.LINEAR:
+        if L <= _tol.POINT:
             return []
         prim = {"type": "line", "r0": p0[0], "z0": p0[1], "r1": p1[0], "z1": p1[1]}
     else:
@@ -225,11 +227,11 @@ def _edge_primitive(edge: Any, ctx: dict[str, Any]) -> list[dict[str, Any]]:
             cr = float(center.x) - float(ctx["cx"])
             cz = float(center.z) - float(ctx["face_z"])
             radius = float(curve.Radius)
-        if radius is None or radius <= 1e-9:
+        if radius is None or radius <= _tol.EPS:
             # fallback: usa pontos como arco aproximado pelo círculo por 3 pontos
             (ax, az), (bx, bz), (cx2, cz2) = mapped[0], mapped[len(mapped) // 2], mapped[-1]
             d = 2.0 * (ax * (bz - cz2) + bx * (cz2 - az) + cx2 * (az - bz))
-            if abs(d) < 1e-9:
+            if abs(d) < _tol.EPS:
                 prim = {"type": "line", "r0": p0[0], "z0": p0[1], "r1": p1[0], "z1": p1[1]}
             else:
                 ux = ((ax * ax + az * az) * (bz - cz2) + (bx * bx + bz * bz) * (cz2 - az) + (cx2 * cx2 + cz2 * cz2) * (az - bz)) / d
@@ -240,7 +242,7 @@ def _edge_primitive(edge: Any, ctx: dict[str, Any]) -> list[dict[str, Any]]:
         else:
             prim = None
         if prim is None:
-            if radius is None or radius <= 1e-9:
+            if radius is None or radius <= _tol.EPS:
                 return []
             # Determina sentido do arco pelo ângulo ao longo dos pontos amostrados.
             angs = [math.atan2(z - cz, x - cr) for x, z in mapped]
@@ -303,7 +305,7 @@ def primitives_points(prims: list[dict[str, Any]], arc_step: float = 0.25) -> li
         p0 = (float(prim["r0"]), float(prim["z0"]))
         p1 = (float(prim["r1"]), float(prim["z1"]))
         if prim["type"] != "arc":
-            if not pts or math.hypot(pts[-1][0] - p0[0], pts[-1][1] - p0[1]) > 1e-6:
+            if not pts or math.hypot(pts[-1][0] - p0[0], pts[-1][1] - p0[1]) > _tol.POINT:
                 pts.append(p0)
             pts.append(p1)
             continue
@@ -386,7 +388,7 @@ def extract_profile(shape: Any, ctx: dict[str, Any],
     zmin_all = min(min(p["z0"], p["z1"]) for p in prims)
 
     def is_end_radial(p: dict[str, Any]) -> bool:
-        if p["type"] != "line" or abs(p["z0"] - p["z1"]) > 1e-4:
+        if p["type"] != "line" or abs(p["z0"] - p["z1"]) > _tol.LINEAR:
             return False
         return abs(p["z0"] - zmax_all) <= 2e-3 or abs(p["z0"] - zmin_all) <= 2e-3
 
@@ -412,7 +414,7 @@ def extract_profile(shape: Any, ctx: dict[str, Any],
     if inner:
         candidates = [ch for ch in chains if min(p[0] for p in primitives_points(ch) or [(0, 0)]) < max(p[0] for p in primitives_points(ch) or [(0, 0)]) - 1e-3 or len(chains) == 1]
         # entre as paredes, o furo é a de menor raio médio
-        pools = [ch for ch in chains if min(q[0] for q in primitives_points(ch)) > 1e-4]
+        pools = [ch for ch in chains if min(q[0] for q in primitives_points(ch)) > _tol.LINEAR]
         if not pools:
             raise LatheError("O modelo não tem furo/parede interna axial para mandrilar.")
         chain = list(min(pools, key=chain_avg_r))
@@ -422,14 +424,14 @@ def extract_profile(shape: Any, ctx: dict[str, Any],
         warnings.append("Há mais de um contorno no perfil; foi usado o contorno externo principal.")
     # Ordena do topo (maior Z) para a placa (menor Z).
     pts0 = primitives_points(chain)
-    if pts0 and pts0[0][1] < pts0[-1][1] - 1e-6:
+    if pts0 and pts0[0][1] < pts0[-1][1] - _tol.POINT:
         chain = [_reverse_prim(p) for p in reversed(chain)]
     # Remove trechos radiais ligados ao eixo nas pontas quando restarem.
     def is_axis_radial(p: dict[str, Any]) -> bool:
         if p["type"] != "line":
             return False
-        return (p["r0"] <= 1e-4 and abs(p["z0"] - p["z1"]) <= 1e-4) or (
-            p["r1"] <= 1e-4 and abs(p["z0"] - p["z1"]) <= 1e-4
+        return (p["r0"] <= _tol.LINEAR and abs(p["z0"] - p["z1"]) <= _tol.LINEAR) or (
+            p["r1"] <= _tol.LINEAR and abs(p["z0"] - p["z1"]) <= _tol.LINEAR
         )
     while len(chain) > 1 and is_axis_radial(chain[0]):
         chain.pop(0)
@@ -449,7 +451,7 @@ def apply_profile_extensions(prims: list[dict[str, Any]], start_ext: float, end_
     out = [dict(p) for p in prims]
     if not out:
         return out
-    if start_ext > 1e-9:
+    if start_ext > _tol.EPS:
         p = out[0]
         if p["type"] == "line":
             dr, dz = p["r0"] - p["r1"], p["z0"] - p["z1"]
@@ -465,7 +467,7 @@ def apply_profile_extensions(prims: list[dict[str, Any]], start_ext: float, end_
             ext = {"type": "line", "r0": cr + rad * math.cos(na), "z0": cz + rad * math.sin(na),
                    "r1": p["r0"], "z1": p["z0"]}
             out.insert(0, ext)
-    if end_ext > 1e-9:
+    if end_ext > _tol.EPS:
         p = out[-1]
         if p["type"] == "line":
             dr, dz = p["r1"] - p["r0"], p["z1"] - p["z0"]
@@ -524,7 +526,7 @@ def offset_primitives(prims: list[dict[str, Any]], distance: float, internal: bo
             # vetor do início do arco para o centro = -(início - centro)
             dot_center = -(p0dx * mat_nr + p0dz * mat_nz)
             new_rad = rad + (distance if dot_center >= 0.0 else -distance)
-            if new_rad <= 1e-6:
+            if new_rad <= _tol.POINT:
                 raise LatheError("O raio de ponta/sobremetal consumiu o arco do perfil.")
             scale = new_rad / rad
             q["radius"] = new_rad
@@ -670,7 +672,7 @@ def _primitive_slice(prim: dict[str, Any], t0: float, t1: float) -> dict[str, An
     """Extrai a subtrajetória da primitiva entre parâmetros t0 < t1."""
     t0 = max(0.0, min(1.0, float(t0)))
     t1 = max(0.0, min(1.0, float(t1)))
-    if t1 - t0 <= 1e-6:
+    if t1 - t0 <= _tol.POINT:
         return None
     if prim["type"] == "line":
         r0, z0, r1, z1 = float(prim["r0"]), float(prim["z0"]), float(prim["r1"]), float(prim["z1"])

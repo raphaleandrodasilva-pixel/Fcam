@@ -3,6 +3,8 @@ Aço e raso) em implementação própria sobre a malha/drop-cutter do FCam."""
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import copy
 import math
 from typing import Any
@@ -39,7 +41,7 @@ class _OpProxy:
 def _slope_deg(mesh: base.Mesh, x: float, y: float) -> float | None:
     for tri in mesh.triangles:
         a, b, c = tri
-        if base._point_in_tri_xy(x, y, a, b, c, eps=1e-6):
+        if base._point_in_tri_xy(x, y, a, b, c, eps=_tol.POINT):
             ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
             vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
             nx = uy * vz - uz * vy
@@ -72,9 +74,9 @@ def _emit_paths(paths: list[list[tuple[float, float, float]]], *, clearance: flo
         sx, sy, sz = path[0]
         tpv._add_rapid(moves, sx, sy, clearance)
         tpv._add_rapid(moves, sx, sy, retract)
-        if retract > feed_z + 1e-9:
+        if retract > feed_z + _tol.EPS:
             tpv._add_move(moves, "plunge", sx, sy, feed_z)
-        if max(feed_z, retract) > sz + 1e-9:
+        if max(feed_z, retract) > sz + _tol.EPS:
             tpv._add_move(moves, "plunge", sx, sy, sz)
         prev = path[0]
         for q in path[1:]:
@@ -101,7 +103,7 @@ def _collect_line_paths(regions: list[dict[str, Any]], mesh: base.Mesh, cutter: 
     stepover = max(0.1, sample)
     ys = []
     y = ymin
-    while y <= ymax + 1e-9:
+    while y <= ymax + _tol.EPS:
         ys.append(y)
         y += stepover
     paths: list[list[tuple[float, float, float]]] = []
@@ -110,7 +112,7 @@ def _collect_line_paths(regions: list[dict[str, Any]], mesh: base.Mesh, cutter: 
         forward = iy % 2 == 0
         xs = []
         x = xmin
-        while x <= xmax + 1e-9:
+        while x <= xmax + _tol.EPS:
             xs.append(x)
             x += sample
         if not forward:
@@ -149,7 +151,7 @@ def _base_setup(operation: Any, doc: Any | None):
     stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
     if stepover <= 0.0:
         stepover = max(0.2, tool_radius * 0.5)
-    if stepover > 2.0 * tool_radius + 1e-6:
+    if stepover > 2.0 * tool_radius + _tol.POINT:
         raise ToolpathError("O passo lateral 3D não pode ser maior que o diâmetro da ferramenta.")
     tolerance = max(0.02, float(passes_cfg.get("tolerance", 0.05) or 0.05))
     sample = max(0.1, min(stepover, tolerance * 5.0))
@@ -222,9 +224,9 @@ def generate_radial_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     cx, cy = (xmin + xmax) / 2.0, (ymin + ymax) / 2.0
     maxr = max(math.hypot(x - cx, y - cy) for x in (xmin, xmax) for y in (ymin, ymax))
     step = st["stepover"]
-    if step <= 1e-9:
+    if step <= _tol.EPS:
         raise ToolpathError("O passo radial precisa ser maior que zero.")
-    n_ang = max(4, int(math.ceil(360.0 / max(5.0, math.degrees(step / max(maxr, 1e-6))))))
+    n_ang = max(4, int(math.ceil(360.0 / max(5.0, math.degrees(step / max(maxr, _tol.POINT))))))
     sample = max(0.1, min(step, st["sample"]))
     paths: list[list[tuple[float, float, float]]] = []
     for ia in range(n_ang):
@@ -232,7 +234,7 @@ def generate_radial_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         ux, uy = math.cos(ang), math.sin(ang)
         row: list[tuple[float, float, float]] = []
         d = 0.0
-        while d <= maxr + 1e-9:
+        while d <= maxr + _tol.EPS:
             x, y = cx + ux * d, cy + uy * d
             if ws.point_in_regions(x, y, st["regions"]):
                 z = _surface_z(st["mesh"], st["cutter"], x, y, st["stock_s"], st["top"], st["bottom"])
@@ -291,14 +293,14 @@ def _collect_parallel_rows(regions, mesh, cutter, stock_s, z_top, z_bottom, *,
     xmin, xmax, ymin, ymax = ws.regions_bounds(regions)
     ys = []
     y = ymin
-    while y <= ymax + 1e-9:
+    while y <= ymax + _tol.EPS:
         ys.append(y); y += max(0.1, stepover)
     paths: list[list[tuple[float, float, float]]] = []
     for iy, yy in enumerate(ys):
         row: list[tuple[float, float, float]] = []
         xs = []
         x = xmin
-        while x <= xmax + 1e-9:
+        while x <= xmax + _tol.EPS:
             xs.append(x); x += max(0.1, sample)
         if iy % 2 == 1:
             xs.reverse()

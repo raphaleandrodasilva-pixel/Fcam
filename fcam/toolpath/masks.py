@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -128,8 +130,8 @@ def _apply_extra_move_masks(operation: Any, doc: Any, result: dict[str, Any]) ->
                 # só então desloca em rápido.
                 lx, ly, lz = float(last.get("x", 0.0)), float(last.get("y", 0.0)), float(last.get("z", 0.0))
                 mx, my, mz = float(mv.get("x", lx)), float(mv.get("y", ly)), float(mv.get("z", lz))
-                if math.hypot(mx - lx, my - ly) > 1e-6:
-                    if mz > lz + 1e-6:
+                if math.hypot(mx - lx, my - ly) > _tol.POINT:
+                    if mz > lz + _tol.POINT:
                         out.append(_mv("retract", lx, ly, mz))
                     out.append(_mv("rapid", mx, my, max(mz, lz)))
                     if abs(mz - retract) <= 1e-5:
@@ -145,10 +147,10 @@ def _apply_extra_move_masks(operation: Any, doc: Any, result: dict[str, Any]) ->
                 last = out[-1] if out else None
                 if last is not None:
                     lx, ly, lz = float(last.get("x", x)), float(last.get("y", y)), float(last.get("z", z))
-                    if lz < retract - 1e-6:
+                    if lz < retract - _tol.POINT:
                         out.append(_mv("retract", lx, ly, retract))
                     out.append(_mv("rapid", x, y, retract))
-                    if typ not in ("plunge", "ramp") and z < retract - 1e-6:
+                    if typ not in ("plunge", "ramp") and z < retract - _tol.POINT:
                         out.append(_mv("plunge", x, y, z))
                 need_reposition = False
             out.append(mv)

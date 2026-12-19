@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -31,7 +33,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     z_target = z_target_model + stock_axial + floor_stock
     if blank_distance > 0.0:
         z_target = max(z_target, z_stock_top - blank_distance)
-    if z_stock_top - z_target <= 1e-9:
+    if z_stock_top - z_target <= _tol.EPS:
         raise ToolpathError(
             "Não há material acima do topo do modelo para facear (topo do bruto já está na altura do topo ou sobremetal excessivo)."
         )
@@ -46,9 +48,9 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     if tool_radius <= 0.0:
         raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
     stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
-    if stepover <= 1e-9:
+    if stepover <= _tol.EPS:
         raise ToolpathError("O passo lateral precisa ser maior que zero para Facear.")
-    if stepover >= 2.0 * tool_radius - 1e-9:
+    if stepover >= 2.0 * tool_radius - _tol.EPS:
         raise ToolpathError(
             f"O passo lateral ({stepover:.2f} mm) precisa ser menor que o diâmetro da ferramenta ({2.0 * tool_radius:.2f} mm)."
         )
@@ -139,7 +141,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         for k in range(n + 1):
             t = k / n
             px, py = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
-            if x0 + 1e-6 < px < x1 - 1e-6 and y0 + 1e-6 < py < y1 - 1e-6:
+            if x0 + _tol.POINT < px < x1 - _tol.POINT and y0 + _tol.POINT < py < y1 - _tol.POINT:
                 return False
         return True
 
@@ -151,9 +153,9 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
 
     def axis_lines(lo: float, hi: float) -> list[float]:
         span = hi - lo
-        if span <= 1e-9:
+        if span <= _tol.EPS:
             return [(lo + hi) / 2.0]
-        n = max(2, int(math.ceil(span / stepover - 1e-9)) + 1)
+        n = max(2, int(math.ceil(span / stepover - _tol.EPS)) + 1)
         return [lo + span * i / (n - 1) for i in range(n)]
 
     face_jobs: list[tuple[tuple[float, float], tuple[float, float], float]] = []
@@ -172,7 +174,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         prev_last_dir = None
         first_emit = not moves
         for lvl, zr in enumerate(zs):
-            jobs = [(a, b, z) for a, b, z in face_jobs if abs(round(z, 6) - zr) < 1e-9]
+            jobs = [(a, b, z) for a, b, z in face_jobs if abs(round(z, 6) - zr) < _tol.EPS]
             if ref is None:
                 a0, b0, _z0 = jobs[0]
                 ref = (b0[0] - a0[0], b0[1] - a0[1])
@@ -206,27 +208,27 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             wa, wb = a, b
         dx, dy = wb[0] - wa[0], wb[1] - wa[1]
         L = math.hypot(dx, dy)
-        ux, uy = (dx / L, dy / L) if L > 1e-9 else (0.0, 0.0)
-        sx, sy = (wa[0] - ux * lead_in_size, wa[1] - uy * lead_in_size) if lead_in_size > 0.0 and L > 1e-9 else wa
-        ex, ey = (wb[0] + ux * lead_out_size, wb[1] + uy * lead_out_size) if lead_out_size > 0.0 and L > 1e-9 else wb
+        ux, uy = (dx / L, dy / L) if L > _tol.EPS else (0.0, 0.0)
+        sx, sy = (wa[0] - ux * lead_in_size, wa[1] - uy * lead_in_size) if lead_in_size > 0.0 and L > _tol.EPS else wa
+        ex, ey = (wb[0] + ux * lead_out_size, wb[1] + uy * lead_out_size) if lead_out_size > 0.0 and L > _tol.EPS else wb
         # Arco tangente (G03, curva à esquerda): no zigue-zague a saída de uma
         # passada e a entrada da seguinte formam um "U" fora do bruto.
         arc_in = arc_out = None
-        if lead_in_type == "arc" and lead_in_size > 0.0 and L > 1e-9:
+        if lead_in_type == "arc" and lead_in_size > 0.0 and L > _tol.EPS:
             (sx, sy), _e, ai, aj, ak = _tangent_lead_arc(wa, (ux, uy), lead_in_size, lead_in_sweep, True, True)
             arc_in = (ai, aj, ak)
-        if lead_out_type == "arc" and lead_out_size > 0.0 and L > 1e-9:
+        if lead_out_type == "arc" and lead_out_size > 0.0 and L > _tol.EPS:
             _s, (ex, ey), ai, aj, ak = _tangent_lead_arc(wb, (ux, uy), lead_out_size, lead_out_sweep, True, False)
             arc_out = (ai, aj, ak)
         nonlocal pending_end
         linked = False
         if (pending_end is not None and not first and pass_mode != "one_way"
-                and z <= pending_end[2] + 1e-6
+                and z <= pending_end[2] + _tol.POINT
                 and _link_outside_stock((pending_end[0], pending_end[1]), (sx, sy))):
             # Ligação entre passadas por fora do bruto, no nível em que estava;
             # se o próximo nível é mais fundo, desce ali mesmo (fora do material).
             _add_guarded_link(moves, sx, sy, pending_end[2])
-            if pending_end[2] > z + 1e-6:
+            if pending_end[2] > z + _tol.POINT:
                 _add_move(moves, "plunge", sx, sy, z)
             pending_end = None
             linked = True
@@ -235,14 +237,14 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             if first:
                 _add_rapid(moves, sx, sy, clearance)
             _add_rapid(moves, sx, sy, retract)
-            if retract > feed_z + 1e-9:
+            if retract > feed_z + _tol.EPS:
                 _add_move(moves, "plunge", sx, sy, feed_z)
-            if max(feed_z, retract) > z + 1e-9:
+            if max(feed_z, retract) > z + _tol.EPS:
                 _add_move(moves, "plunge", sx, sy, z)
         if arc_in is not None:
             _add_arc_move(moves, "lead_in", wa[0], wa[1], z, *arc_in)
             cut_length += math.radians(lead_in_sweep) * lead_in_size
-        elif lead_in_size > 0.0 and L > 1e-9:
+        elif lead_in_size > 0.0 and L > _tol.EPS:
             _add_move(moves, "lead_in", wa[0], wa[1], z)
             cut_length += lead_in_size
         _add_move(moves, "cut", wb[0], wb[1], z)
@@ -250,7 +252,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         if arc_out is not None:
             _add_arc_move(moves, "lead_out", ex, ey, z, *arc_out)
             cut_length += math.radians(lead_out_sweep) * lead_out_size
-        elif lead_out_size > 0.0 and L > 1e-9:
+        elif lead_out_size > 0.0 and L > _tol.EPS:
             _add_move(moves, "lead_out", ex, ey, z)
             cut_length += lead_out_size
         pending_end = [ex, ey, z]
@@ -285,7 +287,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         xs = [p[0] for poly in outer_polys for p in poly]
         ys = [p[1] for poly in outer_polys for p in poly]
         xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
-        eps = max(1e-4, min(0.01, stepover * 0.01))
+        eps = max(_tol.LINEAR, min(0.01, stepover * 0.01))
         if pass_direction == "y":
             fixed_vals = axis_lines(xmin + eps, xmax - eps)
             for fixed in fixed_vals:
@@ -344,7 +346,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 lp = offset_contour(base, -d) if d > 1e-12 else list(base)
             except ToolpathError:
                 break
-            if len(lp) < 3 or abs(_signed_area(lp)) <= 1e-6:
+            if len(lp) < 3 or abs(_signed_area(lp)) <= _tol.POINT:
                 break
             loops_s.append(lp)
             last_ok = d
@@ -357,7 +359,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             mid = (lo + hi) / 2.0
             try:
                 lp = offset_contour(base, -mid)
-                ok = len(lp) >= 3 and abs(_signed_area(lp)) > 1e-6
+                ok = len(lp) >= 3 and abs(_signed_area(lp)) > _tol.POINT
             except ToolpathError:
                 ok = False
             if ok:
@@ -411,7 +413,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                             if first_any:
                                 _add_rapid(moves, out[0], out[1], clearance)
                             _add_rapid(moves, out[0], out[1], retract)
-                            if retract > feed_z + 1e-9:
+                            if retract > feed_z + _tol.EPS:
                                 _add_move(moves, "plunge", out[0], out[1], feed_z)
                             _add_move(moves, "plunge", out[0], out[1], z)
                             _add_move(moves, "lead_in", start[0], start[1], z)
@@ -421,7 +423,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                                 _add_rapid(moves, start[0], start[1], clearance)
                             _add_rapid(moves, start[0], start[1], retract)
                             z_from = min(feed_z, retract)
-                            if retract > z_from + 1e-9:
+                            if retract > z_from + _tol.EPS:
                                 _add_move(moves, "plunge", start[0], start[1], z_from)
                             if face_ramp_type != "none":
                                 # Centro: entra no material em rampa sobre o 1º laço.
@@ -450,7 +452,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             for lp in cut_regs["loops"]:
                 pts = [_rotate_pt(pt, -angle_rad) for pt in lp] if abs(angle_rad) > 1e-12 else list(lp)
                 pts = _apply_smoothing(pts, tolerance_face, smoothing_face, True)
-                if len(pts) >= 3 and abs(_signed_area(pts)) > 1e-6:
+                if len(pts) >= 3 and abs(_signed_area(pts)) > _tol.POINT:
                     loops.append((abs(_signed_area(pts)), pts))
         else:
             geometry = operation.Proxy.get_geometry(operation)
@@ -469,7 +471,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 if abs(angle_rad) > 1e-12:
                     pts = [_rotate_pt(pt, -angle_rad) for pt in pts]
                 pts = _apply_smoothing(pts, tolerance_face, smoothing_face, True)
-                if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+                if len(pts) < 3 or abs(_signed_area(pts)) < _tol.POINT:
                     warnings.append("Contorno degenerado da fronteira foi ignorado.")
                     continue
                 loops.append((abs(_signed_area(pts)), pts))
@@ -478,7 +480,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                     if abs(angle_rad) > 1e-12:
                         ipts = [_rotate_pt(pt, -angle_rad) for pt in ipts]
                     ipts = _apply_smoothing(ipts, tolerance_face, smoothing_face, True)
-                    if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
+                    if len(ipts) >= 3 and abs(_signed_area(ipts)) > _tol.POINT:
                         loops.append((abs(_signed_area(ipts)), ipts))
         if not loops:
             raise ToolpathError("Nenhum contorno fechado válido foi encontrado na fronteira selecionada.")
@@ -551,11 +553,11 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                 width = float(getattr(setup, "StockWidth", 0.0) or 0.0)
                 diameter = min(v for v in (length, width) if v > 0.0) if (length > 0 or width > 0) else 0.0
             stock_radius = diameter / 2.0
-            if stock_radius <= 1e-6:
+            if stock_radius <= _tol.POINT:
                 raise ToolpathError("Bruto cilíndrico sem diâmetro válido para Facear.")
             boundaries.append([[round(x, 4), round(y, 4)] for x, y in _circle_polygon(cx, cy, stock_radius)])
             eff_radius = stock_radius + delta
-            if eff_radius <= 1e-6:
+            if eff_radius <= _tol.POINT:
                 raise ToolpathError("A ferramenta/offset não deixa área usinável no bruto cilíndrico.")
             eff_poly = _circle_polygon(cx, cy, eff_radius)
             if face_pattern == "spiral" and spiral_supported:
@@ -588,7 +590,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
                          + wall_stock - boundary_offset)
                 cx_lo, cx_hi = xmin + inset, xmax - inset
                 cy_lo, cy_hi = ymin + inset, ymax - inset
-                if cx_lo > cx_hi + 1e-9 or cy_lo > cy_hi + 1e-9:
+                if cx_lo > cx_hi + _tol.EPS or cy_lo > cy_hi + _tol.EPS:
                     raise ToolpathError("A posição/offset da ferramenta não deixa área usinável no bruto.")
                 if cx_lo > cx_hi:
                     cx_lo = cx_hi = (xmin + xmax) / 2.0

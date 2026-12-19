@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -134,7 +136,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             raise ToolpathError("Defina a largura do chanfro (aba Passes).")
         chamfer_depth = chamfer_w / math.tan(half) + chamfer_t
         chamfer_center = chamfer_t * math.tan(half)
-        if chamfer_depth * math.tan(half) > tool_radius + 1e-6:
+        if chamfer_depth * math.tan(half) > tool_radius + _tol.POINT:
             raise ToolpathError(
                 f"Chanfro de {chamfer_w:.2f} mm com tip offset {chamfer_t:.2f} mm não cabe na fresa "
                 f"de Ø{tool_radius * 2.0:.2f} mm; reduza a largura ou o tip offset."
@@ -170,7 +172,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 p1 = path[1] if len(path) > 1 else p0
                 p_prev = path[-1]
         lead_in_arc: tuple[float, float, str] | None = None
-        if entry_target is not None and math.hypot(entry_target[0] - p0[0], entry_target[1] - p0[1]) > 1e-6:
+        if entry_target is not None and math.hypot(entry_target[0] - p0[0], entry_target[1] - p0[1]) > _tol.POINT:
             lead_in = [entry_target, p0]
         elif lead_in_type == "arc" and lead_in_size > 0.0 and p0 != p1:
             # Arco tangente de verdade (G02/G03), no mesmo lado/sentido do lead-out.
@@ -193,31 +195,31 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         start_xy = lead_in[0]
         can_keep = (
             keep_down and initialized
-            and math.hypot(start_xy[0] - last_x, start_xy[1] - last_y) <= keep_down_distance + 1e-9
+            and math.hypot(start_xy[0] - last_x, start_xy[1] - last_y) <= keep_down_distance + _tol.EPS
         )
         if not initialized:
             _add_rapid(moves, start_xy[0], start_xy[1], clearance)
             initialized = True
         if can_keep:
             lift_z = min(retract, max(last_z, z_from) + keep_down_lift)
-            if abs(lift_z - last_z) > 1e-9:
+            if abs(lift_z - last_z) > _tol.EPS:
                 _add_move(moves, "link", last_x, last_y, lift_z)
             _add_move(moves, "link", start_xy[0], start_xy[1], lift_z)
-            if lift_z > z_from + 1e-9:
+            if lift_z > z_from + _tol.EPS:
                 _add_move(moves, "plunge", start_xy[0], start_xy[1], z_from)
         else:
             # rápido de descida só até a retração; abaixo disso, avanço
             _add_rapid(moves, start_xy[0], start_xy[1], retract)
-            if retract > z_from + 1e-9:
+            if retract > z_from + _tol.EPS:
                 _add_move(moves, "plunge", start_xy[0], start_xy[1], z_from)
-            elif z_from > retract + 1e-9:
+            elif z_from > retract + _tol.EPS:
                 z_from = retract
         if not lead_vertical and len(lead_in) > 1:
             # Lead horizontal na altura de retração; mergulho vertical no início do contorno.
             if not can_keep:
                 _add_rapid(moves, start_xy[0], start_xy[1], retract)
             _emit_lead_in(retract)
-            if retract > z + 1e-9:
+            if retract > z + _tol.EPS:
                 _add_move(moves, "plunge", p0[0], p0[1], z)
             lead_in_done = True
         else:
@@ -234,11 +236,11 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             cut_length += ln
         else:
             if not lead_in_done:
-                if z_from > z + 1e-9:
+                if z_from > z + _tol.EPS:
                     _add_move(moves, "plunge", start_xy[0], start_xy[1], z)
                 _emit_lead_in(z)
             else:
-                if len(lead_in) < 2 and z_from > z + 1e-9:
+                if len(lead_in) < 2 and z_from > z + _tol.EPS:
                     _add_move(moves, "plunge", start_xy[0], start_xy[1], z)
             if use_tabs and closed:
                 centers = _tab_centers(_path_total_length(path, True), passes_cfg, warnings)
@@ -265,7 +267,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             prev_x, prev_y = before
         # lead-out / ponto de saída
         if (exit_target is None and lead_out_type == "arc" and lead_out_size > 0.0
-                and math.hypot(end_x - prev_x, end_y - prev_y) > 1e-9):
+                and math.hypot(end_x - prev_x, end_y - prev_y) > _tol.EPS):
             ex, ey, ai, aj, arc_kind = _lead_arc_data(
                 (end_x, end_y), (prev_x, prev_y), side, lead_out_size,
                 lead_out_sweep, orientation_sign,
@@ -277,7 +279,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             end_x, end_y = ex, ey
         else:
             lead_out: list[tuple[float, float]]
-            if exit_target is not None and math.hypot(exit_target[0] - end_x, exit_target[1] - end_y) > 1e-6:
+            if exit_target is not None and math.hypot(exit_target[0] - end_x, exit_target[1] - end_y) > _tol.POINT:
                 lead_out = [(end_x, end_y), exit_target]
             else:
                 lead_out = _lead_out_points((end_x, end_y), (prev_x, prev_y), side,
@@ -307,10 +309,10 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             raise ToolpathError("Contorno aberto selecionado inválido.")
         pts_wcs = [coord.to_wcs_xy(x, y, ctx) for x, y in pts_model]
         if not closed:
-            if open_ext_start > 1e-9 and len(pts_wcs) >= 2:
+            if open_ext_start > _tol.EPS and len(pts_wcs) >= 2:
                 tx, ty = _unit(pts_wcs[0][0] - pts_wcs[1][0], pts_wcs[0][1] - pts_wcs[1][1])
                 pts_wcs = [(pts_wcs[0][0] + tx * open_ext_start, pts_wcs[0][1] + ty * open_ext_start)] + pts_wcs
-            if open_ext_end > 1e-9 and len(pts_wcs) >= 2:
+            if open_ext_end > _tol.EPS and len(pts_wcs) >= 2:
                 tx, ty = _unit(pts_wcs[-1][0] - pts_wcs[-2][0], pts_wcs[-1][1] - pts_wcs[-2][1])
                 pts_wcs = pts_wcs + [(pts_wcs[-1][0] + tx * open_ext_end, pts_wcs[-1][1] + ty * open_ext_end)]
         pts_wcs = _apply_smoothing(pts_wcs, tolerance, smoothing, closed)
@@ -358,7 +360,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 finish_stepover if finish_stepover > 0.0 else max(tool_radius * 0.5, 0.5)
             )
             radial_offsets = [rough_offset + sign * k * radial_step for k in range(rough_radial_passes)]
-            if rest_machining and rest_tool_diameter > 2.0 * tool_radius + 1e-9:
+            if rest_machining and rest_tool_diameter > 2.0 * tool_radius + _tol.EPS:
                 rest_delta = (rest_tool_diameter - 2.0 * tool_radius) / 2.0
                 radial_offsets.append(rough_offset + sign * rest_delta)
             for k in range(1, max(1, finish_passes)):
@@ -377,7 +379,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 path = list(reversed(_ccw(path)))
             elif closed:
                 path = _ccw(path)
-            if not closed and abs(offset) > 1e-9:
+            if not closed and abs(offset) > _tol.EPS:
                 shifted = []
                 n = len(base_poly)
                 for i, (x, y) in enumerate(base_poly):
@@ -393,14 +395,14 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         for offset in radial_offsets:
             for li, z in enumerate(levels):
                 z_from = feed_z if (pass_index == 0 and li == 0) else prev_level
-                if z_from > z + 1e-9:
+                if z_from > z + _tol.EPS:
                     z_from = min(z_from, retract)
                 use_ramp = (ramp_type != "none") and (every_pass or li == 0)
                 z_offset = offset
                 if closed and taper_angle > 0.0:
                     z_offset = offset - math.tan(math.radians(taper_angle)) * max(0.0, top - z)
                 path = path_for_offset(z_offset)
-                use_tabs = bool(tabs_enabled and closed and tab_height > 1e-9 and z < tab_top - 1e-9)
+                use_tabs = bool(tabs_enabled and closed and tab_height > _tol.EPS and z < tab_top - _tol.EPS)
                 emit_path_pass(path if closed else list(path), closed, z, z_from, li, orientation_sign,
                                use_ramp, use_tabs=use_tabs, tab_top=tab_top)
                 prev_level = z
@@ -408,7 +410,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         # P6: rest machining real dos cantos — detecta os cantos do contorno e
         # acrescenta pequenos laços locais no canto (além do passe radial de
         # desbaste, mantido por compatibilidade).
-        if closed and rest_machining and rest_tool_diameter > 2.0 * tool_radius + 1e-9:
+        if closed and rest_machining and rest_tool_diameter > 2.0 * tool_radius + _tol.EPS:
             try:
                 cur_corner_path = path_for_offset(rough_offset)
                 rest_r = (rest_tool_diameter - 2.0 * tool_radius) / 2.0
@@ -426,7 +428,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                     seen_keys.add((round(cx_p, 3), round(cy_p, 3)))
                     dx, dy = cx_p - vx, cy_p - vy
                     dl = math.hypot(dx, dy)
-                    if dl < 1e-9:
+                    if dl < _tol.EPS:
                         # usa a normal do lado como direção livre
                         dx, dy = 0.0, 0.0
                         try:
@@ -453,7 +455,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                             _add_rapid(moves, sx_c, sy_c, clearance)
                             initialized = True
                         _add_rapid(moves, sx_c, sy_c, retract)
-                        if retract > z + 1e-9:
+                        if retract > z + _tol.EPS:
                             _add_move(moves, "plunge", sx_c, sy_c, z)
                         prev_c = loop_pts[0]
                         for qx, qy in loop_pts[1:]:
@@ -471,7 +473,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         # E7: rest 2D por diferença de áreas (ferramenta anterior menos atual).
         # Usa faces OCC dos offsets atual e da ferramenta anterior; emite os laços
         # da região residual (anel de cantos/sobra) como movimentos marcados.
-        if closed and rest_machining and rest_tool_diameter > 2.0 * tool_radius + 1e-9:
+        if closed and rest_machining and rest_tool_diameter > 2.0 * tool_radius + _tol.EPS:
             try:
                 import Part
                 import FreeCAD as _App
@@ -496,7 +498,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                             cut = fa.cut(fb)
                             if cut is not None and getattr(cut, "Faces", None):
                                 area = sum(float(fc.Area) for fc in cut.Faces)
-                                if area > 1e-6:
+                                if area > _tol.POINT:
                                     residual_faces = list(cut.Faces)
                                     rest_boolean_area = area
                                     break
@@ -516,9 +518,9 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                                 if not pts_loop or math.hypot(xy[0] - pts_loop[-1][0], xy[1] - pts_loop[-1][1]) > 1e-5:
                                     pts_loop.append(xy)
                         if len(pts_loop) > 1 and math.hypot(pts_loop[0][0] - pts_loop[-1][0],
-                                                            pts_loop[0][1] - pts_loop[-1][1]) <= 1e-4:
+                                                            pts_loop[0][1] - pts_loop[-1][1]) <= _tol.LINEAR:
                             pts_loop.pop()
-                        if len(pts_loop) >= 3 and abs(_signed_area(pts_loop)) > 1e-6:
+                        if len(pts_loop) >= 3 and abs(_signed_area(pts_loop)) > _tol.POINT:
                             boolean_loops.append(_ccw(pts_loop))
                 rest_boolean_loops = len(boolean_loops)
                 for z in levels:
@@ -528,7 +530,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                             _add_rapid(moves, sx_b, sy_b, clearance)
                             initialized = True
                         _add_rapid(moves, sx_b, sy_b, retract)
-                        if retract > z + 1e-9:
+                        if retract > z + _tol.EPS:
                             _add_move(moves, "plunge", sx_b, sy_b, z)
                         prev_b = loop_pts[0]
                         for qx, qy in list(loop_pts[1:]) + [loop_pts[0]]:
@@ -549,8 +551,8 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             if closed and taper_angle > 0.0:
                 final_offset -= math.tan(math.radians(taper_angle)) * max(0.0, top - target_bottom)
             bottom_path = path_for_offset(final_offset)
-            use_tabs_b = bool(tabs_enabled and closed and tab_height > 1e-9
-                              and target_bottom < target_bottom + tab_height - 1e-9)
+            use_tabs_b = bool(tabs_enabled and closed and tab_height > _tol.EPS
+                              and target_bottom < target_bottom + tab_height - _tol.EPS)
             for _ in range(extra_bottom):
                 emit_path_pass(bottom_path, closed, target_bottom, target_bottom,
                                len(levels) - 1, orientation_sign, False,
@@ -564,7 +566,7 @@ def generate_contour_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     _audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
     warnings = list(summary.get("warnings", [])) + warnings
-    if ramp_type == "helix" and helix_d > float(tool.get("diameter", 0.0)) + 1e-9:
+    if ramp_type == "helix" and helix_d > float(tool.get("diameter", 0.0)) + _tol.EPS:
         warnings.append(
             "O diâmetro da hélice é maior que o diâmetro da ferramenta; a entrada pode cortar além da trajetória."
         )

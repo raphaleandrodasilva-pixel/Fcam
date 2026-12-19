@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -35,7 +37,7 @@ def _signed_area(points: list[tuple[float, float]]) -> float:
     return area / 2.0
 
 
-def _clean_loop(points: list[tuple[float, float]], tol: float = 1e-6) -> list[tuple[float, float]]:
+def _clean_loop(points: list[tuple[float, float]], tol: float = _tol.POINT) -> list[tuple[float, float]]:
     out: list[tuple[float, float]] = []
     for x, y in points:
         if not out or math.hypot(x - out[-1][0], y - out[-1][1]) > tol:
@@ -45,7 +47,7 @@ def _clean_loop(points: list[tuple[float, float]], tol: float = 1e-6) -> list[tu
     return out
 
 
-def _clean_path(points: list[tuple[float, float]], tol: float = 1e-6) -> list[tuple[float, float]]:
+def _clean_path(points: list[tuple[float, float]], tol: float = _tol.POINT) -> list[tuple[float, float]]:
     out: list[tuple[float, float]] = []
     for x, y in points:
         if not out or math.hypot(x - out[-1][0], y - out[-1][1]) > tol:
@@ -56,7 +58,7 @@ def _clean_path(points: list[tuple[float, float]], tol: float = 1e-6) -> list[tu
 def _simplify_path(points: list[tuple[float, float]], tolerance: float,
                    closed: bool = False) -> list[tuple[float, float]]:
     """Simplifica polilinha preservando a forma dentro da tolerância (Douglas-Peucker)."""
-    if tolerance <= 1e-9 or len(points) <= 2:
+    if tolerance <= _tol.EPS or len(points) <= 2:
         return list(points)
     tol2 = float(tolerance) ** 2
 
@@ -330,7 +332,7 @@ def _wire_polygon(wire: Any) -> list[tuple[float, float]]:
     except Exception as exc:
         raise ToolpathError(f"Não foi possível discretizar o contorno: {exc}") from exc
     pts = _clean_loop([(float(p.x), float(p.y)) for p in pts3])
-    if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+    if len(pts) < 3 or abs(_signed_area(pts)) < _tol.POINT:
         raise ToolpathError(
             "O contorno selecionado não tem área útil no plano XY (arestas verticais ou degeneradas)."
         )
@@ -348,7 +350,7 @@ def _wire_path(wire: Any) -> tuple[list[tuple[float, float]], bool]:
     )
     if len(pts) < 2:
         raise ToolpathError("O contorno selecionado não tem extensão útil.")
-    if closed and abs(_signed_area(pts)) < 1e-6:
+    if closed and abs(_signed_area(pts)) < _tol.POINT:
         raise ToolpathError("O contorno selecionado não tem área útil no plano XY.")
     return pts, closed
 
@@ -358,14 +360,14 @@ def _slice_z(poly_or_points: list[tuple[float, float, float]]) -> tuple[bool, fl
         return True, 0.0
     zs = [p[2] for p in poly_or_points]
     z0 = sum(zs) / len(zs)
-    return (max(zs) - min(zs) <= 1e-4), z0
+    return (max(zs) - min(zs) <= _tol.LINEAR), z0
 
 
 def _find_planar_wire_for_edge(shape: Any, edge: Any) -> Any | None:
     """Acha o laço planar fechado (face) que contém uma aresta horizontal."""
     try:
         bb = edge.BoundBox
-        if bb.ZMax - bb.ZMin > 1e-4:
+        if bb.ZMax - bb.ZMin > _tol.LINEAR:
             return None
         z0 = (bb.ZMin + bb.ZMax) / 2.0
     except Exception:
@@ -375,7 +377,7 @@ def _find_planar_wire_for_edge(shape: Any, edge: Any) -> Any | None:
     for wire in list(getattr(shape, "Wires", []) or []):
         try:
             wb = wire.BoundBox
-            if wb.ZMax - wb.ZMin > 1e-4 or abs((wb.ZMin + wb.ZMax) / 2.0 - z0) > 1e-4:
+            if wb.ZMax - wb.ZMin > _tol.LINEAR or abs((wb.ZMin + wb.ZMax) / 2.0 - z0) > _tol.LINEAR:
                 continue
             if not wire.isClosed():
                 continue
@@ -674,7 +676,7 @@ def resolve_chains(doc: Any, refs: list[Any], *, origin_z: float = 0.0,
             pts2 = _clean_loop([(x, y) for x, y, _z in pts3]) if closed else _clean_path(
                 [(x, y) for x, y, _z in pts3]
             )
-            if closed and len(pts2) >= 3 and abs(_signed_area(pts2)) < 1e-6:
+            if closed and len(pts2) >= 3 and abs(_signed_area(pts2)) < _tol.POINT:
                 continue
             if len(pts2) < 2:
                 continue
@@ -822,7 +824,7 @@ def _loop_from_wire(wire: Any, exciton_context: str = "contorno") -> list[tuple[
         if "não é fechado" in str(exc):
             raise ToolpathError(f"O {exciton_context} selecionado não é fechado.") from exc
         raise
-    if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+    if len(pts) < 3 or abs(_signed_area(pts)) < _tol.POINT:
         raise ToolpathError(f"O {exciton_context} selecionado não tem área útil no plano XY.")
     return _ccw(pts)
 
@@ -839,7 +841,7 @@ def _largest_wire_loop(wires: list[Any], exciton_context: str = "contorno") -> l
         if area > best_area:
             best_area = area
             best = pts
-    if best is None or best_area < 1e-6:
+    if best is None or best_area < _tol.POINT:
         raise ToolpathError(
             f"Não foi possível obter um {exciton_context} fechado e com área a partir da seleção."
         )
@@ -856,7 +858,7 @@ def _wire_loop_raw(wire: Any) -> list[tuple[float, float]]:
 
 def offset_contour(points: list[tuple[float, float]], offset: float) -> list[tuple[float, float]]:
     """Offset 2D do polígono fechado via OCCT (positivo = para fora em CCW)."""
-    if abs(offset) < 1e-9:
+    if abs(offset) < _tol.EPS:
         return _ccw(points)
     try:
         import FreeCAD as App
@@ -886,7 +888,7 @@ def offset_contour(points: list[tuple[float, float]], offset: float) -> list[tup
             best_area = area
             best = pts
         candidates.append(pts)
-    if best is None or best_area < 1e-6:
+    if best is None or best_area < _tol.POINT:
         raise ToolpathError(
             "O offset da ferramenta esvaziou o contorno (ferramenta grande demais ou sobremetal excessivo)."
         )
@@ -904,7 +906,7 @@ def _wire_loop_points(wire: Any) -> list[tuple[float, float]]:
         curve = type(getattr(edge, "Curve", None)).__name__
         if curve in ("Line", "LineSegment"):
             raw = [edge.Vertexes[0].Point, edge.Vertexes[-1].Point]
-            if pts and (abs(raw[0].x - pts[-1][0]) > 1e-6 or abs(raw[0].y - pts[-1][1]) > 1e-6):
+            if pts and (abs(raw[0].x - pts[-1][0]) > _tol.POINT or abs(raw[0].y - pts[-1][1]) > _tol.POINT):
                 raw.reverse()
         else:
             raw = list(edge.discretize(Deflection=0.05))
@@ -942,7 +944,7 @@ def intersect_region_with_stock_contour(boundary: list[tuple[float, float]],
     for isl in islands:
         pocket = pocket.cut(face_of(isl))
     stock_face = face_of(stock_contour)
-    if grow > 1e-9:
+    if grow > _tol.EPS:
         try:
             stock_face = stock_face.makeOffset2D(float(grow), 2)
         except Exception as exc:
@@ -950,7 +952,7 @@ def intersect_region_with_stock_contour(boundary: list[tuple[float, float]],
     common = pocket.common(stock_face)
     regions: list[dict[str, Any]] = []
     for face in getattr(common, "Faces", []) or []:
-        if float(face.Area) < 1e-6:
+        if float(face.Area) < _tol.POINT:
             continue
         outer = _wire_loop_points(face.OuterWire)
         if len(outer) < 3:
@@ -1023,28 +1025,28 @@ def _lead_out_points(p0: tuple[float, float], p_prev: tuple[float, float], side:
 def _depth_levels(top: float, bottom: float, multiple: bool, max_stepdown: float,
                   finish_depth: float = 0.0, finish_depth_passes: int = 0) -> list[float]:
     depth = top - bottom
-    if depth <= 1e-9:
+    if depth <= _tol.EPS:
         raise ToolpathError("A altura do topo precisa ficar acima da altura do fundo.")
     try:
         fd = max(0.0, float(finish_depth or 0.0))
         fp = max(0, int(finish_depth_passes or 0))
     except (TypeError, ValueError):
         fd, fp = 0.0, 0
-    if not multiple and not (fd > 1e-9 and fp > 0):
+    if not multiple and not (fd > _tol.EPS and fp > 0):
         return [float(bottom)]
-    if multiple and max_stepdown <= 1e-9:
+    if multiple and max_stepdown <= _tol.EPS:
         raise ToolpathError("A profundidade máxima por passe precisa ser maior que zero.")
-    finish_zone = min(depth, fd * fp) if (fd > 1e-9 and fp > 0) else 0.0
+    finish_zone = min(depth, fd * fp) if (fd > _tol.EPS and fp > 0) else 0.0
     rough_bottom = float(bottom) + finish_zone
     rough_depth = depth - finish_zone
     levels: list[float] = []
-    if rough_depth > 1e-9:
+    if rough_depth > _tol.EPS:
         if multiple:
-            count = max(1, int(math.ceil(rough_depth / max_stepdown - 1e-9)))
+            count = max(1, int(math.ceil(rough_depth / max_stepdown - _tol.EPS)))
             levels.extend(top - rough_depth * (i + 1) / count for i in range(count))
         else:
             levels.append(rough_bottom)
-    if finish_zone > 1e-9 and fp > 0:
+    if finish_zone > _tol.EPS and fp > 0:
         for k in range(1, fp + 1):
             levels.append(rough_bottom - finish_zone * k / fp)
     if not levels:
@@ -1064,7 +1066,7 @@ def _round_polygon_corners(points: list[tuple[float, float]], radius: float,
     pts = list(points)
     n = len(pts)
     r = max(0.0, float(radius))
-    if n < 3 or r <= 1e-9:
+    if n < 3 or r <= _tol.EPS:
         return pts
     out: list[tuple[float, float]] = []
     seg = max(2, int(segments))
@@ -1076,7 +1078,7 @@ def _round_polygon_corners(points: list[tuple[float, float]], radius: float,
         vout = (p_next[0] - p[0], p_next[1] - p[1])
         lin = math.hypot(*vin)
         lout = math.hypot(*vout)
-        if lin < 1e-9 or lout < 1e-9:
+        if lin < _tol.EPS or lout < _tol.EPS:
             out.append(p)
             continue
         cosang = max(-1.0, min(1.0, (vin[0] * vout[0] + vin[1] * vout[1]) / (lin * lout)))
@@ -1123,7 +1125,7 @@ def _detect_flat_z_levels(operation: Any, ctx: dict[str, float], top: float, bot
             z = coord.to_wcs_z(float(face.CenterOfMass.z), ctx)
         except Exception:
             continue
-        if bottom + 1e-4 < z < top - 1e-4:
-            if not any(abs(z - z0) < 1e-4 for z0 in found):
+        if bottom + _tol.LINEAR < z < top - _tol.LINEAR:
+            if not any(abs(z - z0) < _tol.LINEAR for z0 in found):
                 found.append(round(z, 4))
     return sorted(found, reverse=True)

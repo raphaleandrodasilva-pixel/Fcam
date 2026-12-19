@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -101,7 +103,7 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
                 warnings.append("Fora da área: contorno aberto foi ignorado (selecione contornos fechados).")
                 continue
             pts_is = [coord.to_wcs_xy(x, y, ctx) for x, y in chain.get("points", [])]
-            if len(pts_is) < 3 or abs(_signed_area(pts_is)) < 1e-6:
+            if len(pts_is) < 3 or abs(_signed_area(pts_is)) < _tol.POINT:
                 warnings.append("Fora da área: contorno degenerado foi ignorado.")
                 continue
             islands_out.append(pts_is)
@@ -123,7 +125,7 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
                     if not ch.get("closed"):
                         continue
                     poly_sb = [coord.to_wcs_xy(px, py, ctx) for px, py in ch.get("points", [])]
-                    if len(poly_sb) >= 3 and abs(_signed_area(poly_sb)) > 1e-6:
+                    if len(poly_sb) >= 3 and abs(_signed_area(poly_sb)) > _tol.POINT:
                         candidates.append(poly_sb)
                 if candidates:
                     outer_poly = max(candidates, key=lambda p: abs(_signed_area(p)))
@@ -158,7 +160,7 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
             best_parent = None
             best_area = None
             for j, lp_j in enumerate(kept):
-                if i == j or areas[j] <= areas[i] + 1e-6:
+                if i == j or areas[j] <= areas[i] + _tol.POINT:
                     continue
                 if _point_in_polygon(ci, lp_j):
                     if best_area is None or areas[j] < best_area:
@@ -190,13 +192,13 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
 
     def add_face_region(chain: dict[str, Any]) -> None:
         pts = [coord.to_wcs_xy(x, y, ctx) for x, y in chain.get("points", [])]
-        if not chain.get("closed") or len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+        if not chain.get("closed") or len(pts) < 3 or abs(_signed_area(pts)) < _tol.POINT:
             warnings.append("Contorno de face aberto/degenerado foi ignorado na cavidade.")
             return
         islands = []
         for isl in chain.get("islands", []) or []:
             ipts = [coord.to_wcs_xy(x, y, ctx) for x, y in isl]
-            if len(ipts) >= 3 and abs(_signed_area(ipts)) > 1e-6:
+            if len(ipts) >= 3 and abs(_signed_area(ipts)) > _tol.POINT:
                 islands.append(ipts)
             else:
                 warnings.append("Laço interno degenerado foi ignorado na cavidade.")
@@ -215,7 +217,7 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
             warnings.append("Contorno aberto foi ignorado na cavidade (selecione contornos fechados).")
             continue
         pts = [coord.to_wcs_xy(x, y, ctx) for x, y in chain.get("points", [])]
-        if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+        if len(pts) < 3 or abs(_signed_area(pts)) < _tol.POINT:
             warnings.append("Contorno degenerado foi ignorado na cavidade.")
             continue
         loose.append((abs(_signed_area(pts)), pts))
@@ -252,7 +254,7 @@ def apply_stock_boundary(doc: Any, geometry_cfg: dict[str, Any], ctx: dict[str, 
                     warnings.append("Contorno do bruto aberto foi ignorado na contenção da cavidade.")
                     continue
                 poly = [coord.to_wcs_xy(px, py, ctx) for px, py in ch.get("points", [])]
-                if len(poly) >= 3 and abs(_signed_area(poly)) > 1e-6:
+                if len(poly) >= 3 and abs(_signed_area(poly)) > _tol.POINT:
                     candidates.append(poly)
             if candidates:
                 candidates.sort(key=lambda poly: -abs(_signed_area(poly)))
@@ -299,11 +301,11 @@ def _raster_link_ok(a: tuple[float, float], b: tuple[float, float],
         t = k / samples
         p = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
         if len(polys[0]) >= 3 and not _point_in_polygon(p, polys[0]) \
-                and _polyline_min_distance([p], False, polys[0]) > 1e-4:
+                and _polyline_min_distance([p], False, polys[0]) > _tol.LINEAR:
             return False
         for isl in polys[1:]:
             if len(isl) >= 3 and _point_in_polygon(p, isl) \
-                    and _polyline_min_distance([p], False, isl) > 1e-4:
+                    and _polyline_min_distance([p], False, isl) > _tol.LINEAR:
                 return False
     return True
 
@@ -317,7 +319,7 @@ def pocket_raster_chains(inner_boundary: list[tuple[float, float]],
     Zigue-zague liga linhas vizinhas com um passe de corte quando a ligação fica
     dentro da área; paralelo devolve uma cadeia por linha, todas no mesmo sentido.
     """
-    if stepover <= 1e-9 or len(inner_boundary) < 3:
+    if stepover <= _tol.EPS or len(inner_boundary) < 3:
         return []
     ang = math.radians(float(angle_deg or 0.0))
     ca, sa = math.cos(ang), math.sin(ang)
@@ -332,13 +334,13 @@ def pocket_raster_chains(inner_boundary: list[tuple[float, float]],
     ys = [p[1] for p in polys[0]]
     y0, y1 = min(ys), max(ys)
     span = y1 - y0
-    if span <= 1e-9:
+    if span <= _tol.EPS:
         return []
-    nrows = max(1, int(math.ceil(span / stepover - 1e-9)))
+    nrows = max(1, int(math.ceil(span / stepover - _tol.EPS)))
     step = span / nrows
     rows: list[list[tuple[float, float]]] = []  # por linha: segmentos (x0, x1)
     row_y: list[float] = []
-    eps = 1e-6
+    eps = _tol.POINT
     for r in range(nrows + 1):
         y = y0 + r * step
         y = min(max(y, y0 + eps), y1 - eps)
@@ -350,7 +352,7 @@ def pocket_raster_chains(inner_boundary: list[tuple[float, float]],
                 if (ay <= y < by) or (by <= y < ay):
                     xs.append(ax + (y - ay) * (bx - ax) / (by - ay))
         xs.sort()
-        segs = [(xs[k], xs[k + 1]) for k in range(0, len(xs) - 1, 2) if xs[k + 1] - xs[k] > 1e-4]
+        segs = [(xs[k], xs[k + 1]) for k in range(0, len(xs) - 1, 2) if xs[k + 1] - xs[k] > _tol.LINEAR]
         rows.append(segs)
         row_y.append(y)
     used = [[False] * len(segs) for segs in rows]
@@ -379,7 +381,7 @@ def pocket_raster_chains(inner_boundary: list[tuple[float, float]],
                     start_x = ca_x if nxt_forward else cb_x
                     start = (start_x, row_y[r + 1])
                     # Ligação curta (≈ passo) e sem cruzar bordas.
-                    if abs(start_x - end[0]) > 3.0 * step + 1e-6:
+                    if abs(start_x - end[0]) > 3.0 * step + _tol.POINT:
                         continue
                     if not _raster_link_ok(end, start, polys):
                         continue
@@ -442,7 +444,7 @@ def offset_region_loops(boundary: list[tuple[float, float]],
             except Exception:
                 continue
             pts = _clean_loop([(float(p.x), float(p.y)) for p in raw])
-            if len(pts) < 3 or abs(_signed_area(pts)) < 1e-6:
+            if len(pts) < 3 or abs(_signed_area(pts)) < _tol.POINT:
                 continue
             out.append((_ccw(pts), not w.isSame(outer)))
     return out
@@ -464,12 +466,12 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         stepover = min(stepover, stepover_max)
     if stepover_min > 0.0:
         stepover = max(stepover, stepover_min)
-    if stepover <= 1e-9:
+    if stepover <= _tol.EPS:
         raise ToolpathError("O passo lateral precisa ser maior que zero para Cavidade 2D.")
     tool_radius = float(tool.get("diameter", 0.0)) / 2.0
     if tool_radius <= 0.0:
         raise ToolpathError("A ferramenta selecionada tem diâmetro zero.")
-    if stepover >= 2.0 * tool_radius - 1e-9:
+    if stepover >= 2.0 * tool_radius - _tol.EPS:
         raise ToolpathError(
             f"O passo lateral ({stepover:.2f} mm) precisa ser menor que o diâmetro da ferramenta ({2.0 * tool_radius:.2f} mm)."
         )
@@ -536,9 +538,9 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl])
         floor_z = float(region.get("floor_z")) if region.get("floor_z") is not None else float(heights["bottom"])
         top = float(heights["top"])
-        if top <= floor_z + 1e-9:
-            top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
-        if top <= floor_z + 1e-9:
+        if top <= floor_z + _tol.EPS:
+            top = max(float(ctx.get("model_top", 0.0)), floor_z + _tol.POINT)
+        if top <= floor_z + _tol.EPS:
             raise ToolpathError(f"{prefix}: a altura do topo precisa ficar acima do fundo da cavidade.")
         try:
             inner_boundary = offset_contour(boundary, -clearance_margin)
@@ -568,11 +570,11 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
 
         def loop_clear(loop: list[tuple[float, float]]) -> bool:
             for island, expanded in zip(islands, expanded_islands):
-                if _polyline_edge_distance(loop, True, expanded) < 1e-4:
+                if _polyline_edge_distance(loop, True, expanded) < _tol.LINEAR:
                     return False
                 if any(_point_in_polygon(p, expanded) for p in loop):
                     return False
-                if _polyline_edge_distance(loop, True, island) < clearance_margin - 1e-4:
+                if _polyline_edge_distance(loop, True, island) < clearance_margin - _tol.LINEAR:
                     return False
             return True
 
@@ -613,7 +615,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 for j, other in enumerate(islands):
                     if j == idx:
                         continue
-                    if _polyline_edge_distance(loop, True, expanded_islands[j]) < 1e-4:
+                    if _polyline_edge_distance(loop, True, expanded_islands[j]) < _tol.LINEAR:
                         other_ok = False
                         break
                     if any(_point_in_polygon(p, expanded_islands[j]) for p in loop):
@@ -690,7 +692,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 if all(_point_in_polygon(p, boundary) for p in isl)
             ]
             loops = wall_loops + loops
-        if rest_machining_p and rest_tool_dia_p > 2.0 * tool_radius + 1e-6:
+        if rest_machining_p and rest_tool_dia_p > 2.0 * tool_radius + _tol.POINT:
             # Rest 2D real: só a sobra da ferramenta anterior (booleana de áreas).
             from .rest2d import rest_chains
             try:
@@ -728,7 +730,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             is_island_loop = id(loops[idx]) in island_ids
             cw = (direction != "conventional") if is_island_loop else (direction == "conventional")
             lp = _orient_closed(loops[idx], cw)
-            if pocket_corner_radius > 1e-9:
+            if pocket_corner_radius > _tol.EPS:
                 lp = _round_polygon_corners(lp, pocket_corner_radius)
             lp = _apply_smoothing(lp, tolerance, smoothing, True)
             if entry_xy is not None and lp:
@@ -768,27 +770,27 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             _add_rapid(moves, start[0], start[1], clearance)
             initialized = True
         can_keep = (
-            (keep_down or (pattern_cont and last_z != 0.0 and abs(last_z - z) < 1e-9))
+            (keep_down or (pattern_cont and last_z != 0.0 and abs(last_z - z) < _tol.EPS))
             and last_z != 0.0
-            and (pattern_cont or math.hypot(start[0] - last_x, start[1] - last_y) <= keep_down_distance + 1e-9)
+            and (pattern_cont or math.hypot(start[0] - last_x, start[1] - last_y) <= keep_down_distance + _tol.EPS)
             # Ligação baixa só se a reta não atravessar ilha/parede.
             and _raster_link_ok((last_x, last_y), (start[0], start[1]), guard or [])
         )
-        if last_z != 0.0 and not can_keep and last_z < retract - 1e-9:
+        if last_z != 0.0 and not can_keep and last_z < retract - _tol.EPS:
             _add_move(moves, "retract", last_x, last_y, retract)
             last_z = retract
         if can_keep:
             lift_z = min(retract, max(last_z, z_from) + keep_down_lift)
             if pattern_cont and not keep_down:
                 lift_z = max(last_z, z_from)
-            if abs(lift_z - last_z) > 1e-9:
+            if abs(lift_z - last_z) > _tol.EPS:
                 _add_guarded_link(moves, last_x, last_y, lift_z)
             _add_guarded_link(moves, start[0], start[1], lift_z)
-            if lift_z > z_from + 1e-9:
+            if lift_z > z_from + _tol.EPS:
                 _add_move(moves, "plunge", start[0], start[1], z_from)
         else:
             _add_rapid(moves, start[0], start[1], retract)
-            if retract > z_from + 1e-9:
+            if retract > z_from + _tol.EPS:
                 _add_move(moves, "plunge", start[0], start[1], z_from)
         if use_ramp and not closed and len(loop) >= 2:
             # Linha aberta (zigue-zague/paralelo): rampa vai-e-volta no 1º trecho,
@@ -796,16 +798,16 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             p0, p1 = loop[0], loop[1]
             seg = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
             run = max(2.0 * tool_radius, ramp_length if ramp_length > 0 else 2.0 * tool_radius)
-            if seg > run and seg > 1e-9:
+            if seg > run and seg > _tol.EPS:
                 t = run / seg
                 p1 = (p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t)
-            if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-6 and ramp_type != "none":
+            if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > _tol.POINT and ramp_type != "none":
                 rtype = "zigzag" if ramp_type == "helix" else ramp_type
                 _ex, _ey, _px, _py, ln, _ed = _append_path_ramp(
                     moves, [p0, p1], True, z_from, z, rtype, ramp_angle, ramp_length, tool_radius
                 )
                 cut_length += ln
-            elif z_from > z + 1e-9:
+            elif z_from > z + _tol.EPS:
                 _add_move(moves, "plunge", start[0], start[1], z)
             ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, False, z, 0.0)
             cut_length += ln
@@ -815,7 +817,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             )
             cut_length += ln
         else:
-            if z_from > z + 1e-9:
+            if z_from > z + _tol.EPS:
                 _add_move(moves, "plunge", start[0], start[1], z)
             ex, ey, _px, _py, ln, _ed = _append_flat_loop(moves, loop, closed, z, 0.0)
             cut_length += ln
@@ -830,7 +832,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     def run_region(plan: dict[str, Any], li: int, z: float, prev_z: float, force_ramp_first: bool) -> float:
         nonlocal total_loops
         z_from = prev_z
-        if z_from > z + 1e-9:
+        if z_from > z + _tol.EPS:
             z_from = min(z_from, retract)
         flags = plan.get("closed") or [True] * len(plan["loops"])
         for li2, loop in enumerate(plan["loops"]):
@@ -866,7 +868,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             z = plan["target_bottom"]
             for _ in range(extra_bottom):
                 z_from = last_z if last_z != 0.0 else feed_z
-                if z_from > z + 1e-9:
+                if z_from > z + _tol.EPS:
                     z_from = min(z_from, retract)
                 flags = plan.get("closed") or [True] * len(plan["loops"])
                 for loop, closed in zip(plan["loops"], flags):
@@ -877,7 +879,7 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     report_progress(84, "Emitindo movimentos da cavidade…")
     if not initialized:
         raise ToolpathError("Nenhum percurso de cavidade foi gerado.")
-    if last_z < retract - 1e-9:
+    if last_z < retract - _tol.EPS:
         _add_move(moves, "retract", last_x, last_y, retract)
     _add_rapid(moves, last_x, last_y, clearance)
     _audit_rapids(moves, retract, clearance)

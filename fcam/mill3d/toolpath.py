@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -45,9 +47,9 @@ def generate_parallel_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     cutter = base.cutter_from_tool(tool, stock_s)
     tool_radius = float(tool.get("diameter", 0.0)) / 2.0
     stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
-    if stepover <= 1e-9:
+    if stepover <= _tol.EPS:
         raise ToolpathError("O passo lateral do Paralelo 3D precisa ser maior que zero.")
-    if stepover > 2.0 * tool_radius + 1e-6:
+    if stepover > 2.0 * tool_radius + _tol.POINT:
         raise ToolpathError("O passo lateral do Paralelo 3D não pode ser maior que o diâmetro da ferramenta.")
     tolerance = max(0.01, float(passes_cfg.get("tolerance", 0.05) or 0.05))
     sample_step = max(0.1, min(stepover, tolerance * 5.0))
@@ -62,9 +64,9 @@ def generate_parallel_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     rxmin, rxmax = min(p[0] for p in corners), max(p[0] for p in corners)
     rymin, rymax = min(p[1] for p in corners), max(p[1] for p in corners)
     span = rymax - rymin
-    if span <= 1e-9:
+    if span <= _tol.EPS:
         raise ToolpathError("A fronteira do Paralelo 3D é degenerada na direção do passo.")
-    n_lines = max(2, int(math.ceil(span / stepover - 1e-9)) + 1)
+    n_lines = max(2, int(math.ceil(span / stepover - _tol.EPS)) + 1)
     ys_rot = [rymin + span * i / (n_lines - 1) for i in range(n_lines)]
     clearance = float(heights["clearance"])
     retract = float(heights["retract"])
@@ -117,7 +119,7 @@ def generate_parallel_toolpath(operation: Any, doc: Any | None = None) -> dict[s
         segs = segs
         for (p0, p1) in segs:
             L = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-            if L <= 1e-9:
+            if L <= _tol.EPS:
                 continue
             n = max(1, int(math.ceil(L / sample_step)))
             pts: list[tuple[float, float, float]] = []
@@ -135,10 +137,10 @@ def generate_parallel_toolpath(operation: Any, doc: Any | None = None) -> dict[s
             if initialized and stay_down:
                 dist = math.hypot(sx - last_x, sy - last_y)
                 z_link = min(retract, max(last_z, sz) + keep_lift)
-                if (dist <= keep_dist + 1e-9
+                if (dist <= keep_dist + _tol.EPS
                         and link_safe(last_x, last_y, sx, sy, z_link)
-                        and z_link >= max(last_z, sz) - 1e-9):
-                    if abs(z_link - last_z) > 1e-9:
+                        and z_link >= max(last_z, sz) - _tol.EPS):
+                    if abs(z_link - last_z) > _tol.EPS:
                         add("link", last_x, last_y, z_link)
                     add("link", sx, sy, z_link)
                     add("plunge", sx, sy, sz)
@@ -148,7 +150,7 @@ def generate_parallel_toolpath(operation: Any, doc: Any | None = None) -> dict[s
                     tpv._add_rapid(moves, sx, sy, clearance)
                     initialized = True
                 tpv._add_rapid(moves, sx, sy, retract)
-                if retract > sz + 1e-9:
+                if retract > sz + _tol.EPS:
                     add("plunge", sx, sy, sz)
             prev = (sx, sy, sz)
             for (qx, qy, qz) in pts[1:]:
@@ -160,7 +162,7 @@ def generate_parallel_toolpath(operation: Any, doc: Any | None = None) -> dict[s
                 add("retract", last_x, last_y, retract)
     if not initialized:
         raise ToolpathError("Nenhum ponto de corte do Paralelo 3D caiu sobre a malha.")
-    if last_z < retract - 1e-9:
+    if last_z < retract - _tol.EPS:
         add("retract", last_x, last_y, retract)
     tpv._add_rapid(moves, last_x, last_y, clearance)
     tpv._audit_rapids(moves, retract, clearance)
@@ -168,7 +170,7 @@ def generate_parallel_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     warnings = list(summary.get("warnings", [])) + warnings
     flute = float(tool.get("flute_length", 0.0) or 0.0)
     depth = max(0.0, mesh.zmax - mesh.zmin)
-    if flute > 0.0 and depth > flute + 1e-9:
+    if flute > 0.0 and depth > flute + _tol.EPS:
         warnings.append(
             f"A profundidade 3D ({depth:.2f} mm) passa do comprimento de corte da ferramenta ({flute:.2f} mm)."
         )
@@ -201,10 +203,10 @@ def _mesh_section_loops(mesh: base.Mesh, z: float, min_slope: float, max_slope: 
         if nl <= 1e-14:
             continue
         slope = math.degrees(math.acos(min(1.0, abs(nz) / nl)))
-        if slope < min_slope - 1e-6 or slope > max_slope + 1e-6:
+        if slope < min_slope - _tol.POINT or slope > max_slope + _tol.POINT:
             continue
         zs = [a[2], b[2], c[2]]
-        if z < min(zs) - 1e-9 or z > max(zs) + 1e-9:
+        if z < min(zs) - _tol.EPS or z > max(zs) + _tol.EPS:
             continue
         pts: list[tuple[float, float]] = []
         for p0, p1 in ((a, b), (b, c), (c, a)):
@@ -282,7 +284,7 @@ def _refine_waterline_loop(eff_loop: list[tuple[float, float]], sec_loop: list[t
     seção. Cada ponto ajustado é conferido pelo drop-cutter (sem invasão).
     """
     rc = cutter.radius - cutter.flat_radius
-    if rc <= 1e-9 or not sec_loop or len(sec_slopes) != len(sec_loop):
+    if rc <= _tol.EPS or not sec_loop or len(sec_slopes) != len(sec_loop):
         return eff_loop
     out: list[tuple[float, float]] = []
     for vx, vy in eff_loop:
@@ -292,7 +294,7 @@ def _refine_waterline_loop(eff_loop: list[tuple[float, float]], sec_loop: list[t
         theta = math.radians(max(0.0, min(90.0, float(sec_slopes[k]))))
         need = cutter.flat_radius + rc * math.tan(theta / 2.0)
         shift = dist - need
-        if shift <= 1e-4 or dist <= 1e-9:
+        if shift <= _tol.LINEAR or dist <= _tol.EPS:
             out.append((vx, vy))
             continue
         ux, uy = (qx - vx) / dist, (qy - vy) / dist
@@ -322,7 +324,7 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
     max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
     top = float(heights["top"])
     bottom = float(heights["bottom"])
-    if top - bottom <= 1e-9:
+    if top - bottom <= _tol.EPS:
         raise ToolpathError("A faixa de altura do waterline é inválida (topo <= fundo).")
     levels = tpv._depth_levels(
         top, bottom, multiple, max_stepdown,
@@ -352,7 +354,7 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
         lw: list[str] = []
         # OpenCamLib quando instalado (faixa de inclinação total; com filtro de
         # inclinação usa-se a seção filtrada própria para respeitar o intervalo).
-        if min_slope <= 1e-6 and max_slope >= 89.999:
+        if min_slope <= _tol.POINT and max_slope >= 89.999:
             ocl_loops = base.waterline_ocl(mesh, cutter, z_eff)
             if ocl_loops is not None:
                 loops = ocl_loops
@@ -364,7 +366,7 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
         for li, loop in enumerate(loops):
             loop_sl = sec_slopes[li] if li < len(sec_slopes) else []
             area = tpv._signed_area(loop)
-            if abs(area) <= 1e-6:
+            if abs(area) <= _tol.POINT:
                 continue
             ccw = area > 0.0
             if ccw != want_ccw:
@@ -385,11 +387,11 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
             if (tpv._signed_area(eff_loop) > 0.0) != want_ccw:
                 eff_loop = list(reversed(eff_loop))
             start = eff_loop[0]
-            can_link = (keep_down and initialized and abs(last_z - z_real) < 1e-9
-                        and math.hypot(start[0] - last_x, start[1] - last_y) <= keep_dist + 1e-9)
+            can_link = (keep_down and initialized and abs(last_z - z_real) < _tol.EPS
+                        and math.hypot(start[0] - last_x, start[1] - last_y) <= keep_dist + _tol.EPS)
             if can_link:
                 z_link = min(retract, last_z + keep_lift)
-                if abs(z_link - last_z) > 1e-9:
+                if abs(z_link - last_z) > _tol.EPS:
                     tpv._add_move(moves, "link", last_x, last_y, z_link)
                 tpv._add_move(moves, "link", start[0], start[1], z_link)
                 tpv._add_move(moves, "plunge", start[0], start[1], z_real)
@@ -398,7 +400,7 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
                     tpv._add_rapid(moves, start[0], start[1], clearance)
                     initialized = True
                 tpv._add_rapid(moves, start[0], start[1], retract)
-                if retract > z_real + 1e-9:
+                if retract > z_real + _tol.EPS:
                     tpv._add_move(moves, "plunge", start[0], start[1], z_real)
             prev = start
             tpv._add_move(moves, "cut", start[0], start[1], z_real)
@@ -413,7 +415,7 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
                 last_z = retract
     if not initialized:
         raise ToolpathError("Nenhum laço fechado de waterline foi encontrado na malha/faixa de inclinação.")
-    if last_z < retract - 1e-9:
+    if last_z < retract - _tol.EPS:
         tpv._add_move(moves, "retract", last_x, last_y, retract)
     tpv._add_rapid(moves, last_x, last_y, clearance)
     tpv._audit_rapids(moves, retract, clearance)
@@ -513,8 +515,8 @@ def _clip_loop_valid(points: list[tuple[float, float]], valid_fn, step: float,
     if closed and refined and refined[0][2] and refined[-1][2] and len(runs) >= 2:
         first = runs[0]
         last = runs[-1]
-        if math.hypot(first[0][0] - refined[0][0], first[0][1] - refined[0][1]) < 1e-6 and \
-           math.hypot(last[-1][0] - refined[-1][0], last[-1][1] - refined[-1][1]) < 1e-6:
+        if math.hypot(first[0][0] - refined[0][0], first[0][1] - refined[0][1]) < _tol.POINT and \
+           math.hypot(last[-1][0] - refined[-1][0], last[-1][1] - refined[-1][1]) < _tol.POINT:
             runs = [last + first] + runs[1:-1]
     return [r for r in runs if len(r) >= 2]
 
@@ -538,10 +540,10 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     max_stepdown = float(passes_cfg.get("max_stepdown", 0.0) or 0.0)
     top = float(heights["top"])
     bottom_param = float(heights["bottom"])
-    bottom_safe = max(mesh.zmin + stock_s, bottom_param + stock_s) if bottom_param <= mesh.zmin + 1e-6 else min(bottom_param, mesh.zmax)
-    if top - bottom_safe <= 1e-9:
+    bottom_safe = max(mesh.zmin + stock_s, bottom_param + stock_s) if bottom_param <= mesh.zmin + _tol.POINT else min(bottom_param, mesh.zmax)
+    if top - bottom_safe <= _tol.EPS:
         bottom_safe = mesh.zmin + stock_s
-    if top <= bottom_safe + 1e-9:
+    if top <= bottom_safe + _tol.EPS:
         top = mesh.zmax
     levels_main = tpv._depth_levels(
         top, bottom_safe, multiple, max_stepdown,
@@ -602,7 +604,7 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
             cy = sum(p[1] for p in lp) / len(lp)
             depth = 0
             for j, other in enumerate(loops):
-                if i == j or areas[j] <= areas[i] + 1e-6:
+                if i == j or areas[j] <= areas[i] + _tol.POINT:
                     continue
                 if tpv._point_in_polygon((cx, cy), other):
                     depth += 1
@@ -647,7 +649,7 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
                             lp = tpv.offset_contour(outer, -d) if d > 0.0 else list(outer)
                         except ToolpathError:
                             break
-                        if len(lp) < 3 or abs(tpv._signed_area(lp)) <= 1e-6:
+                        if len(lp) < 3 or abs(tpv._signed_area(lp)) <= _tol.POINT:
                             break
                         candidates.append(lp)
                         d += stepover
@@ -722,7 +724,7 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
                             cand = tpv.offset_contour(base_lp, -d) if d > 0.0 else base_lp
                         except ToolpathError:
                             break
-                        if len(cand) < 3 or abs(tpv._signed_area(cand)) <= 1e-6:
+                        if len(cand) < 3 or abs(tpv._signed_area(cand)) <= _tol.POINT:
                             break
                         candidates.append(cand)
                         d += stepover
@@ -819,7 +821,7 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
                 z_entry = min(retract, z + ramp_height)
                 hx, hy = cx + helix_r, cy
                 add_rapid(hx, retract, hy)
-                if retract > z_entry + 1e-9:
+                if retract > z_entry + _tol.EPS:
                     moves.append({"type": "plunge", "x": round(hx, 4), "y": round(hy, 4), "z": round(z_entry, 4)})
                 turns = 1.5
                 steps = 24
@@ -852,7 +854,7 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     warnings = list(summary.get("warnings", [])) + warnings
     flute = float(tool.get("flute_length", 0.0) or 0.0)
     depth = max(0.0, top - bottom_safe)
-    if flute > 0.0 and depth > flute + 1e-9:
+    if flute > 0.0 and depth > flute + _tol.EPS:
         warnings.append(
             f"A profundidade do desbaste 3D ({depth:.2f} mm) passa do comprimento de corte da ferramenta ({flute:.2f} mm)."
         )
@@ -941,7 +943,7 @@ def _emit_scan_moves(moves: list[dict[str, Any]], regions: list[dict[str, Any]],
     rxmin, rxmax = min(p[0] for p in corners), max(p[0] for p in corners)
     rymin, rymax = min(p[1] for p in corners), max(p[1] for p in corners)
     span = rymax - rymin
-    n_lines = max(2, int(math.ceil(span / stepover - 1e-9)) + 1)
+    n_lines = max(2, int(math.ceil(span / stepover - _tol.EPS)) + 1)
     ys = [rymin + span * i / (n_lines - 1) for i in range(n_lines)]
     cut_length = 0.0
     passes = 0
@@ -965,16 +967,16 @@ def _emit_scan_moves(moves: list[dict[str, Any]], regions: list[dict[str, Any]],
                 connected = False
                 if keep_down and last_z != 0.0 and math.hypot(sx - last_x, sy - last_y) <= keep_dist:
                     z_link = min(retract, max(last_z, zval) + keep_lift)
-                    if z_link >= last_z - 1e-9:
+                    if z_link >= last_z - _tol.EPS:
                         tpv._add_move(moves, "link", last_x, last_y, z_link)
                         tpv._add_move(moves, "link", sx, sy, z_link)
-                        if z_link > zval + 1e-9:
+                        if z_link > zval + _tol.EPS:
                             tpv._add_move(moves, "plunge", sx, sy, zval)
                         connected = True
                 if not connected:
                     tpv._add_rapid(moves, sx, sy, clearance)
                     tpv._add_rapid(moves, sx, sy, retract)
-                    if retract > zval + 1e-9:
+                    if retract > zval + _tol.EPS:
                         tpv._add_move(moves, "plunge", sx, sy, zval)
                 tpv._add_move(moves, "cut", ex, ey, zval)
                 cut_length += math.hypot(ex - sx, ey - sy)
@@ -1012,13 +1014,13 @@ def _emit_scan_moves(moves: list[dict[str, Any]], regions: list[dict[str, Any]],
                     if ok_link:
                         tpv._add_move(moves, "link", last_x, last_y, z_link)
                         tpv._add_move(moves, "link", sx, sy, z_link)
-                        if z_link > sz + 1e-9:
+                        if z_link > sz + _tol.EPS:
                             tpv._add_move(moves, "plunge", sx, sy, sz)
                         connected = True
             if not connected:
                 tpv._add_rapid(moves, sx, sy, clearance)
                 tpv._add_rapid(moves, sx, sy, retract)
-                if retract > sz + 1e-9:
+                if retract > sz + _tol.EPS:
                     tpv._add_move(moves, "plunge", sx, sy, sz)
             prev = (sx, sy, sz)
             for qx, qy, qz in pts[1:]:
@@ -1041,9 +1043,9 @@ def generate_horizontal_toolpath(operation: Any, doc: Any | None = None) -> dict
     stock_s = max(0.0, float(passes_cfg.get("stock_3d", 0.0) or 0.0))
     tool_radius = float(tool.get("diameter", 0.0)) / 2.0
     stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
-    if stepover <= 1e-9:
+    if stepover <= _tol.EPS:
         raise ToolpathError("O passo lateral do Horizontal 3D precisa ser maior que zero.")
-    if stepover > 2.0 * tool_radius + 1e-6:
+    if stepover > 2.0 * tool_radius + _tol.POINT:
         raise ToolpathError("O passo lateral do Horizontal 3D não pode ser maior que o diâmetro da ferramenta.")
     angle_deg = float(passes_cfg.get("pass_angle", 0.0) or 0.0)
     one_way = str(passes_cfg.get("pass_mode", "zigzag") or "zigzag") == "one_way"
@@ -1075,7 +1077,7 @@ def generate_horizontal_toolpath(operation: Any, doc: Any | None = None) -> dict
                 er = tpv.offset_contour(lp, -tool_radius)
             except ToolpathError:
                 continue
-            if len(er) < 3 or abs(tpv._signed_area(er)) <= 1e-6:
+            if len(er) < 3 or abs(tpv._signed_area(er)) <= _tol.POINT:
                 continue
             containing = None
             for reg in regions:
@@ -1269,7 +1271,7 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             tpv._add_rapid(moves, sx, sy, clearance)
             initialized = True
         tpv._add_rapid(moves, sx, sy, retract)
-        if retract > sz + 1e-9:
+        if retract > sz + _tol.EPS:
             tpv._add_move(moves, "plunge", sx, sy, sz)
         prev = pts[0]
         for q in pts[1:]:
@@ -1345,7 +1347,7 @@ def _rest_material_map(mesh: Any, cutter: Any, prev_cutter: Any, stock_s: float,
         for dj in range(-k, k + 1):
             for di in range(-k, k + 1):
                 d = math.hypot(di, dj) * g
-                if d <= radius + 1e-9:
+                if d <= radius + _tol.EPS:
                     yield di, dj, d
 
     # Envelope do material deixado pela ferramenta anterior.
@@ -1362,7 +1364,7 @@ def _rest_material_map(mesh: Any, cutter: Any, prev_cutter: Any, stock_s: float,
     crest = max(0.0, prev_cutter.rise(min(prev_cutter.radius, half_diag)))
     if prev_cutter.kind == "flat":
         crest = 0.0
-    mask = R > threshold + crest + 1e-6
+    mask = R > threshold + crest + _tol.POINT
     # Dilata 1 célula para não perder bordas entre nós da grade.
     dil = mask.copy()
     for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
@@ -1387,13 +1389,13 @@ def generate_rest_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     stock_s = max(0.0, float(passes_cfg.get("stock_3d", 0.0) or 0.0))
     tool_radius = float(tool.get("diameter", 0.0)) / 2.0
     prev_d = float(passes_cfg.get("rest_previous_diameter", 0.0) or 0.0)
-    if prev_d <= 2.0 * tool_radius + 1e-6:
+    if prev_d <= 2.0 * tool_radius + _tol.POINT:
         raise ToolpathError("A ferramenta anterior da sobra 3D precisa ser maior que a ferramenta atual.")
     threshold = max(0.0, float(passes_cfg.get("rest_threshold", 0.05) or 0.0))
     stepover = float(passes_cfg.get("stepover", 0.0) or 0.0)
-    if stepover <= 1e-9:
+    if stepover <= _tol.EPS:
         raise ToolpathError("O passo lateral da sobra 3D precisa ser maior que zero.")
-    if stepover > 2.0 * tool_radius + 1e-6:
+    if stepover > 2.0 * tool_radius + _tol.POINT:
         raise ToolpathError("O passo lateral da sobra 3D não pode ser maior que o diâmetro da ferramenta.")
     angle_deg = float(passes_cfg.get("pass_angle", 0.0) or 0.0)
     one_way = str(passes_cfg.get("pass_mode", "zigzag") or "zigzag") == "one_way"
@@ -1497,13 +1499,13 @@ def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         r_eff = cutter.radius
     else:
         r_eff = max(float(cutter.corner_radius), float(tool.get("corner_radius", 0.0) or 0.0))
-    if r_eff <= 1e-9:
+    if r_eff <= _tol.EPS:
         raise ToolpathError("Scallop precisa de ferramenta esférica ou com raio de canto maior que zero.")
     if h >= r_eff:
         raise ToolpathError("A altura de crista (scallop) precisa ser menor que o raio da ferramenta.")
     base_step = 2.0 * math.sqrt(max(0.0, 2.0 * r_eff * h - h * h))
     base_step = min(base_step, 1.9 * tool_radius)
-    if base_step <= 1e-9:
+    if base_step <= _tol.EPS:
         raise ToolpathError("Passo de Scallop nulo; verifique altura de crista e ferramenta.")
     angle_deg = float(passes_cfg.get("pass_angle", 0.0) or 0.0)
     angle = math.radians(angle_deg)
@@ -1523,7 +1525,7 @@ def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     corners = [_rotate_pt(x, y, -angle) for x in (xmin, xmax) for y in (ymin, ymax)]
     rxmin, rxmax = min(p[0] for p in corners), max(p[0] for p in corners)
     rymin, rymax = min(p[1] for p in corners), max(p[1] for p in corners)
-    if rymax - rymin <= 1e-9:
+    if rymax - rymin <= _tol.EPS:
         raise ToolpathError("A fronteira do Scallop é degenerada na direção do passo.")
 
     def surface_z(x: float, y: float) -> float | None:
@@ -1568,14 +1570,14 @@ def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     yr = rymin
     guard = 0
     min_step_allowed = max(0.05, base_step * 0.04)
-    while yr <= rymax + 1e-9 and guard < 20000:
+    while yr <= rymax + _tol.EPS and guard < 20000:
         guard += 1
         ys_rot.append(yr)
         cos_t = local_slope_cos(yr)
         step_allowed = max(min_step_allowed, base_step * max(0.02, cos_t))
         step_allowed = min(base_step, step_allowed)
-        if yr + step_allowed >= rymax - 1e-6:
-            if rymax - yr > 1e-6:
+        if yr + step_allowed >= rymax - _tol.POINT:
+            if rymax - yr > _tol.POINT:
                 steps_used.append(rymax - yr)
                 ys_rot.append(rymax)
             break
@@ -1615,7 +1617,7 @@ def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         segs = _line_scan(start_r[0], start_r[1], end_r[0], end_r[1], angle, regions)
         for (p0, p1) in segs:
             L = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-            if L <= 1e-9:
+            if L <= _tol.EPS:
                 continue
             n = max(1, int(math.ceil(L / sample_step)))
             pts: list[tuple[float, float, float]] = []
@@ -1633,9 +1635,9 @@ def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             if initialized and stay_down:
                 dist = math.hypot(sx - last_x, sy - last_y)
                 z_link = min(retract, max(last_z, sz) + keep_lift)
-                if (dist <= keep_dist + 1e-9 and link_safe(last_x, last_y, sx, sy, z_link)
-                        and z_link >= max(last_z, sz) - 1e-9):
-                    if abs(z_link - last_z) > 1e-9:
+                if (dist <= keep_dist + _tol.EPS and link_safe(last_x, last_y, sx, sy, z_link)
+                        and z_link >= max(last_z, sz) - _tol.EPS):
+                    if abs(z_link - last_z) > _tol.EPS:
                         add("link", last_x, last_y, z_link)
                     add("link", sx, sy, z_link)
                     add("plunge", sx, sy, sz)
@@ -1645,7 +1647,7 @@ def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                     tpv._add_rapid(moves, sx, sy, clearance)
                     initialized = True
                 tpv._add_rapid(moves, sx, sy, retract)
-                if retract > sz + 1e-9:
+                if retract > sz + _tol.EPS:
                     add("plunge", sx, sy, sz)
             prev = (sx, sy, sz)
             for (qx, qy, qz) in pts[1:]:
@@ -1657,7 +1659,7 @@ def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 add("retract", last_x, last_y, retract)
     if not initialized:
         raise ToolpathError("Nenhum ponto de corte do Scallop caiu sobre a malha.")
-    if last_z < retract - 1e-9:
+    if last_z < retract - _tol.EPS:
         add("retract", last_x, last_y, retract)
     tpv._add_rapid(moves, last_x, last_y, clearance)
     tpv._audit_rapids(moves, retract, clearance)
@@ -1665,7 +1667,7 @@ def generate_scallop_toolpath(operation: Any, doc: Any | None = None) -> dict[st
     warnings = list(summary.get("warnings", [])) + warnings
     flute = float(tool.get("flute_length", 0.0) or 0.0)
     depth = max(0.0, mesh.zmax - mesh.zmin)
-    if flute > 0.0 and depth > flute + 1e-9:
+    if flute > 0.0 and depth > flute + _tol.EPS:
         warnings.append(
             f"A profundidade 3D ({depth:.2f} mm) passa do comprimento de corte da ferramenta ({flute:.2f} mm)."
         )

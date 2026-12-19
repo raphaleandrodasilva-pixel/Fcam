@@ -8,6 +8,8 @@ da ferramenta toca a sobra — só os cantos/estreitamentos são usinados.
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -42,7 +44,7 @@ def _offset(shape: Any, dist: float) -> Any | None:
     """Offset 2D (positivo = cresce) de faces; None quando esvazia."""
     if shape is None or not getattr(shape, "Faces", None):
         return None
-    if abs(dist) < 1e-9:
+    if abs(dist) < _tol.EPS:
         return shape
     import Part
     # Offset por face: contorno externo e furos separados + booleana. O offset
@@ -54,7 +56,7 @@ def _offset(shape: Any, dist: float) -> Any | None:
             outer = Part.Face(face.OuterWire).makeOffset2D(float(dist), 0, False, False, False)
         except Exception:
             continue
-        outer_faces = [f for f in getattr(outer, "Faces", []) or [] if float(f.Area) > 1e-9]
+        outer_faces = [f for f in getattr(outer, "Faces", []) or [] if float(f.Area) > _tol.EPS]
         if not outer_faces:
             continue
         holes = []
@@ -71,7 +73,7 @@ def _offset(shape: Any, dist: float) -> Any | None:
             else:
                 try:
                     shr = hf.makeOffset2D(-float(dist), 0, False, False, False)
-                    holes.extend(f for f in shr.Faces if float(f.Area) > 1e-9)
+                    holes.extend(f for f in shr.Faces if float(f.Area) > _tol.EPS)
                 except Exception:
                     pass  # furo sumiu ao crescer a face
         for of in outer_faces:
@@ -81,8 +83,8 @@ def _offset(shape: Any, dist: float) -> Any | None:
                     res = of.cut(Part.makeCompound(holes))
                 except Exception:
                     pass
-            faces.extend(f for f in getattr(res, "Faces", []) or [] if float(f.Area) > 1e-9)
-    if sum(float(f.Area) for f in faces) < 1e-6:
+            faces.extend(f for f in getattr(res, "Faces", []) or [] if float(f.Area) > _tol.EPS)
+    if sum(float(f.Area) for f in faces) < _tol.POINT:
         return None
     if len(faces) == 1:
         return faces[0]
@@ -90,7 +92,7 @@ def _offset(shape: Any, dist: float) -> Any | None:
         # Faces que cresceram podem se sobrepor: funde para não duplicar arestas.
         try:
             fused = faces[0].fuse(faces[1:]).removeSplitter()
-            faces = [f for f in fused.Faces if float(f.Area) > 1e-9] or faces
+            faces = [f for f in fused.Faces if float(f.Area) > _tol.EPS] or faces
         except Exception:
             pass
         if len(faces) == 1:
@@ -107,7 +109,7 @@ def _cut(a: Any, b: Any | None) -> Any | None:
         res = a.cut(b)
     except Exception:
         return None
-    faces = [f for f in getattr(res, "Faces", []) or [] if float(f.Area) > 1e-6]
+    faces = [f for f in getattr(res, "Faces", []) or [] if float(f.Area) > _tol.POINT]
     if not faces:
         return None
     import Part
@@ -118,7 +120,7 @@ def rest_material(boundary: list[Pt], islands: list[list[Pt]], prev_radius: floa
                   allowance: float = 0.0, eps: float = 0.01) -> Any | None:
     """Faces da sobra deixada pela ferramenta anterior (raio ``prev_radius``)."""
     region = _region(boundary, islands)
-    target = _offset(region, -allowance) if allowance > 1e-9 else region
+    target = _offset(region, -allowance) if allowance > _tol.EPS else region
     if target is None:
         return None
     centers = _offset(target, -prev_radius)
@@ -152,11 +154,11 @@ def _shape_chains(shape: Any, min_len: float) -> list[tuple[list[Pt], bool]]:
         pts: list[Pt] = []
         for p in raw:
             q = (float(p.x), float(p.y))
-            if not pts or math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]) > 1e-6:
+            if not pts or math.hypot(q[0] - pts[-1][0], q[1] - pts[-1][1]) > _tol.POINT:
                 pts.append(q)
         if len(pts) < 2:
             continue
-        closed = math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-4
+        closed = math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < _tol.LINEAR
         if closed:
             pts = pts[:-1]
             if len(pts) < 3:

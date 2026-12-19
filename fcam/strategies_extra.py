@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -76,7 +78,7 @@ def _circle_fallback(doc: Any, refs: list[Any], origin_x: float, origin_y: float
         cy = sum(p[1] for p in pts) / len(pts)
         rs = [math.hypot(p[0] - cx, p[1] - cy) for p in pts]
         r = sum(rs) / len(rs)
-        if r > 1e-6:
+        if r > _tol.POINT:
             return cx, cy, r * 2.0
     return None
 
@@ -99,8 +101,8 @@ def _append_helix_arcs(moves: list[dict[str, Any]], cx: float, cy: float, radius
                        start_angle: float, top_z: float, bottom_z: float, turns: float,
                        *, ccw: bool = True) -> tuple[float, float, float, float, int]:
     """P6: hélice em arcos G2/G3 (cada arco <= 180°) com I/J relativos ao inicio."""
-    total = max(1e-6, float(turns)) * 2.0 * math.pi
-    n_arcs = max(1, int(math.ceil(float(turns) * 2.0 - 1e-9)))
+    total = max(_tol.POINT, float(turns)) * 2.0 * math.pi
+    n_arcs = max(1, int(math.ceil(float(turns) * 2.0 - _tol.EPS)))
     direction = 1.0 if ccw else -1.0
     prev_x = cx + radius * math.cos(start_angle)
     prev_y = cy + radius * math.sin(start_angle)
@@ -128,7 +130,7 @@ def _append_helix_arcs(moves: list[dict[str, Any]], cx: float, cy: float, radius
 def _offset_curve_xy(pts: list[tuple[float, float, float]], dist: float,
                      side: str = "outside") -> list[tuple[float, float, float]]:
     """Compensação no CAM para Trace/Engrave: desloca XY pela normal da curva."""
-    if abs(dist) < 1e-9 or len(pts) < 2:
+    if abs(dist) < _tol.EPS or len(pts) < 2:
         return list(pts)
     out: list[tuple[float, float, float]] = []
     sign = 1.0 if side == "inside" else -1.0
@@ -180,12 +182,12 @@ def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         top, bottom = _hole_bounds(hole, ctx, heights)
         if bore_depth > 0.0:
             bottom = max(top - bore_depth, top - (top - bottom) if bottom < top else top - bore_depth)
-        if top - bottom <= 1e-9:
+        if top - bottom <= _tol.EPS:
             raise ToolpathError("Profundidade nula para Bore.")
         hole_dia = float(hole.get("diameter", 0.0))
         finished_dia = bore_diameter if bore_diameter > 0.0 else hole_dia
         finished_r = finished_dia / 2.0
-        if finished_dia > 0.0 and finished_r < tool_radius - 1e-9:
+        if finished_dia > 0.0 and finished_r < tool_radius - _tol.EPS:
             raise ToolpathError(
                 f"Bore Ø{finished_dia:.2f} mm é menor que a ferramenta Ø{2 * tool_radius:.2f} mm."
             )
@@ -195,11 +197,11 @@ def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         sx, sy = cx + path_r, cy
         tpv._add_rapid(moves, sx, sy, clearance)
         tpv._add_rapid(moves, sx, sy, retract)
-        if retract > feed_z + 1e-9:
+        if retract > feed_z + _tol.EPS:
             _add(moves, "plunge", sx, sy, feed_z)
         _add(moves, "plunge", sx, sy, top)
         depth = top - bottom
-        if path_r <= 1e-9:
+        if path_r <= _tol.EPS:
             _add(moves, "plunge", cx, cy, bottom)
             cut_length += depth
             _add(moves, "retract", cx, cy, retract)
@@ -208,7 +210,7 @@ def generate_bore_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             if pitch_mode == "angle":
                 # Passo pela rampa: avanço em Z por volta = perímetro × tan(α).
                 pitch = 2.0 * math.pi * path_r * math.tan(math.radians(ramp_angle))
-            pitch = max(1e-4, pitch)
+            pitch = max(_tol.LINEAR, pitch)
             turns = depth / pitch
             if turns < 0.25:
                 turns = 0.25
@@ -292,11 +294,11 @@ def generate_circle_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         path_r = target_r + tool_radius + offset
     else:
         path_r = target_r - tool_radius + offset
-        if path_r <= 1e-9:
+        if path_r <= _tol.EPS:
             raise ToolpathError(
                 f"A ferramenta Ø{2 * tool_radius:.2f} mm não cabe no furo Ø{dia:.2f} mm do Circular."
             )
-    if path_r <= 1e-9:
+    if path_r <= _tol.EPS:
         raise ToolpathError("O raio do caminho do Circular precisa ser maior que zero.")
     top = float(heights["top"])
     bottom = float(heights["bottom"])
@@ -330,15 +332,15 @@ def generate_circle_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             initialized = True
         tpv._add_rapid(moves, start[0], start[1], retract)
         z_from = feed_z if li == 0 else prev_level
-        if retract > z_from + 1e-9:
+        if retract > z_from + _tol.EPS:
             tpv._add_move(moves, "plunge", start[0], start[1], z_from)
-        if z_from > z + 1e-9 and ramp_type != "none":
+        if z_from > z + _tol.EPS and ramp_type != "none":
             ex, ey, _px, _py, ln, _ed = tpv._append_path_ramp(
                 moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
             )
             cut_length += ln
         else:
-            if z_from > z + 1e-9:
+            if z_from > z + _tol.EPS:
                 tpv._add_move(moves, "plunge", start[0], start[1], z)
             ex, ey, _px, _py, ln, _ed = tpv._append_flat_loop(moves, loop, True, z, 0.0)
             cut_length += ln
@@ -365,7 +367,7 @@ def _circle_helix(params: dict[str, Any], passes_cfg: dict[str, Any], tool: dict
                   mode: str, cw: bool, tool_radius: float) -> dict[str, Any]:
     """Circular com descida helicoidal (furo ou pino), em arcos G2/G3."""
     clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
-    if top - bottom <= 1e-9:
+    if top - bottom <= _tol.EPS:
         raise ToolpathError("A altura do topo precisa ficar acima do fundo do Circular.")
     pitch = float(passes_cfg.get("bore_pitch", 1.0) or 1.0)
     if str(passes_cfg.get("bore_pitch_mode", "pitch") or "pitch") == "angle":
@@ -375,7 +377,7 @@ def _circle_helix(params: dict[str, Any], passes_cfg: dict[str, Any], tool: dict
         pitch = 2.0 * math.pi * path_r * math.tan(math.radians(ang))
     if pitch <= 0.0:
         raise ToolpathError("O passo helicoidal do Circular precisa ser maior que zero.")
-    pitch = max(1e-4, pitch)
+    pitch = max(_tol.LINEAR, pitch)
     depth = top - bottom
     turns = max(0.25, depth / pitch)
     ccw = not cw
@@ -384,9 +386,9 @@ def _circle_helix(params: dict[str, Any], passes_cfg: dict[str, Any], tool: dict
     # Pino: entra por fora; furo: o início já fica dentro do furo.
     tpv._add_rapid(moves, sx, sy, clearance)
     tpv._add_rapid(moves, sx, sy, retract)
-    if retract > feed_z + 1e-9:
+    if retract > feed_z + _tol.EPS:
         tpv._add_move(moves, "plunge", sx, sy, feed_z)
-    if feed_z > top + 1e-9:
+    if feed_z > top + _tol.EPS:
         tpv._add_move(moves, "plunge", sx, sy, top)
     ex, ey, _ez, cut_length, _na = _append_helix_arcs(moves, cx, cy, path_r, 0.0, top, bottom, turns, ccw=ccw)
     if bool(passes_cfg.get("bore_bottom_pass", True)):
@@ -438,13 +440,13 @@ def generate_thread_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         path_r = target_r + tool_radius
     else:
         path_r = target_r - tool_radius
-        if path_r <= 1e-9:
+        if path_r <= _tol.EPS:
             raise ToolpathError(
                 f"A ferramenta Ø{2 * tool_radius:.2f} mm é grande demais para roscar Ø{dia:.2f} mm."
             )
     top = float(heights["top"])
     bottom = float(heights["bottom"])
-    if top - bottom <= 1e-9:
+    if top - bottom <= _tol.EPS:
         raise ToolpathError("A altura do topo precisa ficar acima do fundo para roscar.")
     depth = top - bottom
     turns = max(1.0 / 36.0, depth / pitch)
@@ -458,7 +460,7 @@ def generate_thread_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         sy = cy + path_r * math.sin(angle0)
         tpv._add_rapid(moves, sx, sy, clearance)
         tpv._add_rapid(moves, sx, sy, retract)
-        if retract > feed_z + 1e-9:
+        if retract > feed_z + _tol.EPS:
             tpv._add_move(moves, "plunge", sx, sy, feed_z)
         z_start = top
         tpv._add_move(moves, "plunge", sx, sy, z_start)
@@ -605,7 +607,7 @@ def _inside_tri_projection(p: tuple[float, float, float], a: tuple[float, float,
     w0 = ((p1[1] - p2[1]) * (q[0] - p2[0]) + (p2[0] - p1[0]) * (q[1] - p2[1])) / den
     w1 = ((p2[1] - p0[1]) * (q[0] - p2[0]) + (p0[0] - p2[0]) * (q[1] - p2[1])) / den
     w2 = 1.0 - w0 - w1
-    return w0 >= -1e-4 and w1 >= -1e-4 and w2 >= -1e-4
+    return w0 >= -_tol.LINEAR and w1 >= -_tol.LINEAR and w2 >= -_tol.LINEAR
 
 
 def _exact_face_normal(shape: Any, tri: dict[str, Any], point: tuple[float, float, float]
@@ -721,7 +723,7 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             tpv._add_rapid(moves, sx, sy, clearance)
             initialized = True
         tpv._add_rapid(moves, sx, sy, retract)
-        if retract > feed_z + 1e-9:
+        if retract > feed_z + _tol.EPS:
             tpv._add_move(moves, "plunge", sx, sy, feed_z)
         tpv._add_move(moves, "plunge", sx, sy, pts[0][2])
         prev = pts[0]
@@ -732,7 +734,7 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             cut_length += math.dist(prev, (x, y, z))
             prev = (x, y, z)
             min_z = z if min_z is None else min(min_z, z)
-        if _closed and math.dist(pts[0], prev) > 1e-6:
+        if _closed and math.dist(pts[0], prev) > _tol.POINT:
             x, y, z = pts[0][0], pts[0][1], pts[0][2]
             tpv._add_move(moves, "cut", x, y, z)
             cut_length += math.dist(prev, (x, y, z))
@@ -746,7 +748,7 @@ def generate_trace_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
     warnings = list(summary.get("warnings", []))
     flute = float(tool.get("flute_length", 0.0))
     depth = (max(0.0, heights["top"] - (min_z if min_z is not None else heights["top"])))
-    if flute > 0.0 and depth > flute + 1e-9:
+    if flute > 0.0 and depth > flute + _tol.EPS:
         warnings.append("A profundidade do Trace passa do comprimento de corte da ferramenta.")
     return {
         "kind": "mill_trace", "moves": moves, "warnings": warnings,
@@ -780,7 +782,7 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
             tip = 90.0
         if tip > 1.0 and tip < 179.0:
             max_depth = (width / 2.0) / math.tan(math.radians(tip / 2.0))
-            if depth_total > max_depth + 1e-9:
+            if depth_total > max_depth + _tol.EPS:
                 warnings.append(
                     f"Profundidade de gravação {depth_total:.2f} mm limitada a {max_depth:.2f} mm para largura {width:.2f} mm."
                 )
@@ -806,7 +808,7 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
         # projeta as curvas na altura de gravação; com modelo 3D desloca pela
         # normal da superfície em cada passada (topo plano: normal +Z, igual a Z).
         flat = [(p[0], p[1]) for p in pts]
-        if closed and len(flat) > 2 and math.hypot(flat[0][0] - flat[-1][0], flat[0][1] - flat[-1][1]) < 1e-6:
+        if closed and len(flat) > 2 and math.hypot(flat[0][0] - flat[-1][0], flat[0][1] - flat[-1][1]) < _tol.POINT:
             flat = flat[:-1]
         if tolerance > 0.0 or smoothing > 0:
             flat = tpv._apply_smoothing(flat, tolerance, smoothing, closed)
@@ -834,16 +836,16 @@ def generate_engrave_toolpath(operation: Any, doc: Any | None = None) -> dict[st
                 tpv._add_rapid(moves, sx, sy, clearance)
                 initialized = True
             tpv._add_rapid(moves, sx, sy, retract)
-            if retract > feed_z + 1e-9:
+            if retract > feed_z + _tol.EPS:
                 tpv._add_move(moves, "plunge", sx, sy, feed_z)
-            if feed_z > sz + 1e-9 or retract > sz + 1e-9:
+            if feed_z > sz + _tol.EPS or retract > sz + _tol.EPS:
                 tpv._add_move(moves, "plunge", sx, sy, sz)
             prev = pass_pts[0]
             for q in pass_pts[1:]:
                 tpv._add_move(moves, "cut", q[0], q[1], q[2])
                 cut_length += math.hypot(q[0] - prev[0], q[1] - prev[1])
                 prev = q
-            if closed and math.hypot(pass_pts[0][0] - prev[0], pass_pts[0][1] - prev[1]) > 1e-6:
+            if closed and math.hypot(pass_pts[0][0] - prev[0], pass_pts[0][1] - prev[1]) > _tol.POINT:
                 tpv._add_move(moves, "cut", pass_pts[0][0], pass_pts[0][1], pass_pts[0][2])
                 cut_length += math.hypot(pass_pts[0][0] - prev[0], pass_pts[0][1] - prev[1])
             tpv._add_move(moves, "retract", prev[0], prev[1], retract)
@@ -921,15 +923,15 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
             tpv._add_rapid(moves, start[0], start[1], clearance)
             initialized = True
         # Trechos abertos do Rest ficam em cantos distintos: sempre sobe entre eles.
-        can_link = closed and last_closed and last_z != 0.0 and abs(last_z - z) < 1e-9
-        if not can_link and last_z != 0.0 and last_z < retract - 1e-9:
+        can_link = closed and last_closed and last_z != 0.0 and abs(last_z - z) < _tol.EPS
+        if not can_link and last_z != 0.0 and last_z < retract - _tol.EPS:
             tpv._add_move(moves, "retract", last_x, last_y, retract)
             last_z = retract
         if can_link:
             tpv._add_move(moves, "link", start[0], start[1], z)
         else:
             tpv._add_rapid(moves, start[0], start[1], retract)
-            if retract > z_from + 1e-9:
+            if retract > z_from + _tol.EPS:
                 tpv._add_move(moves, "plunge", start[0], start[1], z_from)
         if use_ramp:
             ex, ey, _px, _py, ln, _ed = tpv._append_path_ramp(
@@ -937,7 +939,7 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
             )
             cut_length += ln
         else:
-            if z_from > z + 1e-9 and not can_link:
+            if z_from > z + _tol.EPS and not can_link:
                 tpv._add_move(moves, "plunge", start[0], start[1], z)
             ex, ey, _px, _py, ln, _ed = tpv._append_flat_loop(moves, loop, closed, z, 0.0)
             cut_length += ln
@@ -959,9 +961,9 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
             boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl])
         floor_z = float(region.get("floor_z")) if region.get("floor_z") is not None else float(heights["bottom"])
         top = float(heights["top"])
-        if top <= floor_z + 1e-9:
-            top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
-        if top <= floor_z + 1e-9:
+        if top <= floor_z + _tol.EPS:
+            top = max(float(ctx.get("model_top", 0.0)), floor_z + _tol.POINT)
+        if top <= floor_z + _tol.EPS:
             raise ToolpathError(f"{prefix}: a altura do topo precisa ficar acima do fundo da cavidade.")
         try:
             inner = tpv.offset_contour(boundary, -clearance_margin)
@@ -980,11 +982,11 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
 
         def loop_clear(loop: list[tuple[float, float]]) -> bool:
             for island, expanded in zip(islands, expanded_islands):
-                if tpv._polyline_edge_distance(loop, True, expanded) < 1e-4:
+                if tpv._polyline_edge_distance(loop, True, expanded) < _tol.LINEAR:
                     return False
                 if any(tpv._point_in_polygon(p, expanded) for p in loop):
                     return False
-                if tpv._polyline_edge_distance(loop, True, island) < clearance_margin - 1e-4:
+                if tpv._polyline_edge_distance(loop, True, island) < clearance_margin - _tol.LINEAR:
                     return False
             return True
 
@@ -1006,17 +1008,17 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
             distance += spacing
         if not loops:
             raise ToolpathError(f"{prefix}: nenhum laço Adaptive seguro foi encontrado.")
-        if min_cut_radius > 1e-9:
+        if min_cut_radius > _tol.EPS:
             def _loop_mean_radius(lp: list[tuple[float, float]]) -> float:
                 area = abs(tpv._signed_area(lp))
                 per = sum(math.hypot(lp[(k + 1) % len(lp)][0] - lp[k][0], lp[(k + 1) % len(lp)][1] - lp[k][1])
                           for k in range(len(lp)))
-                return (2.0 * area / per) if per > 1e-9 else 0.0
-            kept = [lp for lp in loops if _loop_mean_radius(lp) >= min_cut_radius - 1e-9]
+                return (2.0 * area / per) if per > _tol.EPS else 0.0
+            kept = [lp for lp in loops if _loop_mean_radius(lp) >= min_cut_radius - _tol.EPS]
             if kept:
                 loops = kept
         closed_flags = [True] * len(loops)
-        if rest_machining and rest_tool_dia > 2.0 * tool_radius + 1e-6:
+        if rest_machining and rest_tool_dia > 2.0 * tool_radius + _tol.POINT:
             # Rest 2D real: só a sobra da ferramenta anterior (booleana de áreas).
             from .toolpath.rest2d import rest_chains
             try:
@@ -1056,7 +1058,7 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
     tpv.report_progress(84, "Emitindo movimentos Adaptive…")
     if not initialized:
         raise ToolpathError("Nenhum percurso Adaptive foi gerado.")
-    if last_z < retract - 1e-9:
+    if last_z < retract - _tol.EPS:
         tpv._add_move(moves, "retract", last_x, last_y, retract)
     tpv._add_rapid(moves, last_x, last_y, clearance)
     tpv._audit_rapids(moves, retract, clearance)
@@ -1112,7 +1114,7 @@ def _area_emit_level(
     if not moves:
         tpv._add_rapid(moves, sx, sy, retract)
     else:
-        if cur_z < retract - 1e-9:
+        if cur_z < retract - _tol.EPS:
             tpv._add_move(moves, "retract", cur_x, cur_y, retract)
         tpv._add_rapid(moves, sx, sy, retract)
     cur_x, cur_y, cur_z = sx, sy, retract
@@ -1123,7 +1125,7 @@ def _area_emit_level(
     if math.hypot(hx - sx, hy - sy) > max(helix_radius * 4.0, 10.0):
         hx, hy = sx, sy
     drop = max(0.0, cur_z - z)
-    if ramp_type != "none" and drop > 1e-9 and helix_radius > 1e-6:
+    if ramp_type != "none" and drop > _tol.EPS and helix_radius > _tol.POINT:
         # Hélice de 1,5 volta em torno do centro seguro, descendo do plano de
         # retração até z (o rápido fica sempre na altura de retração).
         tpv._add_rapid(moves, hx + helix_radius, hy, cur_z)
@@ -1132,7 +1134,7 @@ def _area_emit_level(
         turns = 1.5
         if 0.1 <= ramp_angle < 89.0:
             per_turn = 2.0 * math.pi * helix_radius * math.tan(math.radians(ramp_angle))
-            if per_turn > 1e-9:
+            if per_turn > _tol.EPS:
                 turns = max(0.5, min(60.0, drop / per_turn))
         steps = max(12, int(24 * turns))
         prev_x, prev_y, prev_z = cur_x, cur_y, cur_z
@@ -1146,7 +1148,7 @@ def _area_emit_level(
             cut_len += math.hypot(px - prev_x, py - prev_y)
             prev_x, prev_y, prev_z = px, py, pz
         cur_x, cur_y, cur_z = prev_x, prev_y, prev_z
-    elif cur_z > z + 1e-9:
+    elif cur_z > z + _tol.EPS:
         tpv._add_move(moves, "plunge", cur_x, cur_y, z)
         cur_z = z
     # 3) Segmentos devolvidos pelo Adaptive2d, na ordem
@@ -1157,12 +1159,12 @@ def _area_emit_level(
             stats["loops"] += 1
             for idx, (qx, qy) in enumerate(pts):
                 qx, qy = float(qx), float(qy)
-                if idx == 0 and (abs(cur_z - z) > 1e-9 or abs(cur_x - qx) > 1e-5 or abs(cur_y - qy) > 1e-5):
-                    if cur_z > z + 1e-9:
+                if idx == 0 and (abs(cur_z - z) > _tol.EPS or abs(cur_x - qx) > 1e-5 or abs(cur_y - qy) > 1e-5):
+                    if cur_z > z + _tol.EPS:
                         # se estamos na altura de retração, desce em avanço; se em altura maior, mergulha
-                        tpv._add_move(moves, "plunge", cur_x, cur_y, z) if abs(cur_x - qx) < 1e-4 and abs(cur_y - qy) < 1e-4 else None
-                        if not (abs(cur_x - qx) < 1e-4 and abs(cur_y - qy) < 1e-4):
-                            if cur_z >= retract - 1e-6:
+                        tpv._add_move(moves, "plunge", cur_x, cur_y, z) if abs(cur_x - qx) < _tol.LINEAR and abs(cur_y - qy) < _tol.LINEAR else None
+                        if not (abs(cur_x - qx) < _tol.LINEAR and abs(cur_y - qy) < _tol.LINEAR):
+                            if cur_z >= retract - _tol.POINT:
                                 tpv._add_rapid(moves, qx, qy, retract)
                             else:
                                 tpv._add_guarded_link(moves, qx, qy, cur_z)
@@ -1175,20 +1177,20 @@ def _area_emit_level(
                 cur_x, cur_y, cur_z = qx, qy, z
         elif kind == "link_clear":
             stats["links"] += 1
-            if abs(cur_z - z) > 1e-9:
-                if cur_z < retract - 1e-9:
+            if abs(cur_z - z) > _tol.EPS:
+                if cur_z < retract - _tol.EPS:
                     tpv._add_move(moves, "retract", cur_x, cur_y, retract)
                 tpv._add_rapid(moves, cur_x, cur_y, retract)
                 cur_z = retract
             for qx, qy in pts:
                 qx, qy = float(qx), float(qy)
-                _lk = tpv._mv("link", qx, qy, z if abs(cur_z - z) < 1e-9 else retract)
+                _lk = tpv._mv("link", qx, qy, z if abs(cur_z - z) < _tol.EPS else retract)
                 _lk["guarded"] = True  # ligação interna do area.Adaptive2d
                 moves.append(_lk)
                 cur_x, cur_y = qx, qy
         elif kind == "link_not_clear":
             stats["links"] += 1
-            if cur_z < retract - 1e-9:
+            if cur_z < retract - _tol.EPS:
                 tpv._add_move(moves, "retract", cur_x, cur_y, retract)
             tpv._add_rapid(moves, cur_x, cur_y, retract)
             cur_z = retract
@@ -1197,10 +1199,10 @@ def _area_emit_level(
                 tpv._add_rapid(moves, qx, qy, retract)
                 cur_x, cur_y = qx, qy
     # 4) Retrai ao fim do nível (o próximo nível/região decide nova entrada)
-    if cur_z < retract - 1e-9:
+    if cur_z < retract - _tol.EPS:
         tpv._add_move(moves, "retract", cur_x, cur_y, retract)
         cur_z = retract
-    elif cur_z > z + 1e-9:
+    elif cur_z > z + _tol.EPS:
         tpv._add_move(moves, "retract", cur_x, cur_y, retract)
     end_x, end_y, end_z = cur_x, cur_y, cur_z
     return end_x, end_y, end_z, stats, cut_len
@@ -1260,9 +1262,9 @@ def _generate_adaptive_area(operation: Any, doc: Any, setup: Any, tool: Any,
             boundaries.append([[round(x, 4), round(y, 4)] for x, y in isl])
         floor_z = float(region["floor_z"]) if region.get("floor_z") is not None else float(heights["bottom"])
         top = float(heights["top"])
-        if top <= floor_z + 1e-9:
-            top = max(float(ctx.get("model_top", 0.0)), floor_z + 1e-6)
-        if top <= floor_z + 1e-9:
+        if top <= floor_z + _tol.EPS:
+            top = max(float(ctx.get("model_top", 0.0)), floor_z + _tol.POINT)
+        if top <= floor_z + _tol.EPS:
             raise ToolpathError(f"{prefix}: a altura do topo precisa ficar acima do fundo da cavidade.")
         tpv.report_progress(35, "Executando area.Adaptive2d…")
         try:
@@ -1333,9 +1335,9 @@ def generate_adaptive_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     passes_cfg = params.get("passes", {})
     tool_dia = float(tool.get("diameter", 0.0) or 0.0)
     need_offsets = (
-        float(passes_cfg.get("adaptive_min_radius", 0.0) or 0.0) > 1e-9
+        float(passes_cfg.get("adaptive_min_radius", 0.0) or 0.0) > _tol.EPS
         or (bool(passes_cfg.get("rest_machining", False))
-            and float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0) > tool_dia + 1e-6)
+            and float(passes_cfg.get("rest_tool_diameter", 0.0) or 0.0) > tool_dia + _tol.POINT)
     )
     tpv.report_progress(12, "Preparando desbaste Adaptive…")
     if aa.available() and not need_offsets:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -61,8 +63,8 @@ def _origin(ctx: dict[str, Any]) -> list[float]:
 def _add(moves: list[dict[str, Any]], type_: str, x: float, z: float, **extra: Any) -> None:
     if moves:
         last = moves[-1]
-        if (last.get("type") == type_ and abs(float(last.get("x", 0.0)) - x) < 1e-6
-                and abs(float(last.get("z", 0.0)) - z) < 1e-6 and not extra):
+        if (last.get("type") == type_ and abs(float(last.get("x", 0.0)) - x) < _tol.POINT
+                and abs(float(last.get("z", 0.0)) - z) < _tol.POINT and not extra):
             return
     mv: dict[str, Any] = {"type": type_, "x": round(float(x), 4), "y": 0.0, "z": round(float(z), 4)}
     mv.update(extra)
@@ -82,13 +84,13 @@ def _audit_lathe(moves: list[dict[str, Any]], ctx: dict[str, Any], heights: dict
     min_z = chuck + 0.5
     for i, mv in enumerate(moves):
         x, z = float(mv.get("x", 0.0)), float(mv.get("z", 0.0))
-        if z < min_z - 1e-6:
+        if z < min_z - _tol.POINT:
             raise ToolpathError(
                 f"Movimento abaixo do plano seguro da placa (Z={z:.2f} < {min_z:.2f}); operação cancelada."
             )
         if mv.get("type") in ("rapid", "retract"):
-            if (stock_bottom - 1e-6 <= z <= stock_top + 1e-6 and -1e-6 <= x < stock_r - 1e-4
-                    and x > allow_axis_radius + 1e-4):
+            if (stock_bottom - _tol.POINT <= z <= stock_top + _tol.POINT and -_tol.POINT <= x < stock_r - _tol.LINEAR
+                    and x > allow_axis_radius + _tol.LINEAR):
                 raise ToolpathError(
                     "Rápido dentro do bruto detectado na trajetória de torneamento; operação cancelada."
                 )
@@ -208,9 +210,9 @@ def _level_intervals(poly: list[tuple[float, float]], level: float) -> list[tupl
         r0, z0 = poly[i]
         r1, z1 = poly[i + 1]
         a, b = r0 - level, r1 - level
-        if abs(a) <= 1e-9 and abs(b) <= 1e-9:
+        if abs(a) <= _tol.EPS and abs(b) <= _tol.EPS:
             continue
-        if abs(a) <= 1e-9:
+        if abs(a) <= _tol.EPS:
             raw.append(z0)
         elif a * b < 0.0:
             t = a / (a - b)
@@ -229,7 +231,7 @@ def _level_intervals(poly: list[tuple[float, float]], level: float) -> list[tupl
             r0, z0 = poly[i]
             r1, z1 = poly[i + 1]
             lo, hi = min(z0, z1), max(z0, z1)
-            if lo - 1e-9 <= zq <= hi + 1e-9:
+            if lo - _tol.EPS <= zq <= hi + _tol.EPS:
                 if abs(z1 - z0) <= 1e-12:
                     val = max(r0, r1)
                 else:
@@ -252,12 +254,12 @@ def _level_intervals(poly: list[tuple[float, float]], level: float) -> list[tupl
 
 
 def _levels_by_depth(start: float, stop: float, step: float) -> list[float]:
-    if step <= 1e-9:
+    if step <= _tol.EPS:
         raise ToolpathError("A profundidade de corte precisa ser maior que zero.")
     out: list[float] = []
     cur = start - step
     guard = 0
-    while cur > stop + 1e-6 and guard < 5000:
+    while cur > stop + _tol.POINT and guard < 5000:
         guard += 1
         out.append(cur)
         cur -= step
@@ -273,7 +275,7 @@ def generate_lathe_face(operation: Any, doc: Any | None = None) -> dict[str, Any
     stock_axial = max(0.0, _fnum(passes_cfg.get("stock_to_leave_axial"), 0.0))
     z_start = float(ctx["stock_top"])
     z_target = float(heights["top"]) + stock_axial
-    if z_start - z_target <= 1e-9:
+    if z_start - z_target <= _tol.EPS:
         raise ToolpathError(
             "Não há material acima da face para facear (aumente o sobremetal na face do bruto ou reduza a altura do topo)."
         )
@@ -282,7 +284,7 @@ def generate_lathe_face(operation: Any, doc: Any | None = None) -> dict[str, Any
     step = max(0.05, float(passes_cfg.get("max_stepdown", 0.0) or 0.0) or cd["depth_of_cut"])
     multiple = bool(passes_cfg.get("multiple_depths", True))
     if multiple:
-        n = max(1, int(math.ceil(depth / step - 1e-9)))
+        n = max(1, int(math.ceil(depth / step - _tol.EPS)))
         levels = [z_start - depth * (i + 1) / n for i in range(n)]
     else:
         levels = [z_target]
@@ -363,16 +365,16 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
     profile_min_z = min(p[1] for p in profile_pts0) if profile_pts0 else 0.0
     if internal:
         min_bore = max(0.0, _fnum(tool.get("min_bore_diameter"), 0.0))
-        if profile_min_r <= 1e-6:
+        if profile_min_r <= _tol.POINT:
             raise ToolpathError("O perfil interno não tem furo axial válido para mandrilar.")
         existing_dia = 2.0 * profile_min_r
-        if min_bore > existing_dia + 1e-6:
+        if min_bore > existing_dia + _tol.POINT:
             raise ToolpathError(
                 f"A barra interna tem diâmetro mínimo Ø{min_bore:.2f} mm, maior que o furo existente Ø{existing_dia:.2f} mm."
             )
         depth_internal = profile_max_z - profile_min_z
         flute = float(tool.get("flute_length", 0.0) or 0.0)
-        if flute > 0.0 and depth_internal > flute + 1e-6:
+        if flute > 0.0 and depth_internal > flute + _tol.POINT:
             raise ToolpathError(
                 f"A barra interna tem comprimento de corte {flute:.2f} mm, insuficiente para o furo de {depth_internal:.2f} mm."
             )
@@ -397,7 +399,7 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
             continue
         intervals = _level_intervals(poly, level)
         for (z_hi, z_lo) in intervals:
-            if z_hi - z_lo <= 1e-4:
+            if z_hi - z_lo <= _tol.LINEAR:
                 continue
             _add_rapid(moves, safe_x, clearance)
             _add_rapid(moves, safe_x, z_hi)
@@ -409,8 +411,8 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
             # (sem entrar na placa), depois recua em X e retorna em rápido no Z inicial.
             delta = max(0.5, min(step, 2.0))
             max_exit = max(0.0, z_lo - (float(ctx.get("chuck_z", -1e6)) + 1.0))
-            delta = min(delta, max_exit) if max_exit > 1e-6 else 0.0
-            if delta > 1e-6:
+            delta = min(delta, max_exit) if max_exit > _tol.POINT else 0.0
+            if delta > _tol.POINT:
                 r_exit = min(safe_x, level + delta)
                 dz = r_exit - level
                 z_exit = z_lo - dz
@@ -418,11 +420,11 @@ def generate_lathe_profile(operation: Any, doc: Any | None = None, *, internal: 
                 cut_length += math.hypot(r_exit - level, z_exit - z_lo)
             else:
                 r_exit, z_exit = level, z_lo
-            if r_exit < safe_x - 1e-9:
+            if r_exit < safe_x - _tol.EPS:
                 _add(moves, "lead_out", safe_x, z_exit, feed=feed)
             _add_rapid(moves, safe_x, z_initial)
     # Semi-acabamento / acabamento seguindo o perfil limite (ou final quando sem sobremetal).
-    use_final = stock_radial <= 1e-9 and stock_axial <= 1e-9
+    use_final = stock_radial <= _tol.EPS and stock_axial <= _tol.EPS
     path_prims = finish_prims if use_final else limit_prims
     finish_passes = max(1, int(passes_cfg.get("finish_passes", 1) or 1))
     if not use_final:
@@ -482,14 +484,14 @@ def generate_lathe_drill(operation: Any, doc: Any | None = None) -> dict[str, An
     top = max(float(ctx["stock_top"]), float(heights["top"]))
     depth_param = max(0.0, _fnum(passes_cfg.get("lathe_hole_depth"), 0.0))
     bottom = top - depth_param if depth_param > 0.0 else float(heights["bottom"])
-    if top - bottom <= 1e-9:
+    if top - bottom <= _tol.EPS:
         if depth_param <= 0.0:
             raise ToolpathError("Profundidade de furo nula: informe a profundidade ou ajuste a altura do fundo.")
         bottom = top - 1.0
     depth = top - bottom
     flute = float(tool.get("flute_length", 0.0) or 0.0)
     warnings: list[str] = []
-    if flute > 0.0 and depth > flute + 1e-6:
+    if flute > 0.0 and depth > flute + _tol.POINT:
         warnings.append(
             f"A profundidade do furo ({depth:.2f} mm) passa do comprimento de corte da ferramenta ({flute:.2f} mm)."
         )
@@ -550,7 +552,7 @@ def generate_lathe_groove(operation: Any, doc: Any | None = None) -> dict[str, A
     width = _fnum(passes_cfg.get("lathe_groove_width"), 0.0)
     if width <= 0.0:
         width = tool_w
-    if width < tool_w - 1e-6:
+    if width < tool_w - _tol.POINT:
         raise ToolpathError(
             f"A largura do canal ({width:.2f} mm) é menor que a largura da ferramenta ({tool_w:.2f} mm)."
         )
@@ -565,15 +567,15 @@ def generate_lathe_groove(operation: Any, doc: Any | None = None) -> dict[str, A
     if top_r is None:
         raise ToolpathError("A posição Z do canal está fora do perfil do modelo.")
     bottom_r = top_r - depth
-    if bottom_r < -1e-6:
+    if bottom_r < -_tol.POINT:
         raise ToolpathError("A profundidade do canal passa do centro da peça.")
     bottom_r = max(0.0, bottom_r)
     span = max(0.0, width - tool_w)
-    if span <= 1e-9:
+    if span <= _tol.EPS:
         centers = [z_center]
     else:
         step = max(0.1 * tool_w, tool_w * (1.0 - overlap))
-        n = max(2, int(math.ceil(span / step - 1e-9)) + 1)
+        n = max(2, int(math.ceil(span / step - _tol.EPS)) + 1)
         centers = [z_center - span / 2.0 + span * i / (n - 1) for i in range(n)]
     moves: list[dict[str, Any]] = []
     cut_length = 0.0
@@ -585,16 +587,16 @@ def generate_lathe_groove(operation: Any, doc: Any | None = None) -> dict[str, A
         _add_rapid(moves, safe_x, z)
         _add(moves, "plunge", safe_x, z, feed=feed)
         _add(moves, "cut", r_top + 0.5, z, feed=feed)
-        if peck > 1e-9 and (r_top + 0.5 - r_bot) > peck + 1e-9:
+        if peck > _tol.EPS and (r_top + 0.5 - r_bot) > peck + _tol.EPS:
             r_cur = r_top + 0.5
             guard = 0
-            while r_cur > r_bot + 1e-9 and guard < 1000:
+            while r_cur > r_bot + _tol.EPS and guard < 1000:
                 guard += 1
                 r_next = max(r_bot, r_cur - peck)
                 _add(moves, "cut", r_next, z, feed=feed)
                 cut_length += r_cur - r_next
                 r_cur = r_next
-                if r_cur > r_bot + 1e-9:
+                if r_cur > r_bot + _tol.EPS:
                     # quebra-cavaco: afasta em avanço (sem rápido dentro do bruto)
                     _add(moves, "lead_out", min(r_cur + min(0.5, peck * 0.25), safe_x), z, feed=feed)
                     _add(moves, "cut", r_cur, z, feed=feed)
@@ -622,7 +624,7 @@ def generate_lathe_groove(operation: Any, doc: Any | None = None) -> dict[str, A
         _add_rapid(moves, safe_x, left_center)
         _add(moves, "plunge", safe_x, left_center, feed=feed)
         _add(moves, "cut", bottom_r, left_center, feed=feed)
-        if span > 1e-9:
+        if span > _tol.EPS:
             _add(moves, "cut", bottom_r, right_center, feed=feed)
             cut_length += span
         _add(moves, "lead_out", safe_x, right_center, feed=feed)
@@ -665,14 +667,14 @@ def generate_lathe_partoff(operation: Any, doc: Any | None = None) -> dict[str, 
     # Remove pontos não estritamente decrescentes/duplicados
     seq: list[float] = []
     for r in radii:
-        if r < safe_x - 1e-9 and (not seq or r < seq[-1] - 1e-9):
+        if r < safe_x - _tol.EPS and (not seq or r < seq[-1] - _tol.EPS):
             seq.append(r)
     cur = safe_x
     for r in seq:
-        f = feed * reduction if r <= threshold + 1e-9 or cur <= threshold + 1e-9 else feed
+        f = feed * reduction if r <= threshold + _tol.EPS or cur <= threshold + _tol.EPS else feed
         _add(moves, "cut", r, z, feed=f)
         cur = r
-    if cur > bottom_x + 1e-9:
+    if cur > bottom_x + _tol.EPS:
         _add(moves, "cut", bottom_x, z, feed=feed * reduction)
     _add(moves, "lead_out", safe_x, z, feed=feed)
     _add_rapid(moves, safe_x, clearance)
@@ -797,7 +799,7 @@ def _smooth_lathe_result(operation: Any, result: dict[str, Any]) -> dict[str, An
             nxt = moves[j]
             if str(nxt.get("type", "")) != "cut" or "arc" in nxt or "corner" in nxt:
                 break
-            if abs(float(nxt.get("y", 0.0)) - float(run[-1].get("y", 0.0))) > 1e-6:
+            if abs(float(nxt.get("y", 0.0)) - float(run[-1].get("y", 0.0))) > _tol.POINT:
                 break
             run.append(nxt)
             j += 1

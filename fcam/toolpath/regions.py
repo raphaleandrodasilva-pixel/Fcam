@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -52,12 +54,12 @@ def _subtract_intervals(base: list[tuple[float, float]], cuts: list[tuple[float,
     for lo, hi in base:
         cur = lo
         for c0, c1 in cuts:
-            if c1 <= cur + 1e-9 or c0 >= hi - 1e-9:
+            if c1 <= cur + _tol.EPS or c0 >= hi - _tol.EPS:
                 continue
-            if c0 > cur + 1e-9:
+            if c0 > cur + _tol.EPS:
                 out.append((cur, min(c0, hi)))
             cur = max(cur, c1)
-            if cur >= hi - 1e-9:
+            if cur >= hi - _tol.EPS:
                 break
         if hi - cur > 1e-7:
             out.append((cur, hi))
@@ -165,11 +167,11 @@ def resolve_feature_regions(doc: Any, refs: list[Any] | None, ctx: dict[str, flo
         if not ch.get("closed"):
             continue
         pts = _clean_loop([coord.to_wcs_xy(float(x), float(y), ctx) for x, y in ch.get("points", [])])
-        if len(pts) >= 3 and abs(_signed_area(pts)) > 1e-6:
+        if len(pts) >= 3 and abs(_signed_area(pts)) > _tol.POINT:
             loops.append(_ccw(pts))
         for isl in ch.get("islands", []) or []:
             ip = _clean_loop([coord.to_wcs_xy(float(x), float(y), ctx) for x, y in isl])
-            if len(ip) >= 3 and abs(_signed_area(ip)) > 1e-6:
+            if len(ip) >= 3 and abs(_signed_area(ip)) > _tol.POINT:
                 loops.append(_ccw(ip))
     loops.sort(key=lambda lp: -abs(_signed_area(lp)))
     out["loops"] = loops
@@ -178,7 +180,7 @@ def resolve_feature_regions(doc: Any, refs: list[Any] | None, ctx: dict[str, flo
         cy = sum(p[1] for p in lp) / len(lp)
         depth = 0
         for j, other in enumerate(loops):
-            if i == j or abs(_signed_area(other)) <= abs(_signed_area(lp)) + 1e-6:
+            if i == j or abs(_signed_area(other)) <= abs(_signed_area(lp)) + _tol.POINT:
                 continue
             if _point_in_polygon((cx, cy), other):
                 depth += 1
@@ -234,7 +236,7 @@ def auto_wall_refs(doc: Any, seed_refs: list[Any] | None) -> list[list[str]]:
             try:
                 n = face.normalAt(0.0, 0.0)
                 L = math.sqrt(n.x * n.x + n.y * n.y + n.z * n.z)
-                if L > 1e-9:
+                if L > _tol.EPS:
                     return (n.x / L, n.y / L, n.z / L)
             except Exception:
                 pass
@@ -243,7 +245,7 @@ def auto_wall_refs(doc: Any, seed_refs: list[Any] | None) -> list[list[str]]:
                 u0, u1, v0, v1 = face.ParameterRange
                 n = face.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)
                 L = math.sqrt(n.x * n.x + n.y * n.y + n.z * n.z)
-                if L > 1e-9:
+                if L > _tol.EPS:
                     return (n.x / L, n.y / L, n.z / L)
             except Exception:
                 pass

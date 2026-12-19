@@ -9,6 +9,8 @@ trecho é subdividido de novo.
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -59,7 +61,7 @@ def refine_moves(moves: list[dict[str, Any]], mesh: Any, cutter: Any, stock_s: f
     for i in range(1, len(moves)):
         if is_seg[i]:
             ln = math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
-            slope[i] = (pts[i][2] - pts[i - 1][2]) / ln if ln > 1e-9 else 0.0
+            slope[i] = (pts[i][2] - pts[i - 1][2]) / ln if ln > _tol.EPS else 0.0
     long_len = max(4.0 * min_len, cutter.radius)
     cand = [False] * len(moves)
     for i in range(1, len(moves)):
@@ -77,7 +79,7 @@ def refine_moves(moves: list[dict[str, Any]], mesh: Any, cutter: Any, stock_s: f
             ax, ay = pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]
             bx, by = pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]
             la, lb = math.hypot(ax, ay), math.hypot(bx, by)
-            if la > 1e-9 and lb > 1e-9 and (ax * bx + ay * by) / (la * lb) < 0.985:  # > ~10°
+            if la > _tol.EPS and lb > _tol.EPS and (ax * bx + ay * by) / (la * lb) < 0.985:  # > ~10°
                 cand[i] = cand[i + 1] = True
     for i, mv in enumerate(moves):
         if cand[i]:

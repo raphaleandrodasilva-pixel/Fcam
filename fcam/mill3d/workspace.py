@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -82,11 +84,11 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
             if not ch.get("closed"):
                 continue
             pts = [coord.to_wcs_xy(x, y, ctx) for x, y in ch.get("points", [])]
-            if len(pts) >= 3 and abs(tpv._signed_area(pts)) > 1e-6:
+            if len(pts) >= 3 and abs(tpv._signed_area(pts)) > _tol.POINT:
                 loops.append(pts)
             for isl in ch.get("islands", []) or []:
                 ip = [coord.to_wcs_xy(x, y, ctx) for x, y in isl]
-                if len(ip) >= 3 and abs(tpv._signed_area(ip)) > 1e-6:
+                if len(ip) >= 3 and abs(tpv._signed_area(ip)) > _tol.POINT:
                     loops.append(ip)
     else:
         is_cyl = (str(getattr(setup, "StockType", "Box") or "Box") == "Cylinder"
@@ -188,7 +190,7 @@ def clip_line_regions(ax: float, ay: float, bx: float, by: float, regions: list[
                       step: float = 0.5) -> list[tuple[tuple[float, float], tuple[float, float]]]:
     """Intervalos de um segmento (em XY) que ficam dentro das regiões (amostragem + refinamento)."""
     L = math.hypot(bx - ax, by - ay)
-    if L <= 1e-9:
+    if L <= _tol.EPS:
         return []
     n = max(2, int(math.ceil(L / max(0.05, step))))
     segs: list[tuple[tuple[float, float], tuple[float, float]]] = []

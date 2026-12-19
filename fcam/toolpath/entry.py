@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import copy
 import math
 from typing import Any
@@ -23,11 +25,11 @@ def _entry_descents(moves: list[dict[str, Any]], top: float) -> list[tuple[int, 
     i = 0
     while i < n - 1:
         mv = moves[i]
-        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) >= top - 1e-6:
+        if mv.get("type") == "rapid" and float(mv.get("z", 0.0)) >= top - _tol.POINT:
             j = i + 1
             while j < n and moves[j].get("type") in _DESCENT_TYPES:
                 j += 1
-            if j > i + 1 and j < n and float(moves[j - 1].get("z", 0.0)) < top - 1e-6 \
+            if j > i + 1 and j < n and float(moves[j - 1].get("z", 0.0)) < top - _tol.POINT \
                     and moves[j].get("type") not in ("rapid", "retract"):
                 out.append((i, j))
                 i = j
@@ -52,7 +54,7 @@ def _entry_path_clear(part_shape: Any, pts_world: list[tuple[float, float]], z_w
         pieces = [Part.makeCylinder(r, h, App.Vector(x, y, z_world)) for x, y in pts_world]
         for (ax, ay), (bx, by) in zip(pts_world[:-1], pts_world[1:]):
             length = math.hypot(bx - ax, by - ay)
-            if length < 1e-6:
+            if length < _tol.POINT:
                 continue
             box = Part.makeBox(length, 2.0 * r, h)
             box.translate(App.Vector(0.0, -r, 0.0))
@@ -127,10 +129,10 @@ def apply_entry_point(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
         safe_z = float(moves[i_rapid]["z"])
         dx, dy = px - ex, py - ey
         dist = math.hypot(dx, dy)
-        ux, uy = (dx / dist, dy / dist) if dist > 1e-9 else (1.0, 0.0)
+        ux, uy = (dx / dist, dy / dist) if dist > _tol.EPS else (1.0, 0.0)
         # Rampa em zigue-zague para trás do ponto (longe do material).
         rx, ry = ex - ux * ramp_len, ey - uy * ramp_len
-        path_pts = [(ex, ey), (px, py)] if dist > 1e-6 else [(ex, ey), (ex + 1e-3, ey)]
+        path_pts = [(ex, ey), (px, py)] if dist > _tol.POINT else [(ex, ey), (ex + 1e-3, ey)]
         if descent == "ramp":
             path_pts = [(rx, ry)] + path_pts
         key = (round(px, 3), round(py, 3), round(zc, 3))
@@ -147,7 +149,7 @@ def apply_entry_point(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
             drop = max(1e-3, ramp_len * math.tan(math.radians(max(0.5, min(45.0, ramp_angle)))))
             z = feed_z
             at_e = True
-            while z > zc + 1e-6:
+            while z > zc + _tol.POINT:
                 z = max(zc, z - drop)
                 tx, ty = (rx, ry) if at_e else (ex, ey)
                 new_moves.append(_mv("ramp", tx, ty, z))
@@ -156,7 +158,7 @@ def apply_entry_point(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
                 new_moves.append(_mv("ramp", ex, ey, zc))
         else:
             new_moves.append(_mv("plunge", ex, ey, zc))
-        if dist > 1e-6:
+        if dist > _tol.POINT:
             new_moves.append(_mv("cut", px, py, zc))
         cursor = j_cut
     new_moves.extend(moves[cursor:])
@@ -232,7 +234,7 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     bottom = float(heights["bottom"])
     depth_param = float(passes.get("pre_drill_depth", 0.0) or 0.0)
     target = max(bottom, top - depth_param) if depth_param > 0.0 else bottom
-    if target >= top - 1e-9:
+    if target >= top - _tol.EPS:
         return result
     max_peck = max(0.5, min(5.0, float(passes.get("max_stepdown", 2.0) or 2.0)))
     is_real = bool(getattr(operation, "Name", "") and hasattr(doc, "getObject")
@@ -247,16 +249,16 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
         prefix: list[dict[str, Any]] = []
         _add_rapid(prefix, x, y, clearance)
         _add_rapid(prefix, x, y, retract)
-        if retract > feed_z + 1e-9:
+        if retract > feed_z + _tol.EPS:
             _add_move(prefix, "plunge", x, y, feed_z)
         _add_move(prefix, "plunge", x, y, top)
         z = top
         cut_len = 0.0
-        while z > target + 1e-9:
+        while z > target + _tol.EPS:
             z_next = max(target, z - max_peck)
             _add_move(prefix, "plunge", x, y, z_next)
             cut_len += z - z_next
-            if z_next > target + 1e-9:
+            if z_next > target + _tol.EPS:
                 _add_move(prefix, "retract", x, y, min(retract, z_next + 1.0))
                 _add_move(prefix, "plunge", x, y, z_next)
             z = z_next
@@ -276,7 +278,7 @@ def apply_pre_drill_entry(operation: Any, result: dict[str, Any]) -> dict[str, A
     from .. import models
 
     probe_dia = float(passes.get("pre_drill_tool_diameter", 0.0) or 0.0)
-    if probe_dia <= 1e-6:
+    if probe_dia <= _tol.POINT:
         probe_dia = max(0.5, round(float(tool.get("diameter", 6.0) or 6.0) * 0.5, 3))
     probe_tool = None
     tool_name = f"Pré-furo Ø{probe_dia:g} — {getattr(operation, 'Label', operation.Name)}"

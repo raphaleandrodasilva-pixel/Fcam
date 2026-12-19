@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import tolerances as _tol
+
 import math
 from typing import Any
 
@@ -32,7 +34,7 @@ class Cutter:
 
     def rise(self, d: float) -> float:
         """Altura da superfície inferior da ferramenta a uma distância radial d do centro."""
-        if d > self.radius + 1e-9:
+        if d > self.radius + _tol.EPS:
             return float("inf")
         if self.kind == "ball":
             r = self.radius
@@ -166,13 +168,13 @@ def _circle_edge_intersections(px: float, py: float, radius: float, p0, p1):
     ts = [(-B - sq) / (2.0 * A), (-B + sq) / (2.0 * A)]
     out = []
     for t in ts:
-        if -1e-9 <= t <= 1.0 + 1e-9:
+        if -_tol.EPS <= t <= 1.0 + _tol.EPS:
             out.append((p0[0] + dx * t, p0[1] + dy * t))
     return out
 
 
 def _edge_max(p0, p1, cutter: Cutter, px: float, py: float, floor: float = -float("inf")) -> float:
-    """Maior Z de ponta tocando a aresta p0-p1 (exato a ~1e-6 mm).
+    """Maior Z de ponta tocando a aresta p0-p1 (exato a ~_tol.POINT mm).
 
     Ao longo da aresta f(t) = z(t) − rise(d(t)) é côncava (z linear, d convexa,
     rise convexa e crescente), então a busca pela razão áurea acha o máximo.
@@ -223,7 +225,7 @@ def _edge_max(p0, p1, cutter: Cutter, px: float, py: float, floor: float = -floa
     x1 = hi - g * (hi - lo)
     x2 = lo + g * (hi - lo)
     f1, f2 = f(x1), f(x2)
-    eps_t = 1e-4 / math.sqrt(a)  # 0,1 µm ao longo da aresta (f é plana no máximo)
+    eps_t = _tol.LINEAR / math.sqrt(a)  # 0,1 µm ao longo da aresta (f é plana no máximo)
     for _ in range(40):
         if hi - lo <= eps_t:
             break
@@ -250,7 +252,7 @@ def _eval_tri(tri, cutter: Cutter, px: float, py: float, floor: float = -float("
     best = -float("inf")
     for p in (a, b, c):
         d = math.hypot(p[0] - px, p[1] - py)
-        if d <= R + 1e-9:
+        if d <= R + _tol.EPS:
             best = max(best, p[2] - cutter.rise(min(d, R)))
     for p0, p1 in ((a, b), (b, c), (c, a)):
         best = max(best, _edge_max(p0, p1, cutter, px, py, max(best, floor)))
@@ -285,8 +287,8 @@ def _mesh_grid(mesh: "Mesh") -> tuple[float, float, float, dict[tuple[int, int],
         return grid
     tris = mesh.triangles
     n = max(1, len(tris))
-    w = max(1e-6, mesh.xmax - mesh.xmin)
-    h = max(1e-6, mesh.ymax - mesh.ymin)
+    w = max(_tol.POINT, mesh.xmax - mesh.xmin)
+    h = max(_tol.POINT, mesh.ymax - mesh.ymin)
     cell = max(math.sqrt(w * h / n) * 2.0, max(w, h) / 512.0, 1e-3)
     cells: dict[tuple[int, int], list[int]] = {}
     x0, y0 = mesh.xmin, mesh.ymin
@@ -440,7 +442,7 @@ def _ocl_cutter(cutter: Cutter) -> Any:
     if cutter.kind == "flat":
         return ocl.CylCutter(dia, length)
     rc = max(0.0, min(dia / 2.0, float(cutter.corner_radius)))
-    if rc <= 1e-9:
+    if rc <= _tol.EPS:
         return ocl.CylCutter(dia, length)
     return ocl.BullCutter(dia, rc, length)
 
