@@ -1,0 +1,16 @@
+# Testes lentos (>= 5 s) pulados pela suíte rápida (scripts/test_quick.sh).
+# A suíte completa (scripts/test.sh) roda todos — use antes de commit/push.
+# Atualizar: FCAM_DURATIONS=40 scripts/test.sh e ver 'Slowest test durations'.
+test_mill3d.Mill3DBaseTest.test_d4_level_roughing_cavity_with_island
+test_p1_operations.P1Stage6Test.test_new_3d_strategies_generate_and_respond_to_fields
+test_mill3d.Mill3DBaseTest.test_d5_horizontal_scallop_pencil_and_rest
+test_mill3d.Mill3DBaseTest.test_d2_parallel_no_invasion_and_parameters
+test_p6.P6Test.test_p6_scallop_real_variable_step
+test_toolpath.ToolpathTest.test_p5_adaptive_area_multiple_regions_islands_and_fallback
+test_toolpath.ToolpathTest.test_loteE_trace_engrave_and_adaptive
+test_e7.E7Test.test_e7_pencil_rest3d_metadata_and_wire_tolerance
+test_toolpath.DrillToolpathTest.test_loteE_bore_circle_and_thread
+test_mill3d.Mill3DBaseTest.test_d3_waterline_pyramid_closed_loops_no_invasion_and_slopes
+test_toolpath.DrillToolpathTest.test_loteD_dwell_order_cycles_and_templates
+test_p1_operations.P1Stage4Test.test_adaptive_rest_min_radius
+test_p1_operations.P1Stage2Test.test_retraction_policy_and_link_feeds_change_path_and_gcode

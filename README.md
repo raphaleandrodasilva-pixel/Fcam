@@ -298,7 +298,8 @@ Os testes rodam dentro do FreeCAD (`freecad.cmd` para núcleo e
 `freecad` offscreen para GUI):
 
 ```bash
-scripts/test.sh       # núcleo, geometria, pós, simulação, assets, packaging
+scripts/test_quick.sh # dia a dia (~2,5 min): pula os testes lentos de tests/slow_tests.txt
+scripts/test.sh       # completa (~10 min), antes de commit/push: núcleo, geometria, pós, simulação…
 scripts/test_ui.sh    # painéis e diálogos em Qt offscreen
 scripts/test_gui.sh   # workbench carregada no FreeCAD com GUI offscreen
 ```
@@ -352,7 +353,7 @@ fcam/
 resources/
   icons/*.svg, tools/starter_library.json
 scripts/
-  generate_icons.py, test.sh, test_ui.sh, test_gui.sh
+  generate_icons.py, test.sh, test_quick.sh, test_ui.sh, test_gui.sh
 reload_fcam.py              recarregar o FCam sem reiniciar o FreeCAD
 tests/
 docs/
