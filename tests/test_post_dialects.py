@@ -235,3 +235,56 @@ class FagorAndDwellTest(unittest.TestCase):
         for pid in ("grbl", "linuxcnc"):
             self.assertEqual(post._finish_iso(["G04 P1500"], pp.get_profile(pid)), ["G04 P1.5"], pid)
         self.assertEqual(post._finish_iso(["G04 P1500"], pp.get_profile("fanuc")), ["G04 P1500"])
+
+
+_LATHE = "\n".join(["%", "O1001 (PECA)", "G21 G18 G40 G80 G99", "G28 U0 W0", "T0302", "G54",
+                    "G50 S3000", "G96 S200 M03", "G01 X20 Z-5 F0.2", "G04 P500", "M05",
+                    "G28 U0 W0", "M30", "%"]) + "\n"
+
+
+class LatheWireDialectTest(unittest.TestCase):
+    def test_lathe_profiles_are_turning(self):
+        for pid in ("siemens_iso_lathe", "mazak_eia_lathe", "okuma_lathe", "fagor_8065_lathe"):
+            self.assertTrue(pp.profile_supports_setup(pp.get_profile(pid), "Turning"), pid)
+            self.assertFalse(pp.profile_supports_setup(pp.get_profile(pid), "Milling"), pid)
+        self.assertTrue(pp.profile_supports_setup(pp.get_profile("agiecharmilles_cut"), "Wire"))
+
+    def test_fanuc_lathe_unchanged(self):
+        self.assertEqual(post._finish_lathe(_LATHE, pp.get_profile("fanuc")), _LATHE)
+
+    def test_okuma_lathe(self):
+        out = post._finish_lathe(_LATHE, pp.get_profile("okuma_lathe")).splitlines()
+        self.assertIn("G21 G18 G40 G95", out)
+        self.assertIn("T020302", out)
+        self.assertIn("G04 F0.5", out)
+        self.assertNotIn("G54", out)
+        self.assertNotIn("G28 U0 W0", out)
+
+    def test_fagor_lathe(self):
+        out = post._finish_lathe(_LATHE, pp.get_profile("fagor_8065_lathe")).splitlines()
+        self.assertEqual(out[0], "%FCAM1001")
+        self.assertIn("G71 G18 G40 G80 G95", out)
+        self.assertIn("T3 D2", out)
+        self.assertIn("G192 S3000", out)
+        self.assertIn("G04 K0.5", out)
+        self.assertNotIn("G28 U0 W0", out)
+
+    def test_siemens_lathe(self):
+        out = post._finish_lathe(_LATHE, pp.get_profile("siemens_iso_lathe")).splitlines()
+        self.assertEqual(out[0], "G291")
+        self.assertIn("G04 X0.5", out)
+
+    def test_g76_blocked_on_okuma_and_fagor(self):
+        text = _LATHE.replace("M05", "G76 P010060 Q100 R0.05\nM05")
+        for pid in ("okuma_lathe", "fagor_8065_lathe"):
+            with self.assertRaises(post.PostError):
+                post._finish_lathe(text, pp.get_profile(pid))
+        self.assertIn("G76 P010060", post._finish_lathe(text, pp.get_profile("siemens_iso_lathe")))
+
+    def test_wire_taper_limit(self):
+        prof = pp.get_profile("agiecharmilles_cut")
+        ok = "%\nO0001 (F)\nG51 A12.5\nG50\nM30\n%\n"
+        self.assertIn("G51 A12.5", post._finish_wire(ok, prof))
+        with self.assertRaises(post.PostError):
+            post._finish_wire(ok.replace("A12.5", "A35"), prof)
+        self.assertIn("G51 A35", post._finish_wire(ok.replace("A12.5", "A35"), pp.get_profile("fanuc")))

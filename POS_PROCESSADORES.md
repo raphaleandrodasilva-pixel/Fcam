@@ -19,6 +19,17 @@ dialetos nativos:
 | `linuxcnc` | O vira comentário; macho rígido via G33.1 K; sem G76 |
 | `mach` | O vira comentário; macho G84/G74 flutuante; sem G76 |
 
+Torno e fio usam o pós Fanuc de `fcam/lathe/post.py` / `fcam/wire/post.py`, traduzido por
+`_finish_lathe` / `_finish_wire` em `fcam/post.py`:
+
+| perfil | o que muda |
+|---|---|
+| `siemens_iso_lathe` | G291 no início; G04 X em segundos (G76 em duas linhas mantido) |
+| `mazak_eia_lathe` | igual ao Fanuc (rascunho) |
+| `okuma_lathe` | G95; T020302 (corretor + nº + raio de ponta); sem G28/G54; G04 F; G76 bloqueado (rascunho) |
+| `fagor_8065_lathe` | %NOME, G71, T n D n, G95, G192 S, sem G28, G04 K; G76 bloqueado (rascunho) |
+| `agiecharmilles_cut` | ISO de fio Fanuc; bloqueia conicidade acima de `max_taper` (30°) (rascunho) |
+
 O id antigo `heidenhain` aponta para `heidenhain_klartext`. A ponte para
 scripts do FreeCAD (`engine: "freecad"`, `fcam/post_freecad.py`) continua
 existindo para perfis que a usem, mas nenhum perfil embutido depende dela.

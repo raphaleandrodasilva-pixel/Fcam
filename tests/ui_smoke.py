@@ -307,7 +307,9 @@ def main_editors():
             assert setup.StockHeight == 120.0 and setup.ProgramNumber == 2002 and setup.ProgramComment == "Faceamento do tarugo"
             assert setup.SafeZ == 12.5 and setup.ChuckPlane == -3.0 and setup.WCSName == "G55"
             assert setup.PostProcessor == "fanuc"
-            assert [setup_dialog.post_combo.itemData(i) for i in range(setup_dialog.post_combo.count())] == ["fanuc"]
+            _lathe_posts = [setup_dialog.post_combo.itemData(i) for i in range(setup_dialog.post_combo.count())]
+            assert _lathe_posts[0] == "fanuc" and "okuma_lathe" in _lathe_posts and "siemens_iso_lathe" in _lathe_posts, _lathe_posts
+            assert "okuma" not in _lathe_posts and "agiecharmilles_cut" not in _lathe_posts, _lathe_posts
             from fcam import operation_params as _opp
             _saved_heights = _opp.heights_from_setup(setup)
             assert _saved_heights["clearance"] == {"from": "clearance_plane", "offset": 12.0}, _saved_heights

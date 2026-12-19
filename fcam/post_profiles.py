@@ -125,6 +125,79 @@ PROFILES: dict[str, dict[str, Any]] = {
             "Sem roscamento com macho. Confira no simulador antes de usinar."
         ),
     }),
+    "siemens_iso_lathe": dict(_ISO_MILL, **{
+        "id": "siemens_iso_lathe",
+        "label": "Siemens Sinumerik 840D sl / 828D — torno ISO",
+        "manufacturer": "Siemens",
+        "controller": "Sinumerik 840D sl / 828D — ISO Turning (G291), sistema de códigos G A",
+        "dialect": "siemens_iso",
+        "families": ("turning",),
+        "arcs": ("G18",),
+        "verified": True,
+        "source": "Siemens 6FC5398-5BP40-3BA0 (ISO Turning 02/2012): G291, G76 P(m r a) Q R, G04 X.",
+        "description": (
+            "Torno ISO no padrão Fanuc (sistema A: G50 S, G99) com G291 no início. "
+            "Rosca G76 em duas linhas; espera G04 X em segundos."
+        ),
+    }),
+    "mazak_eia_lathe": dict(_ISO_MILL, **{
+        "id": "mazak_eia_lathe",
+        "label": "Mazak Mazatrol — EIA/ISO (torno) — RASCUNHO",
+        "manufacturer": "Mazak",
+        "controller": "Mazatrol Matrix / SmoothT — programa EIA/ISO",
+        "dialect": "mazak",
+        "families": ("turning",),
+        "arcs": ("G18",),
+        "verified": False,
+        "source": "Manual EIA da Mazak lido é de fresamento; torno assumido no padrão Fanuc.",
+        "description": "EIA/ISO Fanuc (G50 S, G96/G97, G99, rosca G76). Confira no simulador antes de usinar.",
+    }),
+    "okuma_lathe": dict(_ISO_MILL, **{
+        "id": "okuma_lathe",
+        "label": "Okuma OSP (torno) — RASCUNHO",
+        "manufacturer": "Okuma",
+        "controller": "OSP-U100L / P300L — G-code",
+        "dialect": "okuma",
+        "families": ("turning",),
+        "arcs": ("G18",),
+        "verified": False,
+        "source": "Manuais OSP-U100L/OSP7000L escaneados (sem texto); convenções gerais do OSP.",
+        "description": (
+            "Ferramenta T + corretor + nº + raio de ponta (T010101), G95 por rotação, sem G28 nem G54 "
+            "(ponto de troca e zero-peça ficam no comando). Rosca G76 bloqueada. Confira antes de usinar."
+        ),
+    }),
+    "fagor_8065_lathe": dict(_ISO_MILL, **{
+        "id": "fagor_8065_lathe",
+        "label": "Fagor 8060 / 8065 (torno) — RASCUNHO",
+        "manufacturer": "Fagor",
+        "controller": "CNC 8060 / 8065 T",
+        "dialect": "fagor",
+        "families": ("turning",),
+        "arcs": ("G18",),
+        "verified": False,
+        "source": "Fagor 8060/8065 Programming Manual (G70/G71, %NOME, T D, G04 K, G95, G192).",
+        "description": (
+            "%NOME, G71/G70, T n D n, G95 por rotação, limite de rotação G192 S, sem G28. "
+            "Rosca G76 bloqueada (o Fagor usa ciclo próprio). Confira no simulador antes de usinar."
+        ),
+    }),
+    "agiecharmilles_cut": dict(_ISO_MILL, **{
+        "id": "agiecharmilles_cut",
+        "label": "GF AgieCharmilles CUT (fio, ISO) — RASCUNHO",
+        "manufacturer": "AgieCharmilles",
+        "controller": "CUT 20P/30P, CUT 200/300/400 — importação ISO",
+        "dialect": "fanuc",
+        "families": ("wire",),
+        "arcs": ("G17",),
+        "max_taper": 30.0,
+        "verified": False,
+        "source": "Catálogos GF CUT 20P/30P e CUT 200/300/400: ISO importado, cônico máx. ±30° (±45° opcional).",
+        "description": (
+            "ISO de fio (G92, G41/G42 D, G51/G52 A) com bloqueio acima de 30° de conicidade. "
+            "Códigos de enfiar/cortar fio (M60/M50) e condições precisam do manual de programação."
+        ),
+    }),
     "heidenhain_klartext": dict(_ISO_MILL, **{
         "id": "heidenhain_klartext",
         "label": "Heidenhain TNC 640 — Klartext (nativo)",
@@ -184,7 +257,9 @@ PROFILES: dict[str, dict[str, Any]] = {
 }
 
 PROFILE_ORDER = ("fanuc", "mitsubishi", "mazak_eia", "siemens_iso", "okuma", "fagor_8065",
-                 "heidenhain_klartext", "grbl", "linuxcnc", "mach3_mach4")
+                 "heidenhain_klartext", "grbl", "linuxcnc", "mach3_mach4",
+                 "siemens_iso_lathe", "mazak_eia_lathe", "okuma_lathe", "fagor_8065_lathe",
+                 "agiecharmilles_cut")
 
 # Ids antigos (perfis via script do FreeCAD) -> perfil nativo equivalente.
 PROFILE_ALIASES = {"heidenhain": "heidenhain_klartext"}
