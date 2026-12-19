@@ -2276,6 +2276,25 @@ def main_tolerance_boundary_open_chain():
                 assert needle.lower() in od_geo._geometry_help_text().lower(), (kind, od_geo._geometry_help_text())
             finally:
                 od_geo.close(); app.processEvents()
+        # Circular: descida helicoidal mostra passo/volta no fundo e esconde o passo vertical.
+        od_c = OperationDialog(doc, job, None, initial_kind="mill_circle", family="milling", freecad_gui=None)
+        od_c.show(); app.processEvents()
+        try:
+            # Aba de passes não está aberta: confere o estado oculto/não oculto da linha.
+            assert not od_c.circle_descent_combo.isHidden()
+            assert od_c.bore_pitch_mode_combo.isHidden()
+            assert od_c.bore_diameter_spin.isHidden()
+            od_c.circle_descent_combo.setCurrentIndex(od_c.circle_descent_combo.findData("helix")); app.processEvents()
+            assert not od_c.bore_pitch_mode_combo.isHidden() and not od_c.bore_bottom_pass_check.isHidden()
+            assert od_c.max_stepdown_spin.isHidden()
+            assert od_c.bore_diameter_spin.isHidden() and od_c.bore_depth_spin.isHidden()
+            assert od_c._collect_params()["passes"]["circle_descent"] == "helix"
+        finally:
+            od_c.close(); app.processEvents()
+        # "Interpolação helicoidal" saiu do menu (Circular cobre com descida helicoidal).
+        from fcam import ribbon as _rb
+        _rb_src = open(_rb.__file__, encoding="utf-8").read()
+        assert '"mill_drill", "mill_bore"' not in _rb_src
         od_tips = OperationDialog(doc, job, None, initial_kind="mill_drill", family="milling", freecad_gui=None)
         od_tips.show(); app.processEvents()
         try:

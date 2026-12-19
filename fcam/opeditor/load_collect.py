@@ -266,6 +266,7 @@ class LoadCollectMixin:
         self.bore_bottom_pass_check.setChecked(bool(params["passes"].get("bore_bottom_pass", True)))
         self.bore_depth_spin.setValue(float(params["passes"].get("bore_depth", 0.0)))
         self._set_combo(self.circle_mode_combo, params["passes"].get("circle_mode", "hole"))
+        self._set_combo(self.circle_descent_combo, params["passes"].get("circle_descent", "levels"))
         self.circle_diameter_spin.setValue(float(params["passes"].get("circle_diameter", 0.0)))
         self.circle_offset_spin.setValue(float(params["passes"].get("circle_offset", 0.0)))
         self._set_combo(self.thread_mode_combo, params["passes"].get("thread_mode", "internal"))
@@ -665,6 +666,7 @@ class LoadCollectMixin:
                 "bore_bottom_pass": bool(self.bore_bottom_pass_check.isChecked()),
                 "bore_depth": float(self.bore_depth_spin.value()),
                 "circle_mode": str(self.circle_mode_combo.currentData()),
+                "circle_descent": str(self.circle_descent_combo.currentData() or "levels"),
                 "circle_diameter": float(self.circle_diameter_spin.value()),
                 "circle_offset": float(self.circle_offset_spin.value()),
                 "thread_mode": str(self.thread_mode_combo.currentData()),

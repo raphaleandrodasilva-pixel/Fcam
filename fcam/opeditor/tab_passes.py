@@ -204,6 +204,13 @@ class PassesTabMixin:
         form.addRow("Profundidade da hélice", self.bore_depth_spin)
         self.circle_mode_combo = self._combo(op.CIRCLE_MODES)
         form.addRow("Modo do Circular", self.circle_mode_combo)
+        self.circle_descent_combo = self._combo(op.CIRCLE_DESCENTS)
+        self.circle_descent_combo.setToolTip(
+            "Níveis de Z: um círculo por passo vertical. Helicoidal: desce em hélice contínua "
+            "(passo por volta ou ângulo da rampa), com volta opcional no fundo."
+        )
+        self.circle_descent_combo.currentIndexChanged.connect(lambda _i: self._update_kind_visibility())
+        form.addRow("Descida", self.circle_descent_combo)
         self.circle_diameter_spin = self._spin(0.0, 1000.0, 2, 0.5, " mm")
         self.circle_diameter_spin.setToolTip("Diâmetro acabado do furo/pino circular (0 = detectado).")
         form.addRow("Ø do Circular", self.circle_diameter_spin)

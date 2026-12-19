@@ -309,6 +309,10 @@ def generate_circle_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     cw = (direction == "conventional") if mode != "boss" else (direction != "conventional")
     tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
     smoothing = int(passes_cfg.get("smoothing", 0) or 0)
+    descent = str(passes_cfg.get("circle_descent", "levels") or "levels")
+    if descent == "helix":
+        return _circle_helix(params, passes_cfg, tool, ctx, setup, heights, cx, cy, dia, target_r,
+                             path_r, top, target_bottom, mode, cw, tool_radius)
     pts = tpv._apply_smoothing(tpv._circle_polygon(cx, cy, path_r, 72), tolerance, smoothing, True)
     loop = tpv._orient_closed(pts, cw)
     moves: list[dict[str, Any]] = []
@@ -351,7 +355,64 @@ def generate_circle_toolpath(operation: Any, doc: Any | None = None) -> dict[str
         "center": [round(cx, 4), round(cy, 4)], "diameter": round(dia, 4),
         "path_radius": round(path_r, 4), "cut_length": round(cut_length, 3),
         "boundaries": [[[round(x, 4), round(y, 4)] for x, y in tpv._circle_polygon(cx, cy, target_r, 72)]],
-        "boundary_z": round(top, 4), "origin": _origin(ctx),
+        "boundary_z": round(top, 4), "origin": _origin(ctx), "circle_descent": "levels",
+    }
+
+
+def _circle_helix(params: dict[str, Any], passes_cfg: dict[str, Any], tool: dict[str, Any],
+                  ctx: dict[str, float], setup: Any, heights: dict[str, float], cx: float, cy: float,
+                  dia: float, target_r: float, path_r: float, top: float, bottom: float,
+                  mode: str, cw: bool, tool_radius: float) -> dict[str, Any]:
+    """Circular com descida helicoidal (furo ou pino), em arcos G2/G3."""
+    clearance, retract, feed_z = heights["clearance"], heights["retract"], heights["feed"]
+    if top - bottom <= 1e-9:
+        raise ToolpathError("A altura do topo precisa ficar acima do fundo do Circular.")
+    pitch = float(passes_cfg.get("bore_pitch", 1.0) or 1.0)
+    if str(passes_cfg.get("bore_pitch_mode", "pitch") or "pitch") == "angle":
+        ang = float(passes_cfg.get("bore_ramp_angle", 3.0) or 3.0)
+        if not (0.0 < ang < 89.0):
+            raise ToolpathError("O ângulo da rampa do Circular precisa estar entre 0 e 89°.")
+        pitch = 2.0 * math.pi * path_r * math.tan(math.radians(ang))
+    if pitch <= 0.0:
+        raise ToolpathError("O passo helicoidal do Circular precisa ser maior que zero.")
+    pitch = max(1e-4, pitch)
+    depth = top - bottom
+    turns = max(0.25, depth / pitch)
+    ccw = not cw
+    moves: list[dict[str, Any]] = []
+    sx, sy = cx + path_r, cy
+    # Pino: entra por fora; furo: o início já fica dentro do furo.
+    tpv._add_rapid(moves, sx, sy, clearance)
+    tpv._add_rapid(moves, sx, sy, retract)
+    if retract > feed_z + 1e-9:
+        tpv._add_move(moves, "plunge", sx, sy, feed_z)
+    if feed_z > top + 1e-9:
+        tpv._add_move(moves, "plunge", sx, sy, top)
+    ex, ey, _ez, cut_length, _na = _append_helix_arcs(moves, cx, cy, path_r, 0.0, top, bottom, turns, ccw=ccw)
+    if bool(passes_cfg.get("bore_bottom_pass", True)):
+        end_ang = math.atan2(ey - cy, ex - cx)
+        ex, ey, _bz, blen, _nb = _append_helix_arcs(moves, cx, cy, path_r, end_ang, bottom, bottom, 1.0, ccw=ccw)
+        cut_length += blen
+    # Saída sem arrastar na parede: furo vai ao centro; pino se afasta radialmente.
+    if mode == "boss":
+        ux, uy = (ex - cx) / path_r, (ey - cy) / path_r
+        ox, oy = ex + ux * tool_radius, ey + uy * tool_radius
+    else:
+        ox, oy = cx, cy
+    tpv._add_move(moves, "lead_out", ox, oy, bottom)
+    cut_length += math.hypot(ox - ex, oy - ey)
+    tpv._add_move(moves, "retract", ox, oy, retract)
+    tpv._add_rapid(moves, ox, oy, clearance)
+    tpv._audit_rapids(moves, retract, clearance)
+    summary = op.computed_summary(params, tool, ctx, setup=setup)
+    return {
+        "kind": "mill_circle", "moves": moves, "warnings": list(summary.get("warnings", [])),
+        "levels": [round(bottom, 4)], "passes": 1,
+        "center": [round(cx, 4), round(cy, 4)], "diameter": round(dia, 4),
+        "path_radius": round(path_r, 4), "cut_length": round(cut_length, 3),
+        "boundaries": [[[round(x, 4), round(y, 4)] for x, y in tpv._circle_polygon(cx, cy, target_r, 72)]],
+        "boundary_z": round(top, 4), "origin": _origin(ctx), "circle_descent": "helix",
+        "helix_pitch": round(pitch, 4), "helix_turns": round(turns, 4),
     }
 
 

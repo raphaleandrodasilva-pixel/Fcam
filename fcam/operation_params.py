@@ -92,6 +92,11 @@ CIRCLE_MODES: dict[str, str] = {
     "boss": "Pino (externo)",
 }
 
+CIRCLE_DESCENTS: dict[str, str] = {
+    "levels": "Níveis de Z",
+    "helix": "Helicoidal",
+}
+
 THREAD_MODES: dict[str, str] = {
     "internal": "Interna",
     "external": "Externa",
@@ -343,6 +348,7 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "bore_bottom_pass": True,
         "bore_depth": 0.0,
         "circle_mode": "hole",
+        "circle_descent": "levels",
         "circle_diameter": 0.0,
         "circle_offset": 0.0,
         "thread_mode": "internal",
@@ -802,6 +808,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
                          ("face_pattern", FACE_PATTERNS), ("face_start", FACE_STARTS),
                          ("drill_cycle", DRILL_CYCLES), ("bore_shift_dir", BORE_SHIFT_DIRS), ("drill_order", DRILL_ORDERS),
                          ("drill_template", DRILL_TEMPLATES), ("circle_mode", CIRCLE_MODES),
+                         ("circle_descent", CIRCLE_DESCENTS),
                          ("bore_pitch_mode", BORE_PITCH_MODES), ("bore_direction", BORE_DIRECTIONS),
                          ("drill_return_plane", DRILL_RETURN_PLANES), ("thread_mode", THREAD_MODES)):
         if params["passes"].get(key) not in options:
@@ -1025,6 +1032,8 @@ def validate_parameters(params: dict[str, Any], tool: dict[str, Any] | None = No
         errors.append("A profundidade do Bore não pode ser negativa.")
     if passes.get("circle_mode", "hole") not in CIRCLE_MODES:
         errors.append("Modo do Circular inválido.")
+    if passes.get("circle_descent", "levels") not in CIRCLE_DESCENTS:
+        errors.append("Descida do Circular inválida.")
     if float(passes.get("circle_diameter", 0.0)) < 0.0:
         errors.append("O diâmetro do Circular não pode ser negativo.")
     if passes.get("thread_mode", "internal") not in THREAD_MODES:

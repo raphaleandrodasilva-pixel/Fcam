@@ -1605,6 +1605,37 @@ class DrillToolpathTest(unittest.TestCase):
                      geom={"contour": {"refs": [refs[0]]}})
         self.assertAlmostEqual(rb["path_radius"], 9.0, places=3)
         self.assertNotEqual([m["type"] for m in rc["moves"]], [])
+        self.assertEqual(rc.get("circle_descent"), "levels")
+        # Circular com descida helicoidal (substitui a antiga Interpolação helicoidal).
+        _, rh = make("mill_circle", {"circle_mode": "hole", "circle_diameter": 12.0, "circle_offset": 0.0,
+                                     "circle_descent": "helix", "bore_pitch": 1.5, "bore_pitch_mode": "pitch",
+                                     "bore_bottom_pass": True},
+                     geom={"contour": {"refs": [refs[0]]}})
+        self.assertTrue(rh["ok"], rh.get("error"))
+        self.assertEqual(rh["circle_descent"], "helix")
+        self.assertAlmostEqual(rh["helix_pitch"], 1.5, places=4)
+        c = rh["center"]
+        arcs = [m for m in rh["moves"] if m.get("arc")]
+        self.assertTrue(arcs)
+        for m in arcs:  # todos os arcos no raio do caminho (Ø12 − Ø6)/2 = 3
+            self.assertAlmostEqual(math.hypot(m["x"] - c[0], m["y"] - c[1]), 3.0, places=3)
+        zs = [m["z"] for m in arcs]
+        self.assertTrue(all(b <= a + 1e-9 for a, b in zip(zs, zs[1:])), "hélice tem que só descer")
+        self.assertAlmostEqual(zs[-1], rh["levels"][0], places=3)
+        top = rh["boundary_z"]
+        # Descida por volta = passo: voltas = profundidade / passo.
+        self.assertAlmostEqual(rh["helix_turns"], (top - rh["levels"][0]) / 1.5, delta=0.02)
+        lo = [m for m in rh["moves"] if m["type"] == "lead_out"][-1]
+        self.assertAlmostEqual(math.hypot(lo["x"] - c[0], lo["y"] - c[1]), 0.0, places=3)  # sai pelo centro
+        _, rhb = make("mill_circle", {"circle_mode": "boss", "circle_diameter": 12.0, "circle_offset": 0.0,
+                                      "circle_descent": "helix", "bore_pitch_mode": "angle",
+                                      "bore_ramp_angle": 3.0},
+                      geom={"contour": {"refs": [refs[0]]}})
+        self.assertTrue(rhb["ok"], rhb.get("error"))
+        self.assertAlmostEqual(rhb["path_radius"], 9.0, places=3)
+        self.assertAlmostEqual(rhb["helix_pitch"], 2 * math.pi * 9.0 * math.tan(math.radians(3.0)), places=3)
+        lob = [m for m in rhb["moves"] if m["type"] == "lead_out"][-1]
+        self.assertAlmostEqual(math.hypot(lob["x"] - rhb["center"][0], lob["y"] - rhb["center"][1]), 12.0, places=3)
 
         # Roscar: passo, diâmetro, entradas e modo externo/interno.
         _, rt = make("mill_thread", {"thread_mode": "internal", "thread_diameter": 10.0,

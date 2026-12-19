@@ -72,7 +72,7 @@ TABS: list[dict[str, Any]] = [
                 "mill_3d_steep_shallow", "mill_3d_spiral", "mill_3d_radial",
                 "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket",
             )], show=3),
-            _group("Furação", [_op_item(k) for k in ("mill_drill", "mill_bore", "mill_circle", "mill_thread")], show=2),
+            _group("Furação", [_op_item(k) for k in ("mill_drill", "mill_circle", "mill_thread")], show=2),
             _group("Ações", [
                 _cmd_item("Fcam_VerifyPosition", "Verificar posição", "verify", "Verificar\nposição"),
                 _cmd_item("Fcam_Simulate", "Simular", "simulate", "Simular"),
@@ -301,7 +301,7 @@ def _build_menu(main_window: Any) -> Any:
                                       "mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest",
                                       "mill_3d_steep_shallow", "mill_3d_spiral", "mill_3d_radial",
                                       "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket")),
-                              ("Furação", ("mill_drill", "mill_bore", "mill_circle", "mill_thread"))):
+                              ("Furação", ("mill_drill", "mill_circle", "mill_thread"))):
         sub = fresh.addMenu(group_name)
         for kind in kinds:
             item = _op_item(kind)

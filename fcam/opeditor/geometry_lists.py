@@ -510,13 +510,17 @@ class GeometryListsMixin:
         if hasattr(self, "peck_depth_spin") and is_drill:
             self._refresh_drill_cycle_widgets()
             self.drill_cycle_combo.setEnabled(True)
-        for attr in ("bore_diameter_spin", "bore_pitch_mode_combo", "bore_pitch_spin",
-                     "bore_ramp_angle_spin", "bore_direction_combo", "bore_bottom_pass_check",
-                     "bore_depth_spin"):
+        circle_helix = is_circle and hasattr(self, "circle_descent_combo") and (
+            str(self.circle_descent_combo.currentData() or "levels") == "helix")
+        for attr in ("bore_diameter_spin", "bore_direction_combo", "bore_depth_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_bore)
-        if is_bore:
+        # Passo/ângulo/volta no fundo servem ao Bore antigo e ao Circular helicoidal.
+        for attr in ("bore_pitch_mode_combo", "bore_pitch_spin", "bore_ramp_angle_spin",
+                     "bore_bottom_pass_check"):
+            self._set_row_visible(pform, getattr(self, attr, None), is_bore or circle_helix)
+        if is_bore or circle_helix:
             self._refresh_bore_widgets()
-        for attr in ("circle_mode_combo", "circle_diameter_spin", "circle_offset_spin"):
+        for attr in ("circle_mode_combo", "circle_descent_combo", "circle_diameter_spin", "circle_offset_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_circle)
         for attr in ("thread_mode_combo", "thread_diameter_spin", "thread_pitch_spin", "thread_starts_spin"):
             self._set_row_visible(pform, getattr(self, attr, None), is_thread or is_lathe_thread)
@@ -592,10 +596,11 @@ class GeometryListsMixin:
         except Exception:
             pass
         # Drilling/Bore/Thread/Trace/Engrave não usam profundidades múltiplas nem sobremetal.
-        depth_kinds = (is_face or is_pocket or is_contour_like or is_circle or is_adaptive
+        circle_levels = is_circle and not circle_helix  # hélice não usa passo vertical
+        depth_kinds = (is_face or is_pocket or is_contour_like or circle_levels or is_adaptive
                        or is_3d_waterline or is_3d_roughing or is_lathe_face or is_lathe_profile or is_lathe_bore)
         self._set_row_visible(pform, getattr(self, "multiple_depths_check", None),
-                              is_face or is_pocket or is_contour_like or is_circle or is_adaptive
+                              is_face or is_pocket or is_contour_like or circle_levels or is_adaptive
                               or is_3d_waterline or is_3d_roughing or is_lathe_face)
         self._set_row_visible(pform, getattr(self, "max_stepdown_spin", None),
                               depth_kinds)

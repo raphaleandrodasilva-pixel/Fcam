@@ -148,7 +148,7 @@ class ToolSpeedsMixin:
         pform = getattr(self, "_passes_form", None)
         if pform is None or not hasattr(self, "bore_pitch_mode_combo"):
             return
-        if str(self.kind_combo.currentData() or "") != "mill_bore":
+        if str(self.kind_combo.currentData() or "") not in ("mill_bore", "mill_circle"):
             return
         by_angle = str(self.bore_pitch_mode_combo.currentData() or "pitch") == "angle"
         self._set_row_visible(pform, self.bore_pitch_spin, not by_angle)
