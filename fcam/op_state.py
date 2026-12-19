@@ -85,6 +85,9 @@ def source_objects(operation: Any) -> list[Any]:
     model = getattr(setup, "Model", None) if setup is not None else None
     if model is not None:
         objs.append(model)
+    stock_obj = getattr(setup, "StockObject", None) if setup is not None else None
+    if stock_obj is not None and str(getattr(setup, "StockMode", "")) == "Solid" and stock_obj not in objs:
+        objs.append(stock_obj)
     names: set[str] = set()
     try:
         _referenced_names(json.loads(getattr(operation, "GeometryJson", "{}") or "{}"), names)

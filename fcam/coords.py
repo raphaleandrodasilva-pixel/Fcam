@@ -187,7 +187,29 @@ def stock_definition_for_setup(setup: Any) -> dict[str, Any]:
         stock_top_global = 0.0
         model_top_stock = 0.0
     bottom_global = stock_top_global - height
-    cylinder = mode == "Cylinder" or stock_type == "Cylinder"
+    solid_shape = None
+    if mode == "Solid":
+        sobj = getattr(setup, "StockObject", None) if setup is not None else None
+        sshape = getattr(sobj, "Shape", None) if sobj is not None else None
+        try:
+            if sshape is not None and not sshape.isNull() and sshape.Solids:
+                solid_shape = sshape
+        except Exception:
+            solid_shape = None
+    if solid_shape is not None:
+        sb = solid_shape.BoundBox
+        if not valid:
+            cx = (float(sb.XMin) + float(sb.XMax)) / 2.0
+            cy = (float(sb.YMin) + float(sb.YMax)) / 2.0
+            zlen = float(sb.ZLength)
+        # Caixa centrada no WCS que cobre o sólido (faceamento/extensões usam a caixa).
+        length = 2.0 * max(cx - float(sb.XMin), float(sb.XMax) - cx)
+        width = 2.0 * max(cy - float(sb.YMin), float(sb.YMax) - cy)
+        height = float(sb.ZLength)
+        stock_top_global = float(sb.ZMax)
+        bottom_global = float(sb.ZMin)
+        model_top_stock = (float(box.ZMax) - stock_top_global) if (valid and box is not None) else 0.0
+    cylinder = (mode == "Cylinder" or stock_type == "Cylinder") and solid_shape is None
     if cylinder and diameter <= 0.0:
         diameter = max(length, width, 0.0)
     return {
@@ -199,6 +221,7 @@ def stock_definition_for_setup(setup: Any) -> dict[str, Any]:
         "stock_top_global": stock_top_global,
         "stock_bottom_global": bottom_global,
         "model_top_stock": model_top_stock,
+        "solid_shape": solid_shape,
     }
 
 
@@ -243,6 +266,8 @@ def stock_shape_for_setup(setup: Any, ctx: dict[str, float] | None = None) -> An
         return None
     try:
         d = stock_definition_for_setup(setup)
+        if d.get("solid_shape") is not None:
+            return d["solid_shape"].copy()
         height = float(d["height"])
         cx, cy = float(d["center_x"]), float(d["center_y"])
         bottom = float(d["stock_bottom_global"])

@@ -250,7 +250,7 @@ class FcamSetup:
     Type = "Fcam::Setup"
 
     STOCK_TYPES = ["Box", "Cylinder", "FromModel"]
-    STOCK_MODES = ["FixedBox", "RelativeBox", "Cylinder"]
+    STOCK_MODES = ["FixedBox", "RelativeBox", "Cylinder", "Solid"]
     OPERATION_TYPES = ["Milling", "Turning", "MillTurn", "Wire"]
 
     def __init__(self, obj: Any):
@@ -299,6 +299,17 @@ class FcamSetup:
             obj.addProperty("App::PropertyEnumeration", "StockMode", "Fcam", "Modo de definição do estoque")
             obj.StockMode = cls.STOCK_MODES
             obj.StockMode = "FixedBox"
+        else:
+            try:
+                if "Solid" not in obj.getEnumerationsOfProperty("StockMode"):
+                    current = str(obj.StockMode)
+                    obj.StockMode = cls.STOCK_MODES
+                    obj.StockMode = current
+            except Exception:
+                pass
+        if not hasattr(obj, "StockObject"):
+            obj.addProperty("App::PropertyLink", "StockObject", "Fcam",
+                            "Corpo sólido usado como bruto (modo Solid)")
         ensure("App::PropertyFloat", "StockSideOffset", "Folga lateral do estoque relativo (mm)")
         ensure("App::PropertyFloat", "StockTopOffset", "Folga superior do estoque relativo (mm)")
         ensure("App::PropertyFloat", "StockBottomOffset", "Folga inferior do estoque relativo (mm)")

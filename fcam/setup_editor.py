@@ -34,6 +34,7 @@ STOCK_MODE_LABELS = {
     "FixedBox": "Tamanho fixo (caixa)",
     "RelativeBox": "Relativo ao modelo (caixa)",
     "Cylinder": "Cilindro",
+    "Solid": "Corpo sólido do documento",
 }
 
 
@@ -1024,6 +1025,23 @@ class SetupDialog(QtWidgets.QDialog):
         self.cylinder_group.setLayout(cyl_form)
         layout.addWidget(self.cylinder_group)
 
+        # Bruto a partir de um corpo sólido (peça pré-usinada, fundido, forjado…)
+        self.solid_group = QtWidgets.QGroupBox("Corpo sólido do bruto")
+        solid_form = self._new_form()
+        solid_form.setContentsMargins(8, 12, 8, 8)
+        self.stock_object_combo = QtWidgets.QComboBox()
+        self.stock_object_combo.currentIndexChanged.connect(self._on_changed)
+        solid_form.addRow("Corpo", self.stock_object_combo)
+        solid_hint = QtWidgets.QLabel(
+            "Use um corpo modelado como bruto (fundido, forjado, peça já usinada). A simulação parte da forma "
+            "real; topo e fundo do bruto vêm do corpo. O corpo deve envolver o modelo."
+        )
+        solid_hint.setObjectName("Muted")
+        solid_hint.setWordWrap(True)
+        solid_form.addRow(solid_hint)
+        self.solid_group.setLayout(solid_form)
+        layout.addWidget(self.solid_group)
+
         self.round_up_spin = self._spin(0.0, 1000.0, 2, 0.5)
         self.round_up_spin.setToolTip("Arredonda cada medida da caixa para cima até um múltiplo deste valor. 0 = não arredondar.")
         round_form = QtWidgets.QFormLayout()
@@ -1163,6 +1181,15 @@ class SetupDialog(QtWidgets.QDialog):
             self._model_objects[obj.Name] = obj
             self.model_combo.addItem(label, obj.Name)
         self.model_combo.blockSignals(False)
+        self.stock_object_combo.blockSignals(True)
+        self.stock_object_combo.clear()
+        self.stock_object_combo.addItem("Nenhum", "")
+        for name, obj in self._model_objects.items():
+            self.stock_object_combo.addItem(str(getattr(obj, "Label", name)), name)
+        current_stock = getattr(self._setup, "StockObject", None) if self._setup is not None else None
+        if current_stock is not None:
+            self.stock_object_combo.setCurrentIndex(max(0, self.stock_object_combo.findData(current_stock.Name)))
+        self.stock_object_combo.blockSignals(False)
 
         setup = self._setup
         if setup is None:
@@ -1318,6 +1345,7 @@ class SetupDialog(QtWidgets.QDialog):
         self.fixed_group.setVisible(mode == "FixedBox")
         self.relative_group.setVisible(mode == "RelativeBox")
         self.cylinder_group.setVisible(mode == "Cylinder")
+        self.solid_group.setVisible(mode == "Solid")
         self.round_up_spin.setEnabled(mode in ("FixedBox", "RelativeBox"))
         self._on_changed()
 
@@ -1340,6 +1368,19 @@ class SetupDialog(QtWidgets.QDialog):
             self.computed_dims_label.setText(f"{length:.2f} × {width:.2f} × {height:.2f} mm")
             return {"mode": mode, "valid": length > 0 and width > 0 and height > 0, "length": length,
                     "width": width, "height": height, "diameter": 0.0, "round_up": round_up, "warnings": warnings}
+        if mode == "Solid":
+            sobj = self._model_objects.get(str(self.stock_object_combo.currentData() or ""))
+            if sobj is None or getattr(sobj, "Shape", None) is None or not sobj.Shape.Solids:
+                return {"mode": mode, "valid": False,
+                        "warnings": ["Escolha um corpo sólido para o bruto."]}
+            sb = sobj.Shape.BoundBox
+            model = self._current_model()
+            if model is not None and not sb.isInside(model.Shape.BoundBox):
+                warnings.append("O corpo do bruto não envolve totalmente o modelo.")
+            self.computed_dims_label.setText(f"{sb.XLength:.2f} × {sb.YLength:.2f} × {sb.ZLength:.2f} mm")
+            return {"mode": mode, "valid": True, "length": sb.XLength, "width": sb.YLength,
+                    "height": sb.ZLength, "diameter": 0.0, "round_up": 0.0, "warnings": warnings,
+                    "stock_object": sobj}
         if mode == "Cylinder":
             diameter = float(self.cylinder_diameter_spin.value())
             length = float(self.cylinder_length_spin.value())
@@ -1898,6 +1939,10 @@ class SetupDialog(QtWidgets.QDialog):
                 setup.Fixture = self.fixture_edit.text().strip()
                 setup.Model = model
             setup.StockMode = mode
+            try:
+                setup.StockObject = stock.get("stock_object") if mode == "Solid" else None
+            except Exception:
+                pass
             setup.OperationType = str(self.op_type_combo.currentData() or "Milling")
             try:
                 setup.WCSRotation = self._wcs_rotation()
