@@ -1148,6 +1148,11 @@ class FcamJobViewProvider(_BaseViewProvider):
             return False
         try:
             write_program(ops, path, job=job, **post_opts)
+            try:
+                from .cutting_data import record_program_usage
+                record_program_usage(ops, path)
+            except Exception:
+                pass
         except Exception as exc:
             _uimsg.warning(None, "Não foi possível salvar o G-code", str(exc))
             return False

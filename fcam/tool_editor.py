@@ -282,11 +282,20 @@ class ToolEditorDialog(QtWidgets.QDialog):
         self.remove_btn = QtWidgets.QPushButton("Remover")
         self.remove_btn.clicked.connect(self._on_remove_row)
         buttons.addWidget(self.remove_btn)
+        self.suggest_btn = QtWidgets.QPushButton("Sugerir dados de corte…")
+        self.suggest_btn.setToolTip("Calcula RPM, avanço por dente, profundidade e passo a partir do material "
+                                    "(Vc e fz de catálogo; ponto de partida, confira com o fabricante).")
+        self.suggest_btn.clicked.connect(self._on_suggest_row)
+        buttons.addWidget(self.suggest_btn)
         buttons.addStretch(1)
         layout.addLayout(buttons)
         hint = QtWidgets.QLabel("Avanço por rotação = RPM × canais × avanço por dente.")
         hint.setObjectName("Muted")
         layout.addWidget(hint)
+        self.usage_label = QtWidgets.QLabel("")
+        self.usage_label.setObjectName("Muted")
+        layout.addWidget(self.usage_label)
+        self._update_usage_label()
         self.tabs.addTab(page, "Dados de corte")
 
     def _build_lathe_tab(self) -> None:
@@ -472,6 +481,39 @@ class ToolEditorDialog(QtWidgets.QDialog):
         }
         self.geometry_hint.setText(hints.get(str(self.type_combo.currentData()), ""))
 
+    def _tool_for_suggestion(self) -> dict[str, Any]:
+        try:
+            return dict(self._collect())
+        except Exception:
+            try:
+                return dict(self._tool_obj.Proxy.get_tool_data(self._tool_obj))
+            except Exception:
+                return {}
+
+    def _update_usage_label(self) -> None:
+        try:
+            from .cutting_data import usage_summary
+            s = usage_summary(self._tool_for_suggestion())
+        except Exception:
+            s = {"uses": 0}
+        if not s.get("uses"):
+            self.usage_label.setText("Histórico: ferramenta ainda não usada em programas gravados.")
+            return
+        last = s.get("last") or {}
+        self.usage_label.setText(
+            f"Histórico: {s['uses']} uso(s), {s['cut_minutes']:g} min de corte, {s['cut_length_m']:g} m"
+            + (f" — último em {str(last.get('when', ''))[:10]}" if last else ""))
+
+    def _on_suggest_row(self) -> None:
+        dlg = CuttingSuggestionDialog(self._tool_for_suggestion(), self)
+        ok = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
+        if not ok or dlg.row is None:
+            return
+        self.cutting_table.blockSignals(True)
+        self._append_row(dlg.row)
+        self.cutting_table.blockSignals(False)
+        self._on_changed()
+
     def _on_add_row(self) -> None:
         self.cutting_table.blockSignals(True)
         self._append_row(None)
@@ -653,3 +695,71 @@ def edit_tool(tool_obj: Any) -> bool:
     dialog = ToolEditorDialog(tool_obj, parent=None, freecad_gui=Gui)
     dialog.exec_()
     return True
+
+
+class CuttingSuggestionDialog(QtWidgets.QDialog):
+    """Escolhe material/tipo de passe e mostra a recomendação antes de inserir a linha."""
+
+    def __init__(self, tool: dict[str, Any], parent: Any = None):
+        super().__init__(parent)
+        from . import cutting_data as cd
+        self._cd = cd
+        self._tool = tool
+        self.row: dict[str, Any] | None = None
+        self.setWindowTitle("Sugerir dados de corte")
+        form = QtWidgets.QFormLayout(self)
+        self.material_combo = QtWidgets.QComboBox()
+        for key, mat in cd.WORK_MATERIALS.items():
+            self.material_combo.addItem(f"{mat['label']} ({mat['iso']})", key)
+        self.pass_combo = QtWidgets.QComboBox()
+        for key, pt in cd.PASS_TYPES.items():
+            self.pass_combo.addItem(pt["label"], key)
+        self.tool_mat_combo = QtWidgets.QComboBox()
+        for key, (label, _f) in cd.TOOL_MATERIALS.items():
+            self.tool_mat_combo.addItem(label, key)
+        self.max_rpm_spin = QtWidgets.QSpinBox()
+        self.max_rpm_spin.setRange(0, 100000)
+        self.max_rpm_spin.setSuffix(" rpm")
+        self.max_rpm_spin.setSpecialValueText("sem limite")
+        form.addRow("Material da peça", self.material_combo)
+        form.addRow("Tipo de passe", self.pass_combo)
+        form.addRow("Material da ferramenta", self.tool_mat_combo)
+        form.addRow("Rotação máx. da máquina", self.max_rpm_spin)
+        self.result_label = QtWidgets.QLabel("")
+        self.result_label.setWordWrap(True)
+        self.result_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        form.addRow(self.result_label)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Inserir linha")
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        for w in (self.material_combo, self.pass_combo, self.tool_mat_combo):
+            w.currentIndexChanged.connect(self._update)
+        self.max_rpm_spin.valueChanged.connect(self._update)
+        self._update()
+
+    def _args(self) -> dict[str, Any]:
+        return {"tool_material": self.tool_mat_combo.currentData(), "max_rpm": float(self.max_rpm_spin.value())}
+
+    def _update(self, *_a: Any) -> None:
+        try:
+            r = self._cd.recommend(self._tool, self.material_combo.currentData(), self.pass_combo.currentData(),
+                                   **self._args())
+        except Exception as exc:
+            self.result_label.setText(f"Não foi possível calcular: {exc}")
+            return
+        text = (f"Vc {r['vc']:g} m/min · {r['rpm']} rpm · fz {r['fz']:g} mm · avanço {r['feed']:g} mm/min\n"
+                f"ap {r['ap']:g} mm · ae {r['ae']:g} mm · origem: {r['source']}")
+        if r["notes"]:
+            text += "\n" + "\n".join(r["notes"])
+        self.result_label.setText(text)
+
+    def _accept(self) -> None:
+        try:
+            self.row = self._cd.cutting_row(self._tool, self.material_combo.currentData(),
+                                            self.pass_combo.currentData(), **self._args())
+        except Exception as exc:
+            self.result_label.setText(f"Não foi possível calcular: {exc}")
+            return
+        self.accept()

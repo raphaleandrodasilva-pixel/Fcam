@@ -166,6 +166,11 @@ class ActionsMixin:
             return
         try:
             write_gcode(self._op, path, **post_opts)
+            try:
+                from ..cutting_data import record_program_usage
+                record_program_usage([self._op], path)
+            except Exception:
+                pass
             self._set_status(f"G-code ({plabel or 'pós do setup'}) salvo em {path}.", "info")
         except Exception as exc:
             self._set_status(f"Não foi possível salvar o G-code: {exc}", "warn")
