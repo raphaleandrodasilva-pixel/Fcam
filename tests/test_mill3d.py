@@ -138,6 +138,10 @@ class Mill3DBaseTest(unittest.TestCase):
         for m in cuts[:120]:
             z_touch = m3base.drop_cutter(mesh, cutter, m["x"], m["y"])
             self.assertGreaterEqual(m["z"], z_touch - 2e-3, (m, z_touch))
+        # Entre amostras também: o validador confere o percurso inteiro (pontos
+        # intermediários) e o refino 3D subdivide trechos que cortariam quinas.
+        self.assertIn("E_GOUGE", res["validation"]["checked"])
+        self.assertFalse([w for w in res["validation"]["errors"] if w["code"] == "E_GOUGE"])
         # Parâmetros afetam trajetória: passo, ângulo, modo e tolerância.
         p2 = opp.merge_parameters(params)
         p2["passes"]["stepover"] = 5.5

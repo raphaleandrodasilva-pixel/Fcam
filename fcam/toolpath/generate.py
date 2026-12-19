@@ -321,17 +321,26 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
     except Exception:
         mask_ok = None
 
-    def seg_ok(x0: float, y0: float, x1: float, y1: float) -> bool:
-        # Extensões de entrada/saída não podem entrar em Check/Avoid/Trim.
-        if mask_ok is None:
+    surf_ok = _surface_clear_checker(operation, params)
+
+    def pt_ok(x: float, y: float, z: float | None) -> bool:
+        if mask_ok is not None and not mask_ok(x, y):
+            return False
+        return surf_ok is None or z is None or surf_ok(x, y, z)
+
+    def seg_ok(x0: float, y0: float, x1: float, y1: float, z: float | None = None) -> bool:
+        # Extensões de entrada/saída não podem entrar em Check/Avoid/Trim nem,
+        # em 3D, na peça (a entrada/saída fica na Z do ponto de corte).
+        if mask_ok is None and surf_ok is None:
             return True
-        return all(mask_ok(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t) for t in (0.0, 0.25, 0.5, 0.75, 1.0))
+        return all(pt_ok(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, z) for t in (0.0, 0.25, 0.5, 0.75, 1.0))
 
     in_sweep = float(linking.get("lead_in_sweep_angle", 90.0) or 90.0)
     out_sweep = float(linking.get("lead_out_sweep_angle", 90.0) or 90.0)
 
-    def arc_ok(st: tuple[float, float], en: tuple[float, float], ai: float, aj: float, ak: str) -> bool:
-        if mask_ok is None:
+    def arc_ok(st: tuple[float, float], en: tuple[float, float], ai: float, aj: float, ak: str,
+               z: float | None = None) -> bool:
+        if mask_ok is None and surf_ok is None:
             return True
         cx, cy = st[0] + ai, st[1] + aj
         r = math.hypot(ai, aj)
@@ -341,7 +350,7 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
             a1 += 2 * math.pi
         if ak == "arc_cw" and a1 > a0:
             a1 -= 2 * math.pi
-        return all(mask_ok(cx + r * math.cos(a0 + (a1 - a0) * t / 6), cy + r * math.sin(a0 + (a1 - a0) * t / 6))
+        return all(pt_ok(cx + r * math.cos(a0 + (a1 - a0) * t / 6), cy + r * math.sin(a0 + (a1 - a0) * t / 6), z)
                    for t in range(7))
 
     out: list[dict[str, Any]] = []
@@ -371,14 +380,15 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                     pxy = (float(p0.get("x", 0.0)), float(p0.get("y", 0.0)))
                     for left in (True, False):  # lado livre de Check/Avoid/Trim
                         st, _e, ai, aj, ak = _tangent_lead_arc(pxy, (ux, uy), in_size, in_sweep, left, True)
-                        if arc_ok(st, pxy, ai, aj, ak):
+                        if arc_ok(st, pxy, ai, aj, ak, float(p0.get("z", 0.0))):
                             ax, ay = st
                             lead_mv = {"type": "lead_in", "x": round(pxy[0], 4), "y": round(pxy[1], 4),
                                        "z": float(p0.get("z", 0.0)), "arc": ak, "i": round(ai, 4), "j": round(aj, 4)}
                             break
                 if lead_mv is None and (L > 1e-9 and str(prev.get("type", "")) in ("plunge", "rapid", "link", "retract")
                         and abs(float(prev.get("z", 0.0)) - float(p0.get("z", 0.0))) < 1e-5
-                        and seg_ok(ax, ay, float(p0.get("x", 0.0)), float(p0.get("y", 0.0)))):
+                        and seg_ok(ax, ay, float(p0.get("x", 0.0)), float(p0.get("y", 0.0)),
+                                   float(p0.get("z", 0.0)))):
                     lead_mv = {"type": "lead_in", "x": round(float(p0.get("x", 0.0)), 4),
                                "y": round(float(p0.get("y", 0.0)), 4), "z": float(p0.get("z", 0.0))}
                 if lead_mv is not None:
@@ -402,11 +412,12 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
                         bxy = (float(b.get("x", 0.0)), float(b.get("y", 0.0)))
                         for left in (True, False):
                             _s, en, ai, aj, ak = _tangent_lead_arc(bxy, (ux, uy), out_size, out_sweep, left, False)
-                            if arc_ok(bxy, en, ai, aj, ak):
+                            if arc_ok(bxy, en, ai, aj, ak, float(b.get("z", 0.0))):
                                 out_mv = {"type": "lead_out", "x": round(en[0], 4), "y": round(en[1], 4),
                                           "z": float(b.get("z", 0.0)), "arc": ak, "i": round(ai, 4), "j": round(aj, 4)}
                                 break
-                    if out_mv is None and L > 1e-9 and seg_ok(float(b.get("x", 0.0)), float(b.get("y", 0.0)), ex, ey):
+                    if out_mv is None and L > 1e-9 and seg_ok(float(b.get("x", 0.0)), float(b.get("y", 0.0)), ex, ey,
+                                                              float(b.get("z", 0.0))):
                         out_mv = {"type": "lead_out", "x": round(ex, 4), "y": round(ey, 4), "z": float(b.get("z", 0.0))}
                     if out_mv is not None:
                         block.insert(cut_idx[-1] + 1, out_mv)
@@ -441,6 +452,67 @@ def _apply_pattern_offset(operation: Any, result: dict[str, Any]) -> dict[str, A
     result = dict(result)
     result["moves"] = moves
     result["pattern_offset"] = [round(ox, 4), round(oy, 4)]
+    return result
+
+
+def _surface_clear_checker(operation: Any, params: dict[str, Any]):
+    """3D: função (x, y, z) -> a ponta em z não invade a peça (drop-cutter)."""
+    kind = str(getattr(operation, "Kind", "") or "")
+    if not kind.startswith("mill_3d_"):
+        return None
+    try:
+        from ..mill3d import base as m3
+        from . import validate as _val
+        setup = getattr(operation, "Setup", None)
+        shape = getattr(getattr(setup, "Model", None), "Shape", None)
+        tool_obj = getattr(operation, "Tool", None)
+        if shape is None or tool_obj is None:
+            return None
+        ctx = stock_context_for_setup(setup)
+        if ctx.get("rotation_identity", True) is False:
+            return None
+        stock_s = max(0.0, float(params.get("passes", {}).get("stock_3d", 0.0) or 0.0))
+        cutter = m3.cutter_from_tool(tool_obj.Proxy.get_tool_data(tool_obj), stock_s)
+        origin = (float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0)), float(ctx.get("origin_z", 0.0)))
+        mesh = _val._gouge_mesh(shape, origin)
+    except Exception:
+        return None
+
+    def ok(x: float, y: float, z: float) -> bool:
+        return z >= m3.effective_to_real(m3.drop_cutter(mesh, cutter, x, y), stock_s) - 0.01
+
+    return ok
+
+
+def _refine_3d_gouges(operation: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Subdivide trechos 3D que cortariam a peça entre duas amostras."""
+    try:
+        from ..mill3d import base as m3
+        from ..mill3d.refine import refine_moves
+        from . import validate as _val
+        setup = getattr(operation, "Setup", None)
+        model = getattr(setup, "Model", None) if setup is not None else None
+        shape = getattr(model, "Shape", None) if model is not None else None
+        tool_obj = getattr(operation, "Tool", None)
+        if shape is None or tool_obj is None:
+            return result
+        ctx = stock_context_for_setup(setup)
+        if ctx.get("rotation_identity", True) is False:
+            return result
+        p = op.merge_parameters(operation.Proxy.get_parameters(operation))
+        stock_s = max(0.0, float(p.get("passes", {}).get("stock_3d", 0.0) or 0.0))
+        tool = tool_obj.Proxy.get_tool_data(tool_obj)
+        cutter = m3.cutter_from_tool(tool, stock_s)
+        origin = (float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0)), float(ctx.get("origin_z", 0.0)))
+        mesh = _val._gouge_mesh(shape, origin)
+        tol = max(0.005, float(p.get("passes", {}).get("tolerance", 0.01) or 0.01))
+        moves, n = refine_moves(list(result["moves"]), mesh, cutter, stock_s, tol)
+    except Exception:
+        return result
+    if n:
+        result = dict(result)
+        result["moves"] = moves
+        result["refined_points"] = n
     return result
 
 
@@ -541,6 +613,8 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             result.setdefault("smoothing", int(_p.get("passes", {}).get("smoothing", 0) or 0))
         except Exception:
             pass
+        if kind.startswith("mill_3d_") and kind != "mill_3d_project" and result.get("moves"):
+            result = _refine_3d_gouges(operation, result)
         # Validador central: toda operação passa por ele antes de ficar "Gerada".
         from .validate import validate_operation_result
         try:

@@ -35,9 +35,9 @@ MESSAGES = {
     E_RAPID_LOW: ("Movimento rápido em Z {z:.3f} dentro da zona de corte (topo {top:.3f}) "
                   "no movimento {move}: risco de colisão."),
     E_FEED: "{what} é zero, mas a operação tem movimentos de corte.",
-    E_GOUGE: ("A ferramenta invade a peça em {depth:.3f} mm no movimento {move} "
+    E_GOUGE: ("A ferramenta invade a peça em {depth:.3f} mm no movimento {move} ({mtype}) "
               "(X {x:.3f} Y {y:.3f} Z {z:.3f})."),
-    W_GOUGE: ("A ferramenta invade o modelo em {depth:.3f} mm no movimento {move} "
+    W_GOUGE: ("A ferramenta invade o modelo em {depth:.3f} mm no movimento {move} ({mtype}) "
               "(X {x:.3f} Y {y:.3f} Z {z:.3f}); confira se o modelo tem essa feição."),
     W_BELOW_STOCK: ("Corte {depth:.2f} mm abaixo do fundo do bruto (Z {z:.3f}) no movimento {move}: "
                     "confira mesa e fixação."),
@@ -178,14 +178,22 @@ def validate_operation_result(operation: Any, result: dict[str, Any],
         # partir de esboço na placa bruta) e os geradores 3D ainda ligam
         # amostras com retas que podem cortar quinas. Vira erro no 3D quando
         # os geradores subdividirem esses trechos.
+        # 3D segue o modelo (refinado contra invasão): invasão é erro. Em 2D o
+        # modelo pode não ter a feição (esboço na placa bruta): fica aviso.
+        is_3d = kind.startswith("mill_3d_") and kind != "mill_3d_project"
+        code = E_GOUGE if is_3d else W_GOUGE
         try:
-            gouges = check_part_gouge(operation, moves, tool, p, ctx, severity_code=W_GOUGE)
-            report["checked"].append(W_GOUGE)
+            gouges = check_part_gouge(operation, moves, tool, p, ctx, severity_code=code)
+            report["checked"].append(code)
         except Exception:
             gouges = []
         if gouges:
-            report["counts"][W_GOUGE] = len(gouges)
-            report["warnings"].extend(gouges)
+            report["counts"][code] = len(gouges)
+            if is_3d:
+                report["errors"].extend(gouges)
+                report["ok"] = False
+            else:
+                report["warnings"].extend(gouges)
     return report
 
 
@@ -259,6 +267,8 @@ def check_part_gouge(operation: Any, moves: list[dict[str, Any]], tool: dict[str
     if not kind.startswith("mill_") or kind in GOUGE_SKIP_KINDS:
         return []
     passes = params.get("passes", {}) if isinstance(params, dict) else {}
+    if kind == "mill_3d_pencil" and float(passes.get("pencil_depth", 0.0) or 0.0) > tol.LINEAR:
+        return []  # profundidade extra do Pencil = invasão intencional
     for key in ("stock_to_leave_radial", "stock_to_leave_axial", "stock_3d"):
         try:
             if float(passes.get(key, 0.0) or 0.0) < -tol.LINEAR:
@@ -274,6 +284,12 @@ def check_part_gouge(operation: Any, moves: list[dict[str, Any]], tool: dict[str
     if shape is None or shape.isNull() or not moves:
         return []
     slack = GOUGE_MESH_DEFLECTION + 0.01
+    if kind.startswith("mill_3d_"):
+        # Em 3D a tolerância da operação é o desvio aceito em relação à superfície.
+        try:
+            slack = max(slack, float(passes.get("tolerance", 0.0) or 0.0) + GOUGE_MESH_DEFLECTION)
+        except (TypeError, ValueError):
+            pass
     d = float(tool.get("diameter", 0.0) or 0.0)
     if d <= 2.0 * slack:
         return []
@@ -292,7 +308,8 @@ def check_part_gouge(operation: Any, moves: list[dict[str, Any]], tool: dict[str
         if depth > slack and depth > worst + 1e-6:
             worst = depth
             issues = [_issue(severity_code, "error" if severity_code == E_GOUGE else "warning",
-                             idx, (x, y, z), depth=depth, x=x, y=y, z=z)]
+                             idx, (x, y, z), depth=depth, x=x, y=y, z=z,
+                             mtype=str(moves[idx].get("type", "")))]
     return issues
 
 

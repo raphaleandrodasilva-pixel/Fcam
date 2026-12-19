@@ -794,9 +794,27 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
             # Entrada helicoidal no primeiro trecho do nível.
             if first_run_level:
                 first_run_level = False
-                cx, cy = run[len(run) // 2][0], run[len(run) // 2][1]
-                if not valid_at(z, cx, cy):
-                    cx, cy = sx, sy
+                # Centro da hélice: o círculo inteiro tem que ser posição válida
+                # (antes só o centro era conferido e a hélice entrava na parede).
+                def _helix_fits(hcx: float, hcy: float) -> bool:
+                    return all(valid_at(z, hcx + helix_r * math.cos(2.0 * math.pi * k / 16),
+                                        hcy + helix_r * math.sin(2.0 * math.pi * k / 16))
+                               for k in range(16)) and valid_at(z, hcx, hcy)
+                cands = [run[len(run) // 2]] + [run[int(len(run) * f)] for f in (0.25, 0.75, 0.1, 0.9)] + [run[0]]
+                center = next(((c[0], c[1]) for c in cands if _helix_fits(c[0], c[1])), None)
+                if center is None:
+                    # Nenhum lugar para a hélice: desce reto no início do trecho.
+                    moves.append({"type": "plunge", "x": round(sx, 4), "y": round(sy, 4), "z": round(z, 4)})
+                    prev = (sx, sy)
+                    for qx, qy in run[1:]:
+                        moves.append({"type": "cut", "x": round(qx, 4), "y": round(qy, 4), "z": round(z, 4)})
+                        cut_length += math.hypot(qx - prev[0], qy - prev[1])
+                        prev = (qx, qy)
+                    moves.append({"type": "retract", "x": round(prev[0], 4), "y": round(prev[1], 4),
+                                  "z": round(retract, 4)})
+                    total_loops += 1
+                    continue
+                cx, cy = center
                 # começa na borda da hélice
                 z_entry = min(retract, z + ramp_height)
                 hx, hy = cx + helix_r, cy
@@ -850,6 +868,7 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
 
 def _flat_face_groups(mesh: base.Mesh) -> list[tuple[float, list[list[tuple[float, float]]]]]:
     groups: dict[float, list[tuple[tuple[float, float], tuple[float, float]]]] = {}
+    probe = base.Cutter("flat", 0.02)
     for tri in mesh.triangles:
         a, b, c = tri
         ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
@@ -861,6 +880,11 @@ def _flat_face_groups(mesh: base.Mesh) -> list[tuple[float, list[list[tuple[floa
         if max(a[2], b[2], c[2]) - min(a[2], b[2], c[2]) > 1e-3:
             continue
         z = round((a[2] + b[2] + c[2]) / 3.0, 3)
+        # A malha tem as normais forçadas para cima: uma face virada para baixo
+        # (fundo do bloco) aparece plana. Só vale se nada da peça estiver acima.
+        cx, cy = (a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0
+        if base.drop_cutter(mesh, probe, cx, cy) > z + 1e-3:
+            continue
         edges = groups.setdefault(z, [])
         for p, q in ((a, b), (b, c), (c, a)):
             ka = (round(p[0], 4), round(p[1], 4))
