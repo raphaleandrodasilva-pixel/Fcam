@@ -194,8 +194,18 @@ class SimControlPanel(QtWidgets.QWidget):
         self.scan_btn.clicked.connect(self._on_scan_clicked)
         layout.addWidget(self.scan_btn)
         layout.addWidget(self.issues_list)
+        self.exit_btn = QtWidgets.QPushButton("Sair")
+        self.exit_btn.setToolTip("Fecha a simulação/verificação e volta à vista normal (Esc).")
+        self.exit_btn.clicked.connect(self._on_exit_clicked)
+        layout.addWidget(self.exit_btn)
         # aliases usados em testes
         self.stock_mode_group = (self.stock_solid_radio, self.stock_transparent_radio, self.stock_hidden_radio)
+
+    def _on_exit_clicked(self, *_args: Any) -> None:
+        try:
+            self.session.close()
+        except Exception:
+            pass
 
     def _on_scan_clicked(self, *_args: Any) -> None:
         fn = getattr(self.session, "scan_path_collisions", None)

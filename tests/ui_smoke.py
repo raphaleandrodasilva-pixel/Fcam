@@ -1826,9 +1826,21 @@ def main_sim_panel_layout():
         def goto_end(self): pass
         def set_point(self, idx): pass
         def set_speed(self, val): pass
+        def close(self): self.closed = True
 
     sess = FakeSession()
     panel = playback.SimControlPanel(sess, None)
+    # Botão Sair fecha a sessão (além do Esc).
+    assert panel.exit_btn.text() == "Sair"
+    panel.exit_btn.click()
+    assert getattr(sess, "closed", False)
+    # Esc/←/→ criados num lugar só: atalhos duplicados na janela ficam ambíguos
+    # e o Esc deixava de fechar a simulação.
+    import inspect
+    from fcam.sim import verify as _verify
+    _src = inspect.getsource(_verify)
+    assert _src.count("Key_Escape, self.close") == 1, "atalho Esc duplicado"
+    assert "activatedAmbiguously.connect" in _src
     panel.material_warning_label.setText(
         "Mapa de alturas 3 eixos representa rebaixos/undercuts. OpenCamLib instalada mas instável "
         "neste ambiente: usando cálculo próprio (fallback)."

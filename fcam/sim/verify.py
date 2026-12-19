@@ -110,6 +110,7 @@ class VerifyPositionSession(QtCore.QObject):
         self.current_move_index = int(self.points[0].get("move", 0)) if self.points else 0
         self.last_pick_text = ""
         self._press_pos: tuple[float, float] | None = None
+        self._shortcuts: list[Any] = []
         self._build_scene()
         if install_ui:
             self._build_ui()
@@ -143,40 +144,19 @@ class VerifyPositionSession(QtCore.QObject):
                     coin.SoLocation2Event.getClassTypeId(), self._on_coin_move)
             except Exception:
                 self._coin_move_cb = None
-        self._shortcuts: list[Any] = []
         if install_events:
             self._install_fallback_events()
         if self.points:
             self.set_point(0)
 
     def _install_fallback_events(self) -> None:
-        """Teclas como atalhos da janela; filtro global só sem o evento Coin.
+        """Filtro global de teclas/cliques só sem o evento Coin ou sem atalhos.
 
-        Um filtro de eventos na aplicação inteira faz cada evento do Qt passar
-        pelo Python (dezenas de milhares por segundo) e deixava a simulação e o
-        giro da vista lentos; com o callback Coin ele não é necessário.
+        Os atalhos Esc/←/→ são criados uma vez só em _build_ui: dois QShortcut
+        com a mesma tecla na mesma janela ficam ambíguos e nenhum dispara. Um
+        filtro na aplicação inteira deixa a simulação e o giro da vista lentos.
         """
-        try:
-            win = self._parent() if hasattr(self, "_parent") else None
-        except Exception:
-            win = None
-        if win is None:
-            try:
-                win = Gui.getMainWindow()
-            except Exception:
-                win = None
-        if win is not None:
-            try:
-                Shortcut = getattr(QtGui, "QShortcut", None) or getattr(QtWidgets, "QShortcut")
-                for key, fn in ((QtCore.Qt.Key_Escape, self.close),
-                                (QtCore.Qt.Key_Left, lambda: self.step(-1)),
-                                (QtCore.Qt.Key_Right, lambda: self.step(1))):
-                    sc = Shortcut(QtGui.QKeySequence(key), win)
-                    sc.setContext(QtCore.Qt.WindowShortcut)
-                    sc.activated.connect(fn)
-                    self._shortcuts.append(sc)
-            except Exception:
-                self._shortcuts = []
+        self._shortcuts = getattr(self, "_shortcuts", None) or []
         if getattr(self, "_coin_cb", None) is None or not self._shortcuts:
             try:
                 app = QtWidgets.QApplication.instance()
@@ -356,17 +336,22 @@ class VerifyPositionSession(QtCore.QObject):
             parent.installEventFilter(self)
         except Exception:
             pass
-        self._shortcuts = []
-        try:
-            for key, callback in ((QtCore.Qt.Key_Left, lambda: self.step(-1)),
-                                  (QtCore.Qt.Key_Right, lambda: self.step(1)),
-                                  (QtCore.Qt.Key_Escape, self.close)):
-                sc = QtGui.QShortcut(QtGui.QKeySequence(key), parent)
-                sc.setContext(QtCore.Qt.WindowShortcut)
-                sc.activated.connect(callback)
-                self._shortcuts.append(sc)
-        except Exception:
-            self._shortcuts = []
+        self._shortcuts = getattr(self, "_shortcuts", None) or []
+        if not self._shortcuts:
+            try:
+                Shortcut = getattr(QtGui, "QShortcut", None) or getattr(QtWidgets, "QShortcut")
+                for key, callback in ((QtCore.Qt.Key_Left, lambda: self.step(-1)),
+                                      (QtCore.Qt.Key_Right, lambda: self.step(1)),
+                                      (QtCore.Qt.Key_Escape, self.close)):
+                    sc = Shortcut(QtGui.QKeySequence(key), parent)
+                    sc.setContext(QtCore.Qt.WindowShortcut)
+                    sc.activated.connect(callback)
+                    # Se o FreeCAD (ou outro módulo) usar a mesma tecla, o Qt
+                    # emite "ambíguo" em vez de "ativado": trata igual.
+                    sc.activatedAmbiguously.connect(callback)
+                    self._shortcuts.append(sc)
+            except Exception:
+                self._shortcuts = []
 
     def _viewport_rect(self) -> tuple[int, int, int, int] | None:
         """Retângulo do viewport 3D nas coordenadas do widget pai (janela)."""
