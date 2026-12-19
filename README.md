@@ -238,7 +238,7 @@ limitação):
 
 Outras simplificações conhecidas:
 A pré-furação cria ferramenta própria de broca derivada do diâmetro
-(ou `pre_drill_tool_diameter`), sem escolher da biblioteca; Pencil/Sobra 3D não fazem reconstrução volumétrica completa;
+(ou `pre_drill_tool_diameter`), sem escolher da biblioteca;
 tolerância/suavização têm tratamento próprio por família; editor de modelos de
 furação edita papel/ciclo/Ø/peck/dwell com dados de corte padrão.
 

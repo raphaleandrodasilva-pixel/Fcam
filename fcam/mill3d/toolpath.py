@@ -1162,6 +1162,16 @@ def _feature_edge_chains_info(mesh: base.Mesh, min_angle_deg: float):
     return out
 
 
+def _densify3(pts: list[tuple[float, float, float]], step: float) -> list[tuple[float, float, float]]:
+    out = [pts[0]]
+    for a, b in zip(pts, pts[1:]):
+        n = max(1, int(math.ceil(math.dist(a, b) / step)))
+        for k in range(1, n + 1):
+            t = k / n
+            out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t))
+    return out
+
+
 def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
     doc, setup, tool, params, ctx, heights, mesh, origin = ws.prepare(operation, doc)
     passes_cfg = params.get("passes", {})
@@ -1171,7 +1181,10 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     clearance = float(heights["clearance"])
     retract = float(heights["retract"])
     segments_info = _feature_edge_chains_info(mesh, min_angle)
-    segments = [(a, b) for a, b, _kind in segments_info]
+    # Pencil limpa cantos côncavos; arestas convexas só entram se não houver côncavas.
+    concave_only = [(a, b) for a, b, kind in segments_info if kind == "concave"]
+    segments = concave_only or [(a, b) for a, b, _kind in segments_info]
+    pencil_cutter = base.cutter_from_tool(tool, stock_s)
     convex_edges = sum(1 for _a, _b, k in segments_info if k == "convex")
     concave_edges = sum(1 for _a, _b, k in segments_info if k == "concave")
     if not segments:
@@ -1208,8 +1221,14 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     initialized = False
     tolerance_p = max(0.0, float(passes_cfg.get("tolerance", 0.01) or 0.0))
     smoothing_p = max(0, int(passes_cfg.get("smoothing", 0) or 0))
+    min_z_pencil = float("inf")
     for chain in chains:
-        orig_pts = [(p[0], p[1], p[2] + stock_s - depth) for p in chain]
+        # Z pelo drop-cutter no XY da aresta: a ferramenta encosta nas duas
+        # paredes do canto sem invadi-las (antes usava a Z da aresta).
+        orig_pts = []
+        for p in _densify3(chain, max(0.1, pencil_cutter.radius / 4.0)):
+            zt = base.effective_to_real(base.drop_cutter(mesh, pencil_cutter, p[0], p[1]), stock_s)
+            orig_pts.append((p[0], p[1], max(zt, p[2] + stock_s) - depth))
         if tolerance_p > 0.0 or smoothing_p > 0:
             flat = tpv._apply_smoothing([(p[0], p[1]) for p in orig_pts], tolerance_p, smoothing_p, False)
             pts = []
@@ -1220,6 +1239,7 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             pts = orig_pts
         if len(pts) < 2:
             continue
+        min_z_pencil = min(min_z_pencil, min(p[2] for p in pts))
         sx, sy, sz = pts[0]
         if not initialized:
             tpv._add_rapid(moves, sx, sy, clearance)
@@ -1242,13 +1262,97 @@ def generate_pencil_toolpath(operation: Any, doc: Any | None = None) -> dict[str
     return {
         "kind": "mill_3d_pencil", "moves": moves,
         "warnings": list(summary.get("warnings", [])),
-        "levels": [round(min(p[2] for ch in chains for p in ch) + stock_s - depth, 4)],
-        "passes": 1, "chains": len(chains), "feature_edges": len(segments),
+        "levels": [round(min_z_pencil, 4)] if min_z_pencil < float("inf") else [],
+        "passes": 1, "chains": len(chains), "feature_edges": len(segments_info), "pencil_edges": len(segments),
         "convex_edges": convex_edges, "concave_edges": concave_edges,
         "closed_chains": closed_chains, "tolerance": tolerance_p, "smoothing": smoothing_p,
         "cut_length": round(cut_length, 3), "origin": [round(v, 4) for v in origin],
         "pencil_min_angle": min_angle, "pencil_depth": depth,
     }
+
+
+def _rest_material_map(mesh: Any, cutter: Any, prev_cutter: Any, stock_s: float, top: float,
+                       bottom: float, threshold: float, bounds: tuple[float, float, float, float],
+                       stepover: float, max_nodes: int = 40000) -> dict[str, Any]:
+    """Sobra 3D volumétrica em grade (mapa de altura).
+
+    H = material que sobra após a ferramenta anterior passar em *todas* as
+    posições (envelope inferior: min_c zb(c) + perfil_anterior(|q−c|)).
+    Há sobra para a ferramenta atual em p quando o perfil dela, assentado no
+    drop-cutter zs(p), fica abaixo de H em algum ponto da sua projeção:
+    max_o H(p+o) − zs(p) − perfil_atual(|o|) > limiar.
+    """
+    import numpy as np
+
+    r_s, r_p = cutter.radius, prev_cutter.radius
+    xmin, xmax, ymin, ymax = bounds
+    xmin -= r_p; ymin -= r_p; xmax += r_p; ymax += r_p
+    g = max(0.2, min(stepover, 0.7 * r_s, r_p / 3.0))
+    while ((xmax - xmin) / g + 1) * ((ymax - ymin) / g + 1) > max_nodes:
+        g *= 1.15
+    nx = int(math.ceil((xmax - xmin) / g)) + 1
+    ny = int(math.ceil((ymax - ymin) / g)) + 1
+    zb = np.empty((ny, nx))
+    zs = np.empty((ny, nx))
+    total = nx * ny
+    done = 0
+    for j in range(ny):
+        y = ymin + j * g
+        for i in range(nx):
+            x = xmin + i * g
+            zb[j, i] = base.effective_to_real(base.drop_cutter(mesh, prev_cutter, x, y), stock_s)
+            zs[j, i] = base.effective_to_real(base.drop_cutter(mesh, cutter, x, y), stock_s)
+        done += nx
+        if j % 8 == 0:
+            tpv.report_progress(10 + int(50 * done / max(1, total)), "Sobra 3D: mapa do material remanescente…")
+    zb = np.clip(zb, bottom, top)
+    zs = np.clip(zs, bottom, top)
+
+    def _shift(arr: Any, di: int, dj: int, fill: float) -> Any:
+        out = np.full_like(arr, fill)
+        h, w = arr.shape
+        ys0, ys1 = max(0, dj), min(h, h + dj)
+        xs0, xs1 = max(0, di), min(w, w + di)
+        out[ys0:ys1, xs0:xs1] = arr[ys0 - dj:ys1 - dj, xs0 - di:xs1 - di]
+        return out
+
+    def _offsets(radius: float):
+        k = int(math.floor(radius / g))
+        for dj in range(-k, k + 1):
+            for di in range(-k, k + 1):
+                d = math.hypot(di, dj) * g
+                if d <= radius + 1e-9:
+                    yield di, dj, d
+
+    # Envelope do material deixado pela ferramenta anterior.
+    H = np.full((ny, nx), top)
+    for di, dj, d in _offsets(r_p):
+        H = np.minimum(H, _shift(zb, di, dj, np.inf) + prev_cutter.rise(d))
+    # Quanto o perfil da ferramenta atual invade H.
+    R = np.full((ny, nx), -np.inf)
+    for di, dj, d in _offsets(r_s):
+        R = np.maximum(R, _shift(H, -di, -dj, -np.inf) - (zs + cutter.rise(d)))
+    # A grade discreta de centros deixa cristas falsas entre eles (até meia
+    # diagonal da célula): desconta essa altura para não marcar sobra fantasma.
+    half_diag = g * math.sqrt(0.5)
+    crest = max(0.0, prev_cutter.rise(min(prev_cutter.radius, half_diag)))
+    if prev_cutter.kind == "flat":
+        crest = 0.0
+    mask = R > threshold + crest + 1e-6
+    # Dilata 1 célula para não perder bordas entre nós da grade.
+    dil = mask.copy()
+    for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+        dil |= _shift(mask, di, dj, False)
+
+    def has_rest(x: float, y: float) -> bool:
+        i = int(round((x - xmin) / g))
+        j = int(round((y - ymin) / g))
+        if i < 0 or j < 0 or i >= nx or j >= ny:
+            return False
+        return bool(dil[j, i])
+
+    return {"has_rest": has_rest, "grid": round(g, 4), "cells": int(mask.sum()),
+            "thickness_max": float(R.max()) if R.size else 0.0}
 
 
 def generate_rest_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
@@ -1287,17 +1391,17 @@ def generate_rest_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
     top = float(heights["top"])
     bottom = float(heights["bottom"])
 
+    xmin, xmax, ymin, ymax = ws.regions_bounds(regions)
+    rest_map = _rest_material_map(mesh, cutter, prev_cutter, stock_s, top, bottom, threshold,
+                                  (xmin, xmax, ymin, ymax), stepover)
+
     def z_small(x: float, y: float) -> float | None:
+        if not rest_map["has_rest"](x, y):
+            return None
         if not ws.surface_hit(mesh, x, y, cutter.radius):
             return None
         zs = base.effective_to_real(base.drop_cutter(mesh, cutter, x, y), stock_s)
-        if not ws.surface_hit(mesh, x, y, prev_cutter.radius):
-            # fora do alcance da ferramenta anterior = sobra
-            return max(bottom, min(top, zs))
-        zb = base.effective_to_real(base.drop_cutter(mesh, prev_cutter, x, y), stock_s)
-        if zb - zs > threshold + 1e-6:
-            return max(bottom, min(top, zs))
-        return None
+        return max(bottom, min(top, zs))
 
     moves: list[dict[str, Any]] = []
     cl, pc, _ = _emit_scan_moves(
@@ -1321,7 +1425,8 @@ def generate_rest_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
         "rest_previous_diameter": prev_d, "rest_threshold": threshold,
         "tolerance": max(0.0, float(passes_cfg.get("tolerance", 0.01) or 0.0)),
         "smoothing": max(0, int(passes_cfg.get("smoothing", 0) or 0)),
-        "rest_algorithm": "drop_cutter_difference", "rest_samples": pc,
+        "rest_algorithm": "volumetric_heightmap", "rest_samples": pc,
+        "rest_grid": rest_map["grid"], "rest_cells": rest_map["cells"],
     }
 
 

@@ -182,8 +182,64 @@ class E7Test(unittest.TestCase):
         opr = camdoc.add_operation(self.doc, "mill_3d_rest", job=job, setup=setup, tool=tool, parameters=pr)
         rr = tpv.generate_operation(opr)
         self.assertTrue(rr["ok"], rr.get("error"))
-        self.assertEqual(rr.get("rest_algorithm"), "drop_cutter_difference")
+        self.assertEqual(rr.get("rest_algorithm"), "volumetric_heightmap")
         self.assertGreater(rr.get("rest_samples", 0), 0)
+
+    def test_e7_pencil_no_gouge_and_volumetric_rest3d(self):
+        from fcam.mill3d import base as b3
+        from fcam.mill3d import workspace as ws3
+        model = self.doc.addObject("Part::Feature", "BlocoBolso")
+        blk = Part.makeBox(40.0, 40.0, 20.0, App.Vector(-20.0, -20.0, -20.0))
+        pocket = Part.makeBox(20.0, 20.0, 10.0, App.Vector(-10.0, -10.0, -10.0))
+        model.Shape = blk.cut(pocket)
+        self.doc.recompute()
+        job = camdoc.create_job(self.doc)
+        setup = camdoc.add_setup(self.doc, job, model=model, stock=(40.0, 40.0, 20.0))
+        td = models.empty_tool("ball_end_mill")
+        td.update({"name": "Ball D6 rest", "number": 5, "diameter": 6.0, "corner_radius": 3.0,
+                   "flute_length": 20.0, "overall_length": 60.0, "shank_diameter": 6.0})
+        tool = camdoc.add_tool(self.doc, td, job, setup=setup)
+        base = opp.default_parameters(tool.Proxy.get_tool_data(tool), tpv.stock_context_for_setup(setup))
+        base["passes"].update({"stepover": 1.0, "pass_angle": 0.0, "pass_mode": "zigzag",
+                               "tolerance": 0.0, "stock_3d": 0.0, "multiple_depths": False})
+        base["geometry"].update({"boundary_mode": "stock", "tool_position": "center"})
+        pp = opp.merge_parameters(base)
+        pp["passes"].update({"pencil_min_angle": 30.0, "pencil_depth": 0.0})
+        op = camdoc.add_operation(self.doc, "mill_3d_pencil", job=job, setup=setup, tool=tool, parameters=pp)
+        rp = tpv.generate_operation(op)
+        self.assertTrue(rp["ok"], rp.get("error"))
+        _d, _s, tl, _p, _c, _h, mesh, _o = ws3.prepare(op)
+        cut = b3.cutter_from_tool(tl, 0.0)
+        cuts = [m for m in rp["moves"] if m["type"] == "cut"]
+        self.assertTrue(cuts)
+        for m in cuts:
+            self.assertGreaterEqual(m["z"], b3.drop_cutter(mesh, cut, m["x"], m["y"]) - 0.02, m)
+        # Rest 3D volumétrico: Ø6 depois de Ø10 só nos cantos/paredes do bolso.
+        pr = opp.merge_parameters(base)
+        pr["passes"].update({"rest_previous_diameter": 10.0, "rest_threshold": 0.05})
+        opr = camdoc.add_operation(self.doc, "mill_3d_rest", job=job, setup=setup, tool=tool, parameters=pr)
+        rr = tpv.generate_operation(opr)
+        self.assertTrue(rr["ok"], rr.get("error"))
+        self.assertEqual(rr.get("rest_algorithm"), "volumetric_heightmap")
+        rcuts = [m for m in rr["moves"] if m["type"] == "cut"]
+        self.assertTrue(rcuts)
+        zmin = min(m["z"] for m in rcuts)
+        low = [m for m in rcuts if m["z"] < zmin + 0.5]
+        self.assertTrue(low)
+        # Fundo do bolso (triângulos planos entre o topo e a base da malha).
+        zs_all = sorted({round(v[2], 4) for t in mesh.triangles for v in t})
+        floor_z = zs_all[1]
+        fl = [v for t in mesh.triangles if all(abs(v[2] - floor_z) < 1e-6 for v in t) for v in t]
+        fx0, fx1 = min(v[0] for v in fl), max(v[0] for v in fl)
+        fy0, fy1 = min(v[1] for v in fl), max(v[1] for v in fl)
+        self.assertAlmostEqual(fx1 - fx0, 20.0, delta=0.01)
+        for m in low:
+            # A Ø10 limpa o centro do fundo: sobra só perto das paredes.
+            wall = min(m["x"] - fx0, fx1 - m["x"], m["y"] - fy0, fy1 - m["y"])
+            # 5 mm (raio da Ø10) + 1 célula de grade de margem.
+            self.assertLess(wall, 5.0 + float(rr.get("rest_grid", 1.0)) + 0.3, m)
+        # O centro do fundo (a 10 mm das paredes) não recebe corte.
+        self.assertFalse([m for m in low if min(m["x"] - fx0, fx1 - m["x"], m["y"] - fy0, fy1 - m["y"]) > 8.0])
 
     def test_e7_drill_template_multi_step(self):
         path = Path(self.tmp.name) / "templates.json"

@@ -447,11 +447,10 @@ class P1Stage4Test(P1Stage1Test):
         self.assertNotEqual(rmin.get("loops"), r0.get("loops"))
 
     def test_3d_rest_option_adds_cleanup_moves(self):
-        def wire(size, z):
-            h = size / 2.0
-            return Part.makePolygon([App.Vector(-h, -h, z), App.Vector(h, -h, z),
-                                     App.Vector(h, h, z), App.Vector(-h, h, z), App.Vector(-h, -h, z)])
-        self.box.Shape = Part.makeLoft([wire(40.0, -30.0), wire(20.0, 0.0)], True)
+        # Bloco com bolso: os cantos verticais do bolso guardam sobra da Ø12
+        # (um tronco convexo não tem sobra real para ponta reta).
+        self.box.Shape = Part.makeBox(40.0, 40.0, 30.0, App.Vector(-20.0, -20.0, -30.0)).cut(
+            Part.makeBox(24.0, 24.0, 15.0, App.Vector(-12.0, -12.0, -15.0)))
         self.setup.StockMode = "FixedBox"
         self.setup.StockLength = 50.0
         self.setup.StockWidth = 50.0
@@ -530,7 +529,10 @@ class P1Stage6Test(P1Stage1Test):
             h = size / 2.0
             return Part.makePolygon([App.Vector(-h, -h, z), App.Vector(h, -h, z),
                                      App.Vector(h, h, z), App.Vector(-h, h, z), App.Vector(-h, -h, z)])
-        self.box.Shape = Part.makeLoft([wire(40.0, -30.0), wire(20.0, 0.0)], True)
+        # Bloco com bolso: os cantos verticais do bolso guardam sobra da Ø12
+        # (um tronco convexo não tem sobra real para ponta reta).
+        self.box.Shape = Part.makeBox(40.0, 40.0, 30.0, App.Vector(-20.0, -20.0, -30.0)).cut(
+            Part.makeBox(24.0, 24.0, 15.0, App.Vector(-12.0, -12.0, -15.0)))
         self.setup.StockMode = "FixedBox"
         self.setup.StockLength = 50.0
         self.setup.StockWidth = 50.0
