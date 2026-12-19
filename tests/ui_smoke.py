@@ -113,6 +113,30 @@ def main():
         dialog._on_add_cutting_row()
         app.processEvents()
         assert dialog.cutting_table.rowCount() == 1
+        # Biblioteca: "Sugerir dados de corte…" insere a linha calculada (diálogo aceito automaticamente).
+        import fcam.tool_editor as _te
+        _orig_dlg = _te.CuttingSuggestionDialog
+
+        class _AutoSuggest(_orig_dlg):
+            def exec(self):
+                self.material_combo.setCurrentIndex(self.material_combo.findData("brass"))
+                self._accept()
+                return 1
+            exec_ = exec
+
+        _te.CuttingSuggestionDialog = _AutoSuggest
+        try:
+            assert dialog.suggest_cutting_btn.isEnabled()
+            dialog._on_suggest_cutting_row()
+        finally:
+            _te.CuttingSuggestionDialog = _orig_dlg
+        app.processEvents()
+        assert dialog.cutting_table.rowCount() == 2
+        assert dialog.cutting_table.cellWidget(1, 0).currentData() == "brass"
+        assert "Histórico" in dialog.usage_label.text()
+        dialog.cutting_table.selectRow(1)
+        dialog._on_remove_cutting_row()
+        assert dialog.cutting_table.rowCount() == 1
         shot(dialog, "tool_manager_cutting.png")
         assert dialog._save()
         app.processEvents()

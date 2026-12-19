@@ -460,6 +460,12 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self.remove_material_btn.setToolTip("Remover a linha selecionada")
         self.remove_material_btn.clicked.connect(self._on_remove_cutting_row)
         row_buttons.addWidget(self.remove_material_btn)
+        self.suggest_cutting_btn = QtWidgets.QPushButton("Sugerir dados de corte…")
+        self.suggest_cutting_btn.setToolTip(
+            "Calcula RPM, avanço por dente, profundidade e passo pelo material da peça "
+            "(Vc e fz de catálogo; ponto de partida, confira com o fabricante).")
+        self.suggest_cutting_btn.clicked.connect(self._on_suggest_cutting_row)
+        row_buttons.addWidget(self.suggest_cutting_btn)
         row_buttons.addStretch(1)
         layout.addLayout(row_buttons)
         hint = QtWidgets.QLabel(
@@ -469,6 +475,10 @@ class ToolManagerDialog(QtWidgets.QDialog):
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
         layout.addWidget(hint)
+        self.usage_label = QtWidgets.QLabel("")
+        self.usage_label.setObjectName("Muted")
+        self.usage_label.setWordWrap(True)
+        layout.addWidget(self.usage_label)
         self.tabs.addTab(page, "Dados de corte")
 
     # ============================================================ categorias
@@ -738,6 +748,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self._set_editable(True)
         self._update_header()
         self._update_warnings()
+        self._update_usage_label()
         if is_new:
             self._set_status("Nova ferramenta: preencha os campos e clique em Salvar alterações.", "info")
             self.name_edit.setFocus()
@@ -801,6 +812,7 @@ class ToolManagerDialog(QtWidgets.QDialog):
         self._set_cutting_table_editable(editable)
         self.add_material_btn.setEnabled(editable)
         self.remove_material_btn.setEnabled(editable)
+        self.suggest_cutting_btn.setEnabled(editable)
         self._update_geometry_visibility()
         self._update_buttons()
 
@@ -1068,6 +1080,47 @@ class ToolManagerDialog(QtWidgets.QDialog):
         coolant_combo.currentIndexChanged.connect(self._on_any_changed)
         style_combo(coolant_combo)
         self.cutting_table.setCellWidget(row, 5, coolant_combo)
+
+    def _update_usage_label(self) -> None:
+        tool = self._draft or {}
+        try:
+            from .cutting_data import usage_summary
+            s = usage_summary(tool) if tool.get("id") else {"uses": 0}
+        except Exception:
+            s = {"uses": 0}
+        if not s.get("uses"):
+            self.usage_label.setText("Histórico: ainda não usada em programas gravados.")
+            return
+        mats = ", ".join(f"{models.MATERIALS.get(k, k)} ({n})" for k, n in (s.get("materials") or {}).items())
+        last = s.get("last") or {}
+        self.usage_label.setText(
+            f"Histórico: {s['uses']} uso(s), {s['cut_minutes']:g} min de corte, {s['cut_length_m']:g} m"
+            + (f" — materiais: {mats}" if mats else "")
+            + (f" — último em {str(last.get('when', ''))[:10]}" if last else ""))
+
+    def _on_suggest_cutting_row(self) -> None:
+        if not self._editable:
+            return
+        from .tool_editor import CuttingSuggestionDialog
+        try:
+            tool = self._collect_form()
+        except Exception:
+            tool = dict(self._draft or {})
+        if str(tool.get("type", "")).startswith(("lathe_", "wire")):
+            self._set_status("Sugestão de dados de corte: disponível para fresas e brocas. "
+                             "Para torno, use os presets de ferramentas de torno.", "warn")
+            return
+        dlg = CuttingSuggestionDialog(tool, self)
+        ok = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
+        if not ok or dlg.row is None:
+            return
+        self.cutting_table.blockSignals(True)
+        self._append_cutting_row(dlg.row)
+        row = self.cutting_table.rowCount() - 1
+        self.cutting_table.blockSignals(False)
+        self._set_cutting_table_editable(True)
+        self.cutting_table.selectRow(row)
+        self._mark_dirty()
 
     def _on_add_cutting_row(self) -> None:
         if not self._editable:

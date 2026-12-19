@@ -437,4 +437,15 @@ def scan_session_path(session: Any, *,
         min_feature_thickness=min_feature_thickness,
         progress=progress,
     )
-    return scanner.scan(update_material=scan_mat is not None)
+    issues = scanner.scan(update_material=scan_mat is not None)
+    # Fixações do setup (fresa): corte/haste/suporte não podem tocar nelas.
+    if getattr(session, "family", "milling") == "milling":
+        try:
+            from .engine import fixture_issues
+            issues.extend(fixture_issues(session.points, context_fn, getattr(session, "setup", None),
+                                         stride=max(1, len(getattr(session, "points", [])) // 220)))
+        except PathScanCancelled:
+            raise
+        except Exception:
+            pass
+    return issues

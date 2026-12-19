@@ -127,8 +127,9 @@ def apply_points(material: Any, points: list[dict[str, Any]], contexts: list[dic
     material.applied_index = len(points) - 1
 
 
-def _heightmap_deviation(material: Any, part_shape: Any, tol: float) -> dict[str, Any]:
-    target = simcompare.heightmap_target(material, part_shape)
+def _heightmap_deviation(material: Any, part_shape: Any, tol: float, target: Any = None) -> dict[str, Any]:
+    if target is None:
+        target = simcompare.heightmap_target(material, part_shape)
     comp = simcompare.classify_heightmap(material, target, tol) if target is not None else None
     out: dict[str, Any] = {"stats": dict(comp["stats"]) if comp else {}, "max_stock": 0.0,
                            "max_gouge": 0.0, "stock_points": [], "gouge_points": []}
@@ -164,8 +165,9 @@ def _heightmap_deviation(material: Any, part_shape: Any, tol: float) -> dict[str
     return out
 
 
-def _lathe_deviation(material: Any, part_shape: Any, tol: float) -> dict[str, Any]:
-    target = simcompare.lathe_target(material, part_shape)
+def _lathe_deviation(material: Any, part_shape: Any, tol: float, target: Any = None) -> dict[str, Any]:
+    if target is None:
+        target = simcompare.lathe_target(material, part_shape)
     comp = simcompare.classify_lathe(material, target, tol) if target is not None else None
     out: dict[str, Any] = {"stats": dict(comp["stats"]) if comp else {}, "max_stock": 0.0,
                            "max_gouge": 0.0, "stock_points": [], "gouge_points": []}
@@ -192,6 +194,36 @@ def _lathe_deviation(material: Any, part_shape: Any, tol: float) -> dict[str, An
         out["max_gouge"] = max(out["max_gouge"], gouge)
     out["stock_points"] = sorted(stock_items, key=lambda d: -d["value"])[:MAX_REPORTED_POINTS]
     out["gouge_points"] = sorted(gouge_items, key=lambda d: -d["value"])[:MAX_REPORTED_POINTS]
+    return out
+
+
+def deviation(material: Any, part_shape: Any, tolerance: float, *, target: Any = None) -> dict[str, Any]:
+    """Sobra/invasão em mm do material simulado contra a peça (alvo pode vir em cache)."""
+    if isinstance(material, simmat.LatheRemoval):
+        return _lathe_deviation(material, part_shape, tolerance, target)
+    return _heightmap_deviation(material, part_shape, tolerance, target)
+
+
+def fixture_issues(points: list[dict[str, Any]], context_fn: Any, setup: Any, *, stride: int = 1,
+                   progress: Any = None) -> list[dict[str, Any]]:
+    """Colisões de corte/haste/suporte com as fixações do setup (fresa)."""
+    fixture = fixture_compound(setup)
+    if fixture is None or not points:
+        return []
+    from . import pathcheck
+
+    def fctx(i: int) -> dict[str, Any]:
+        return dict(context_fn(i), part_shape=fixture)
+
+    scanner = pathcheck.PathCollisionScanner(points, fctx, part_shape=fixture, stride=max(1, int(stride)),
+                                             progress=progress)
+    out = []
+    for it in scanner.scan():
+        if it.get("kind") in ("cut", "shank", "holder"):
+            item = dict(it)
+            item["target"] = "fixação"
+            item["label"] = f"Fixação: {it.get('label', '')}"
+            out.append(item)
     return out
 
 
@@ -246,26 +278,16 @@ def simulate(operations: list[Any], *, resolution: float = DEFAULT_RESOLUTION,
         except Exception as exc:
             result.warnings.append(f"Checagem de colisão falhou: {exc}")
     if check_collisions and result.family == "milling":
-        fixture = _fixture_compound(first.get("setup"))
-        if fixture is not None:
-            from . import pathcheck
-            fctx = [dict(c, part_shape=fixture) for c in contexts]
-            fscan = pathcheck.PathCollisionScanner(
-                points, lambda i: fctx[max(0, min(len(fctx) - 1, int(points[i].get("source_op", 0) or 0)))],
-                part_shape=fixture, stride=max(1, int(collision_stride)))
-            try:
-                for it in fscan.scan():
-                    if it.get("kind") in ("cut", "shank", "holder"):
-                        item = dict(it)
-                        item["target"] = "fixação"
-                        item["label"] = f"Fixação: {it.get('label', '')}"
-                        result.collisions.append(item)
-            except Exception as exc:
-                result.warnings.append(f"Checagem de colisão com fixações falhou: {exc}")
+        try:
+            result.collisions.extend(fixture_issues(
+                points, lambda i: contexts[max(0, min(len(contexts) - 1, int(points[i].get("source_op", 0) or 0)))],
+                first.get("setup"), stride=collision_stride))
+        except Exception as exc:
+            result.warnings.append(f"Checagem de colisão com fixações falhou: {exc}")
     return result
 
 
-def _fixture_compound(setup: Any) -> Any:
+def fixture_compound(setup: Any) -> Any:
     """Sólidos das fixações do setup (globais), ou None."""
     try:
         from ..toolpath.fixtures import fixture_zones

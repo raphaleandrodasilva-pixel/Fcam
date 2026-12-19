@@ -85,6 +85,15 @@ class SimEngineTest(unittest.TestCase):
         self.assertAlmostEqual(g["value"], 0.8, delta=0.02)
         self.assertTrue(0.0 <= g["x"] <= 60.0 and 0.0 <= g["y"] <= 40.0, g)
 
+    def test_deviation_with_cached_target(self):
+        # Mesmo cálculo que a janela de simulação usa (alvo da peça vindo do cache).
+        from fcam.sim import compare as simcompare
+        r = simengine.simulate([self._face(0.5)], resolution=1.0, tolerance=0.05)
+        target = simcompare.heightmap_target(r.material, self.box.Shape)
+        dev = simengine.deviation(r.material, self.box.Shape, 0.05, target=target)
+        self.assertAlmostEqual(dev["max_stock"], r.max_stock, places=6)
+        self.assertAlmostEqual(dev["max_gouge"], r.max_gouge, places=6)
+
     def test_empty_and_missing_inputs(self):
         r = simengine.simulate([])
         self.assertIn("Nenhuma operação", r.warnings[0])

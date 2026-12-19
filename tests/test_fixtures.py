@@ -105,6 +105,26 @@ class FixtureTest(unittest.TestCase):
         self.assertTrue([c for c in r.collisions if c.get("target") == "fixação"])
         self.assertFalse(r.ok)
 
+    def test_simulation_window_scan_reports_fixture(self):
+        # A varredura da janela de simulação (scan_session_path) também acusa a fixação.
+        import types
+        from fcam.sim import pathcheck
+        op = self._face()
+        self.assertTrue(tpv.generate_operation(op)["ok"])
+        self._set()
+        points, contexts = simengine.combined_points([op])
+        ctx = contexts[0]
+        session = types.SimpleNamespace(
+            points=points, operation=op, setup=self.setup, tool=ctx["tool"], part_shape=ctx["part_shape"],
+            family="milling", holder=ctx["holder"], material=None, stock_shape=ctx["stock_shape"])
+        issues = pathcheck.scan_session_path(session)
+        fixture_hits = [it for it in issues if it.get("target") == "fixação"]
+        self.assertTrue(fixture_hits)
+        self.assertTrue(fixture_hits[0]["label"].startswith("Fixação:"))
+        # Sem fixações, nada de fixação na lista.
+        fx.save_fixtures(self.setup, [])
+        self.assertFalse([it for it in pathcheck.scan_session_path(session) if it.get("target") == "fixação"])
+
     def test_contour_fixture_and_errors(self):
         wire = Part.makePolygon([App.Vector(25, 15, 10), App.Vector(35, 15, 10), App.Vector(35, 25, 10),
                                  App.Vector(25, 25, 10), App.Vector(25, 15, 10)])

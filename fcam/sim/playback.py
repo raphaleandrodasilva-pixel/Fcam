@@ -722,6 +722,15 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             comp = None
         if comp is not None:
             self._compare_stats = dict(comp.get("stats", {}))
+            # Valores em mm pelo motor de simulação (mesmo alvo em cache).
+            try:
+                from . import engine as simengine
+                dev = simengine.deviation(mat, part, self._compare_tolerance, target=self._compare_target)
+                self._compare_stats["max_stock"] = float(dev.get("max_stock", 0.0))
+                self._compare_stats["max_gouge"] = float(dev.get("max_gouge", 0.0))
+                self._compare_stats["gouge_points"] = list(dev.get("gouge_points") or [])[:5]
+            except Exception:
+                pass
         return comp
 
     def _update_compare_label(self) -> None:
@@ -735,10 +744,17 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         if not stats or not stats.get("total"):
             lbl.setText("Comparação indisponível (sem peça/modelo).")
         else:
-            lbl.setText(
-                f"Verde {stats['ok_pct']:.0f}% · azul {stats['stock_pct']:.0f}% · "
-                f"vermelho {stats['gouge_pct']:.0f}% (tol. {self._compare_tolerance:g} mm)"
-            )
+            text = (f"Verde {stats['ok_pct']:.0f}% · azul {stats['stock_pct']:.0f}% · "
+                    f"vermelho {stats['gouge_pct']:.0f}% (tol. {self._compare_tolerance:g} mm)")
+            if "max_gouge" in stats:
+                text += (f"\nInvasão máx. {stats['max_gouge']:.3f} mm · "
+                         f"sobra máx. {stats.get('max_stock', 0.0):.3f} mm")
+            gp = stats.get("gouge_points") or []
+            if gp and float(stats.get("max_gouge", 0.0)) > self._compare_tolerance:
+                g = gp[0]
+                where = (f"X {g['x']:.2f} Y {g['y']:.2f}" if "x" in g else f"Z {g.get('z', 0.0):.2f}")
+                text += f"\nPior invasão em {where}"
+            lbl.setText(text)
         lbl.setToolTip(
             "Verde: dentro da tolerância. Azul: sobremetal restante. Vermelho: invasão da peça. "
             "Ajuste a tolerância ao lado."
