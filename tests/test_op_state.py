@@ -94,6 +94,26 @@ class OperationStateTest(unittest.TestCase):
         self.assertEqual(vp._status_icon(), "status_warning")
         self.assertIn("aviso", vp.getToolTip())
 
+    def test_standard_error_messages(self):
+        from fcam.toolpath.errors import ToolpathError, error_info
+        info = error_info(ToolpathError("A cavidade: a ferramenta não cabe na cavidade selecionada."))
+        self.assertEqual(info["code"], "E_TOOL_FIT")
+        self.assertTrue(info["text"].startswith("[E_TOOL_FIT] A cavidade"))
+        self.assertIn("Como resolver:", info["text"])
+        self.assertEqual(error_info("A referência Bloco:Edge9 não existe mais no modelo.")["code"], "E_GEOMETRY")
+        g = error_info("[E_GOUGE] A ferramenta invade a peça em 0.2 mm")
+        self.assertEqual(g["code"], "E_GOUGE")
+        self.assertNotIn("[E_GOUGE] [E_GOUGE]", g["text"])
+        self.assertEqual(error_info(ToolpathError("x", code="E_SETUP", field="setup"))["field"], "setup")
+        self.assertEqual(error_info(RuntimeError("boom"), internal=True)["code"], "E_INTERNAL")
+        # Na geração: parâmetro inválido sai como E_PARAM com o campo de origem.
+        op = self._op(stepover=-1.0)
+        res = tpv.generate_operation(op)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error_info"]["code"], "E_PARAM")
+        self.assertEqual(res["error_info"]["field"], "passes.stepover")
+        self.assertTrue(op.StatusMessage.startswith("[E_PARAM] "), op.StatusMessage)
+
 
 if __name__ == "__main__":
     unittest.main()

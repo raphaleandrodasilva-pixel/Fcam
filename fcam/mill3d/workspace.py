@@ -31,7 +31,7 @@ def prepare(operation: Any, doc: Any | None = None):
     ctx = stock_context_for_setup(setup)
     errors = op.validate_parameters(params, tool, ctx, setup=setup)
     if errors:
-        raise ToolpathError("; ".join(errors[:3]))
+        raise ToolpathError("; ".join(errors[:3]), code="E_PARAM", field=(getattr(errors, "fields", None) or [""])[0])
     heights = op.resolved_heights(params, ctx, setup)
     passes_cfg = params.get("passes", {})
     mesh_tol = max(0.02, min(2.0, float(passes_cfg.get("tolerance", 0.1) or 0.1) * 5.0))

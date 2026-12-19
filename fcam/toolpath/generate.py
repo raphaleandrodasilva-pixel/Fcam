@@ -9,7 +9,7 @@ from typing import Any
 
 from .. import links as linkmod
 from .. import operation_params as op
-from .errors import GenerationCancelled, ToolpathError  # noqa: F401
+from .errors import GenerationCancelled, ToolpathError, error_info  # noqa: F401
 from .progress import report_progress  # noqa: F401
 from .geometry import stock_context_for_setup  # noqa: F401
 from .moves import _mv  # noqa: F401
@@ -617,18 +617,22 @@ def generate_operation(operation: Any) -> dict[str, Any]:
         cancelled = isinstance(exc, GenerationCancelled)
         operation.ToolpathJson = "[]"
         operation.Status = "Rascunho" if cancelled else "Erro"
-        operation.StatusMessage = ("Geração cancelada pelo usuário." if cancelled else str(exc))
+        info = None if cancelled else error_info(exc)
+        operation.StatusMessage = ("Geração cancelada pelo usuário." if cancelled else info["text"])
         doc.recompute()
         result = {"ok": False, "error": operation.StatusMessage}
         if cancelled:
             result["cancelled"] = True
+        else:
+            result["error_info"] = info
         return result
     except Exception as exc:
+        info = error_info(f"Erro interno ao gerar trajetória: {exc}", internal=True)
         operation.ToolpathJson = "[]"
         operation.Status = "Erro"
-        operation.StatusMessage = f"Erro interno ao gerar trajetória: {exc}"
+        operation.StatusMessage = info["text"]
         doc.recompute()
-        return {"ok": False, "error": operation.StatusMessage}
+        return {"ok": False, "error": operation.StatusMessage, "error_info": info}
 
 
 def operation_toolpath(operation: Any) -> dict[str, Any]:

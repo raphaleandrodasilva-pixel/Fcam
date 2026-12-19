@@ -290,7 +290,7 @@ def _prepare_operation(operation: Any, doc: Any | None = None) -> tuple[Any, Any
     ctx = stock_context_for_setup(setup)
     errors = op.validate_parameters(params, tool, ctx, setup=setup)
     if errors:
-        raise ToolpathError("; ".join(errors[:3]))
+        raise ToolpathError("; ".join(errors[:3]), code="E_PARAM", field=(getattr(errors, "fields", None) or [""])[0])
     return doc, setup, tool, params, ctx
 
 
