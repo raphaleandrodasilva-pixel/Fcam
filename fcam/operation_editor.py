@@ -78,8 +78,8 @@ MACHINING_EXTRA_KEYS = ("cut_area", "wall_geometry", "trim_boundary")
 GEOMETRY_HELP_TEXTS = {
     "mill_face": (
         "Facear usa a fronteira do bruto (caixa ou cilindro): reconhece automaticamente o topo do bruto até o topo "
-        "do modelo. Para limitar a uma região, use os cartões de geometrias para usinar (Cut Area / Trim Boundary) "
-        "ou Fronteira = Seleção. Ajuste direção do passe, passo lateral, sobremetal axial e profundidades na aba Passes."
+        "do modelo. Para limitar a uma região, use \"Selecionar área a facear…\"; para proteger regiões, use "
+        "Geometrias a evitar. Ajuste direção do passe, passo lateral, sobremetal axial e profundidades na aba Passes."
     ),
     "mill_pocket_2d": (
         "Cavidade 2D: mesmo fluxo do Adaptive — adicione cada contorno (face, sketch ou linhas do Draft) e defina "
@@ -1688,9 +1688,10 @@ class OperationDialog(QtWidgets.QDialog):
         self.simulate_btn.setToolTip("Simular a trajetória com a ferramenta antes de gerar o G-code")
         self.simulate_btn.clicked.connect(self._on_simulate)
         footer.addWidget(self.simulate_btn)
-        self.post_btn = QtWidgets.QPushButton("G-code Fanuc")
+        self.post_btn = QtWidgets.QPushButton("Gerar G-code")
         self.post_btn.setIcon(QtGui.QIcon(icon_path("tools_export")))
-        self.post_btn.setToolTip("Gerar G-code Fanuc (somente operação Gerada)")
+        self.post_btn.setToolTip("Gerar o G-code só desta operação, com o pós-processador do setup "
+                                 "(somente operação Gerada). Para o programa inteiro use o Trabalho CAM.")
         self.post_btn.clicked.connect(self._on_post_gcode)
         footer.addWidget(self.post_btn)
         self.save_btn = QtWidgets.QPushButton("Criar operação" if self._op is None else "Salvar alterações")
@@ -5473,15 +5474,22 @@ class OperationDialog(QtWidgets.QDialog):
                 if ans != QtWidgets.QMessageBox.Yes:
                     self._set_status("Geração de G-code cancelada: trajetória incompleta.", "info")
                     return
-        default_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(self._op.Label)) + ".nc"
+        try:
+            from . import post_profiles as _pp
+            _prof = _pp.profile_for_setup(getattr(self._op, "Setup", None))
+            ext, plabel = _pp.file_extension(_prof), str(_prof.get("label", ""))
+        except Exception:
+            ext, plabel = ".nc", ""
+        default_name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(self._op.Label)) + ext
         path, _filt = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Salvar G-code Fanuc", default_name, "G-code (*.nc *.tap *.gcode);;Todos os arquivos (*)"
+            self, f"Salvar G-code — {plabel}" if plabel else "Salvar G-code", default_name,
+            "G-code (*.nc *.tap *.gcode *.ngc *.h *.mpf);;Todos os arquivos (*)"
         )
         if not path:
             return
         try:
             write_gcode(self._op, path, **post_opts)
-            self._set_status(f"G-code Fanuc salvo em {path}.", "info")
+            self._set_status(f"G-code ({plabel or 'pós do setup'}) salvo em {path}.", "info")
         except Exception as exc:
             self._set_status(f"Não foi possível salvar o G-code: {exc}", "warn")
 
@@ -6406,7 +6414,19 @@ class OperationDialog(QtWidgets.QDialog):
         idx = self.extra_group_combo.findData(desired)
         self.extra_group_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self.extra_group_combo.blockSignals(False)
-        if uses_boundary_list(kind):
+        if kind == "mill_face" and self.extra_group_combo.findData("cut_area") >= 0:
+            # Facear: só "onde usinar" (área de corte) e "onde evitar", como a Cavidade.
+            self.extra_group_combo.blockSignals(True)
+            self.extra_group_combo.setCurrentIndex(self.extra_group_combo.findData("cut_area"))
+            self.extra_group_combo.blockSignals(False)
+            self.extra_group_combo.setVisible(False)
+            if hasattr(self, "extra_select_btn"):
+                self.extra_select_btn.setText("Selecionar área a facear…")
+                self.extra_select_btn.setToolTip(
+                    "Opcional: faces ou sketch que limitam onde facear. Sem seleção, faceia todo o bruto.")
+            if hasattr(self, "extra_clear_btn"):
+                self.extra_clear_btn.setToolTip("Remover a área selecionada (volta a facear todo o bruto).")
+        elif uses_boundary_list(kind):
             idx = self.extra_group_combo.findData("primary")
             if idx >= 0:
                 self.extra_group_combo.blockSignals(True)
@@ -6428,14 +6448,14 @@ class OperationDialog(QtWidgets.QDialog):
             if hasattr(self, "extra_clear_btn"):
                 self.extra_clear_btn.setToolTip("Remover a geometria do tipo escolhido acima.")
         key = "primary" if uses_boundary_list(kind) else str(self.extra_group_combo.currentData() or "primary")
+        simple = uses_boundary_list(kind) or kind == "mill_face"
         if hasattr(self, "extra_auto_walls_check"):
             self.extra_auto_walls_check.setVisible(key == "wall_geometry" and not uses_boundary_list(kind))
         if hasattr(self, "avoid_geometry_widget"):
             self.avoid_geometry_widget.setVisible("check" in extra_groups_for_kind(kind))
         if hasattr(self, "avoid_title_label"):
             self.avoid_title_label.setText(
-                    "GEOMETRIAS A EVITAR"
-                if uses_boundary_list(kind) else "GEOMETRIAS A EVITAR (Check / Avoid)"
+                "GEOMETRIAS A EVITAR" if simple else "GEOMETRIAS A EVITAR (Check / Avoid)"
             )
         self._fill_machining_geometry_list()
         self._fill_avoid_geometry_list()
@@ -6904,6 +6924,11 @@ class OperationDialog(QtWidgets.QDialog):
             pass
 
     def _on_tab_changed_illustration(self, index: int) -> None:
+        try:
+            from .theme import install_tooltip_filter
+            install_tooltip_filter(self)   # campos criados depois também com dica clara
+        except Exception:
+            pass
         try:
             from .param_illustration import default_topic
             if index == 0:

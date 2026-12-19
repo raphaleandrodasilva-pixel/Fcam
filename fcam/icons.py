@@ -7,12 +7,56 @@ from pathlib import Path
 from .paths import ICONS_DIR
 
 
+ICON_SETS = {
+    "auto": "Automático (segue o tema do FreeCAD)",
+    "light": "Claro (para tema claro)",
+    "dark": "Escuro (para tema escuro)",
+    "svg": "Clássico (SVG)",
+}
+
+
+def icon_set_preference() -> str:
+    try:
+        import FreeCAD as App  # type: ignore
+        value = App.ParamGet("User parameter:BaseApp/Preferences/Mod/Fcam").GetString("IconSet", "auto")
+    except Exception:
+        value = "auto"
+    return value if value in ICON_SETS else "auto"
+
+
+def _theme_is_dark() -> bool:
+    try:
+        try:
+            from PySide6 import QtGui, QtWidgets  # type: ignore
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtGui, QtWidgets  # type: ignore
+        app = QtWidgets.QApplication.instance()
+        if app is None:
+            return False
+        return app.palette().color(QtGui.QPalette.Window).lightness() < 128
+    except Exception:
+        return False
+
+
+def active_icon_set() -> str:
+    """'light', 'dark' ou 'svg' conforme a preferência (auto = tema do FreeCAD)."""
+    pref = icon_set_preference()
+    if pref == "auto":
+        return "dark" if _theme_is_dark() else "light"
+    return pref
+
+
 def icon_path(name: str) -> str:
     """Caminho absoluto do ícone; devolve o ícone da workbench se faltar."""
     clean = str(name or "")
     for suffix in (".svg", ".png"):
         if clean.endswith(suffix):
             clean = clean[: -len(suffix)]
+    chosen = active_icon_set()
+    if chosen in ("light", "dark"):
+        themed = ICONS_DIR / chosen / f"{clean}.png"
+        if themed.exists():
+            return str(themed)
     if clean == "fcam_workbench":
         svg = ICONS_DIR / "fcam_workbench.svg"
         if svg.exists():
@@ -47,7 +91,7 @@ def badged_icon_path(base: str, badge: str | None) -> str:
     import tempfile
 
     cache_dir = Path(tempfile.gettempdir()) / "fcam_icon_cache"
-    out = cache_dir / f"{Path(base_path).stem}__{badge}.png"
+    out = cache_dir / f"{Path(base_path).parent.name}_{Path(base_path).stem}__{badge}.png"
     if out.exists():
         return str(out)
     try:

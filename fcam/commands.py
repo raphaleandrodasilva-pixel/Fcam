@@ -427,8 +427,8 @@ class SimulateCommand:
 class PostFanucCommand:
     def GetResources(self) -> dict[str, str]:
         return _command_resources(
-            "Gerar G-code (Fanuc)",
-            "Pós-processar a operação selecionada para Fanuc (somente operação Gerada)",
+            "Gerar G-code",
+            "Pós-processar a operação selecionada com o pós-processador do setup (somente operação Gerada)",
             "tools_export",
         )
 

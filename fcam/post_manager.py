@@ -10,6 +10,7 @@ pós-processador do Setup.
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Any
 
@@ -134,6 +135,8 @@ def import_user_profiles(path: str) -> int:
         if not isinstance(item, dict) or pp.PROFILE_ALIASES.get(str(item.get("base", "")), str(item.get("base", ""))) not in pp.PROFILES:
             continue
         item = dict(item)
+        if item.pop("override", False):
+            item["base"] = str(item.get("id", ""))
         if not str(item.get("id", "")).startswith("user_") or item["id"] in taken:
             item["id"] = f"user_{int(time.time() * 1000)}_{k}"
         taken.add(item["id"])
@@ -153,6 +156,7 @@ class PostManagerDialog(QtWidgets.QDialog):
         self._current: dict[str, Any] | None = None
         self._loading = False
         self._dirty = False
+        self._pending_image: str | None = None
         self.setObjectName("ToolManager")
         self.setWindowTitle("FCam — Pós-processadores")
         self.setWindowIcon(QtGui.QIcon(icon_path("machine_mill")))
@@ -188,7 +192,7 @@ class PostManagerDialog(QtWidgets.QDialog):
         title = QtWidgets.QLabel("Pós-processadores")
         title.setObjectName("Title")
         subtitle = QtWidgets.QLabel(
-            "Perfis por tipo de máquina e fabricante. Os embutidos são só leitura: duplique para criar o da sua máquina."
+            "Perfis por tipo de máquina e fabricante. Edite direto; o original de fábrica fica guardado e pode ser restaurado."
         )
         subtitle.setObjectName("Subtitle")
         titles.addWidget(title)
@@ -305,6 +309,23 @@ class PostManagerDialog(QtWidgets.QDialog):
         self.sub_header = QtWidgets.QLabel("")
         self.sub_header.setObjectName("ToolSubheader")
         rl.addWidget(self.sub_header)
+        # Perfis embutidos são só leitura: faixa com atalho para criar a cópia editável.
+        self.readonly_bar = QtWidgets.QFrame()
+        self.readonly_bar.setStyleSheet(
+            "QFrame { background:#EAF3FD; border:1px solid #B9D6F5; border-radius:8px; }"
+            "QLabel { color:#1F2D3D; background:transparent; border:none; }")
+        rb = QtWidgets.QHBoxLayout(self.readonly_bar)
+        rb.setContentsMargins(10, 6, 6, 6)
+        rb_text = QtWidgets.QLabel("✎ Perfil de fábrica editado por você. O original continua guardado.")
+        rb_text.setWordWrap(True)
+        rb.addWidget(rb_text, 1)
+        self.restore_btn = QtWidgets.QPushButton("Restaurar original")
+        self.restore_btn.setStyleSheet(
+            "QPushButton { background:#FFFFFF; color:#0B6FD6; border:1px solid #0B6FD6; border-radius:6px;"
+            " padding:6px 12px; } QPushButton:hover { background:#DCEBFB; }")
+        self.restore_btn.clicked.connect(self._on_restore_original)
+        rb.addWidget(self.restore_btn)
+        rl.addWidget(self.readonly_bar)
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setDocumentMode(True)
         rl.addWidget(self.tabs, 1)
@@ -325,6 +346,16 @@ class PostManagerDialog(QtWidgets.QDialog):
         self.machine_caption.setTextFormat(QtCore.Qt.RichText)
         self.machine_caption.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         cl.addWidget(self.machine_caption, 1)
+        photo_col = QtWidgets.QVBoxLayout()
+        photo_col.addStretch(1)
+        self.photo_btn = QtWidgets.QPushButton("Trocar foto…")
+        self.photo_btn.setToolTip("Usar uma foto da sua máquina no lugar do desenho (salve para gravar).")
+        self.photo_btn.clicked.connect(self._on_pick_photo)
+        photo_col.addWidget(self.photo_btn)
+        self.photo_clear_btn = QtWidgets.QPushButton("Usar desenho")
+        self.photo_clear_btn.clicked.connect(self._on_clear_photo)
+        photo_col.addWidget(self.photo_clear_btn)
+        cl.addLayout(photo_col)
         rl.addWidget(card)
         prev_title = QtWidgets.QLabel("PRÉVIA DO PROGRAMA")
         prev_title.setObjectName("Section")
@@ -515,7 +546,8 @@ class PostManagerDialog(QtWidgets.QDialog):
         self.table.setRowCount(len(rows))
         target = 0 if rows else -1
         for r, p in enumerate(rows):
-            status = "Seu" if p.get("user") else ("Conferido" if p.get("verified") else "Rascunho")
+            status = ("Seu" if p.get("user") else "Editado" if p.get("overridden")
+                      else ("Conferido" if p.get("verified") else "Rascunho"))
             values = [p.get("label", ""), p.get("manufacturer", ""), p.get("controller", ""), status]
             for c, v in enumerate(values):
                 item = QtWidgets.QTableWidgetItem(str(v))
@@ -548,11 +580,15 @@ class PostManagerDialog(QtWidgets.QDialog):
     def _show(self, prof: dict[str, Any] | None) -> None:
         self._current = prof
         is_user = bool(prof and prof.get("user"))
+        self._pending_image = None
         self.dup_btn.setEnabled(prof is not None)
         self.del_btn.setEnabled(is_user)
         for tab in range(2):
-            self.tabs.widget(tab).setEnabled(is_user)
+            self.tabs.widget(tab).setEnabled(prof is not None)
+        self.photo_btn.setEnabled(prof is not None)
+        self.photo_clear_btn.setEnabled(bool(prof and prof.get("image")))
         self.save_btn.setEnabled(False)
+        self.readonly_bar.setVisible(bool(prof and prof.get("overridden")))
         if prof is None:
             self.machine_pic.clear()
             self.machine_caption.setText("")
@@ -564,7 +600,7 @@ class PostManagerDialog(QtWidgets.QDialog):
             return
         self.name_header.setText(str(prof.get("label")))
         fam = self._family_for(prof)
-        self.machine_pic.setPixmap(self._icon(_MACHINE_ICON.get(fam, "machine_mill")).pixmap(132, 110))
+        self._set_machine_pic(prof.get("image"), fam)
         self.machine_caption.setText(
             f"<b style='color:#0B6FD6'>{pp.MACHINE_TYPES.get(fam, fam).upper()}</b><br>"
             f"<b>{prof.get('manufacturer', '')}</b><br>{prof.get('controller', '')}"
@@ -593,8 +629,10 @@ class PostManagerDialog(QtWidgets.QDialog):
             warn = ""
         self.warn_label.setText(warn)
         self.warn_label.setVisible(bool(warn))
-        self.status_label.setText("" if is_user else
-                                  "Perfil embutido (só leitura). Use Duplicar para personalizar.")
+        self.status_label.setText(
+            "" if is_user else
+            "Perfil de fábrica editado por você (Restaurar original desfaz)." if prof.get("overridden") else
+            "Perfil de fábrica: edite à vontade; ao salvar, o original fica guardado para restaurar.")
         self._loading = True
         opts = pp.profile_options(prof)
         self.label_edit.setText(str(prof.get("label", "")))
@@ -621,11 +659,15 @@ class PostManagerDialog(QtWidgets.QDialog):
     # ============================================================ edição
     def _form_item(self) -> dict[str, Any] | None:
         prof = self._current
-        if not prof or not prof.get("user"):
+        if not prof:
             return None
         lines = lambda w: [ln.strip() for ln in w.toPlainText().splitlines() if ln.strip()]  # noqa: E731
+        image = self._pending_image if self._pending_image is not None else str(prof.get("image") or "")
+        builtin = not prof.get("user")
         return {
-            "id": prof["id"], "base": prof["base"],
+            "id": prof["id"], "base": prof["id"] if builtin else prof["base"],
+            **({"override": True} if builtin else {}),
+            "image": image,
             "label": self.label_edit.text().strip() or prof["label"],
             "manufacturer": self.maker_edit.text().strip(),
             "machine": self.machine_edit.text().strip(),
@@ -664,7 +706,61 @@ class PostManagerDialog(QtWidgets.QDialog):
         self._dirty = False
         self._populate_filters()
         self._refresh_table(item["id"])
-        self.status_label.setText("Perfil salvo. Ele aparece na escolha de pós-processador do Setup.")
+        self.status_label.setText(
+            "Perfil de fábrica salvo com suas alterações (o original continua guardado)."
+            if item.get("override") else "Perfil salvo. Ele aparece na escolha de pós-processador do Setup.")
+
+    # ------------------------------------------------------------ restaurar / foto
+    def _on_restore_original(self) -> None:
+        prof = self._current
+        if not prof or not prof.get("overridden"):
+            return
+        ans = _uimsg.question(self, "Restaurar original",
+                              f"Descartar suas alterações em \"{prof.get('label')}\" e voltar ao original de fábrica?")
+        if ans != QtWidgets.QMessageBox.Yes:
+            return
+        pp.restore_builtin(str(prof["id"]))
+        self._dirty = False
+        self._populate_filters()
+        self._refresh_table(str(prof["id"]))
+        self.status_label.setText("Perfil restaurado ao original de fábrica.")
+
+    def _set_machine_pic(self, image: Any, fam: str) -> None:
+        pix = QtGui.QPixmap(str(image)) if image and os.path.exists(str(image)) else QtGui.QPixmap()
+        if pix.isNull():
+            pix = self._icon(_MACHINE_ICON.get(fam, "machine_mill")).pixmap(132, 110)
+        else:
+            pix = pix.scaled(132, 110, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
+        self.machine_pic.setPixmap(pix)
+
+    def _on_pick_photo(self) -> None:
+        if not self._current:
+            return
+        path, _f = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Foto da máquina", "", "Imagens (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if not path:
+            return
+        try:
+            import shutil
+            folder = pp._user_file().parent / "machine_images"
+            folder.mkdir(parents=True, exist_ok=True)
+            dest = folder / f"{self._current['id']}_{int(time.time())}{os.path.splitext(path)[1].lower()}"
+            shutil.copy2(path, dest)
+        except Exception as exc:
+            _uimsg.warning(self, "Foto da máquina", f"Não foi possível copiar a imagem: {exc}")
+            return
+        self._pending_image = str(dest)
+        self._set_machine_pic(self._pending_image, self._family_for(self._current))
+        self.photo_clear_btn.setEnabled(True)
+        self._on_edited()
+
+    def _on_clear_photo(self) -> None:
+        if not self._current:
+            return
+        self._pending_image = ""
+        self._set_machine_pic("", self._family_for(self._current))
+        self.photo_clear_btn.setEnabled(False)
+        self._on_edited()
 
     def _confirm_discard(self) -> bool:
         if not self._dirty:

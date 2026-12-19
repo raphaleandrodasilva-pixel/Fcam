@@ -39,6 +39,12 @@ class ToolCatalog:
 
     # ------------------------------------------------------------------ carga
     def reload(self) -> None:
+        if self.builtin_path == STARTER_LIBRARY:
+            try:
+                from .factory import ensure_starter_library
+                ensure_starter_library()
+            except Exception:
+                pass
         self._builtin = self._load_file(self.builtin_path, required=True)["tools"]
         self._builtin_ids = {t["id"] for t in self._builtin}
         self.load_error = None
@@ -304,6 +310,36 @@ class ToolCatalog:
             "tools": self._user,
         }
         save_library_file(self.user_path, payload)
+
+    # ------------------------------------------------------- fábrica/restaurar
+    def is_overridden(self, tool_id: str) -> bool:
+        """Ferramenta de fábrica editada pelo usuário (original guardado)."""
+        return tool_id in self._builtin_ids and tool_id in self._overridden_ids()
+
+    def restore_builtin(self, tool_id: str) -> bool:
+        if not self.is_overridden(tool_id):
+            return False
+        previous = list(self._user)
+        self._user = [t for t in self._user if t.get("id") != tool_id]
+        try:
+            self._save_user()
+        except Exception:
+            self._user = previous
+            raise
+        return True
+
+    def restore_all_builtins(self) -> int:
+        """Descarta as edições das ferramentas de fábrica; mantém as criadas pelo usuário."""
+        previous = list(self._user)
+        self._user = [t for t in self._user if t.get("id") not in self._builtin_ids]
+        removed = len(previous) - len(self._user)
+        if removed:
+            try:
+                self._save_user()
+            except Exception:
+                self._user = previous
+                raise
+        return removed
 
     # ----------------------------------------------------------- import/export
     def export_tools(self, path: str | os.PathLike[str], tools: Iterable[dict[str, Any]] | None = None) -> int:

@@ -47,7 +47,7 @@ class PostDialog(QtWidgets.QDialog):
 
     def __init__(self, parent: QtWidgets.QWidget | None = None, *,
                  operation: Any | None = None, setup: Any | None = None,
-                 job: Any | None = None, title: str = "Pós-processamento Fanuc"):
+                 job: Any | None = None, title: str = "Pós-processamento"):
         super().__init__(parent)
         self._operation = operation
         self._setup = setup or (getattr(operation, "Setup", None) if operation is not None else None)

@@ -26,6 +26,11 @@ geometria e os movimentos são os mesmos que viram G-code.
 
 ![Adaptive visto de cima: engajamento constante contornando o ressalto](docs/capturas/adaptive_topo.png)
 
+Uma peça programada no FreeCAD com o FCam: faceamento (rosa), Adaptive 2D
+(azul) e Cavidade 2D (verde) na mesma montagem.
+
+![Peça programada: facear, Adaptive e Cavidade](docs/capturas/peca_operacoes.png)
+
 Em azul os movimentos de corte, em laranja tracejado os rápidos; no
 contorno (verde) aparecem as passadas em profundidade e na furação (rosa) os
 ciclos nos furos.

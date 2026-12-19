@@ -997,8 +997,40 @@ class FcamJobViewProvider(_BaseViewProvider):
         sheet_action.triggered.connect(lambda _checked=False: self._generate_setup_sheet())
         folder_action = menu.addAction("Nova pasta de operações…")
         folder_action.triggered.connect(lambda _checked=False: self._create_folder_ui())
+        menu.addSeparator()
+        try:
+            from PySide6 import QtGui as _QtGui
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtGui as _QtGui  # type: ignore
+        delete = menu.addAction(_QtGui.QIcon(icon_path("status_error")), "Excluir trabalho CAM")
+        delete.setShortcut(_QtGui.QKeySequence("Delete"))
+        delete.triggered.connect(lambda _checked=False: self._delete_job_ui())
         _keep_only_fcam_actions(menu)
         return True
+
+    def _delete_job_ui(self) -> None:
+        """Exclui o trabalho e tudo o que está dentro (setups, WCS, ferramentas, operações)."""
+        job = self.Object
+        if job is None:
+            return
+        try:
+            from PySide6 import QtWidgets
+        except ImportError:  # pragma: no cover
+            from PySide2 import QtWidgets  # type: ignore
+        n = len(owned_objects(job))
+        ans = _uimsg.question(
+            None, "Excluir trabalho CAM",
+            f"Excluir \"{job.Label}\" e tudo o que está dentro ({n} objeto(s): setups, WCS, "
+            "ferramentas e operações)?\nA peça (modelo) não é apagada. Dá para desfazer com Ctrl+Z.")
+        if ans != QtWidgets.QMessageBox.Yes:
+            return
+        try:
+            import FreeCADGui as Gui  # type: ignore
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(job)
+            Gui.runCommand("Std_Delete", 0)
+        except Exception:
+            pass
 
     def _create_folder_ui(self) -> Any | None:
         if self.Object is None:

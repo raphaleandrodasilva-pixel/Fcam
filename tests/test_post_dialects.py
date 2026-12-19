@@ -144,3 +144,94 @@ class KlartextTranslatorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FactoryOverrideTest(unittest.TestCase):
+    """Edição direta de itens de fábrica (pós e ferramentas) e restauração."""
+
+    def setUp(self):
+        import tempfile
+        self._old = os.environ.get("FCAM_USER_DIR")
+        self._tmp = tempfile.mkdtemp(prefix="fcam_factory_")
+        os.environ["FCAM_USER_DIR"] = self._tmp
+
+    def tearDown(self):
+        import shutil
+        if self._old is None:
+            os.environ.pop("FCAM_USER_DIR", None)
+        else:
+            os.environ["FCAM_USER_DIR"] = self._old
+        shutil.rmtree(self._tmp, ignore_errors=True)
+        from fcam import library
+        library.reset_shared_catalog()
+
+    def test_post_override_and_restore(self):
+        from fcam import post_manager as pm
+        pm.update_user_profile({"id": "fanuc", "base": "fanuc", "override": True,
+                                "label": "Fanuc da célula 2",
+                                "options": {"line_numbers": True, "home_return": False}})
+        prof = pp.get_profile("fanuc")
+        self.assertTrue(prof["overridden"])
+        self.assertFalse(prof["user"])
+        self.assertEqual(prof["label"], "Fanuc da célula 2")
+        self.assertTrue(pp.is_overridden("fanuc"))
+        sample = pm.sample_program(prof)
+        self.assertIn("N10 ", sample)
+        self.assertNotIn("G28", sample)
+        self.assertTrue(pp.restore_builtin("fanuc"))
+        self.assertFalse(pp.get_profile("fanuc").get("overridden"))
+        self.assertNotIn("N10 ", pm.sample_program(pp.get_profile("fanuc")))
+
+    def test_restore_libraries_keeps_user_items(self):
+        from fcam import factory, library
+        from fcam import post_manager as pm
+        pm.update_user_profile({"id": "grbl", "base": "grbl", "override": True, "label": "X"})
+        own = pm.new_user_profile("fanuc", label="Minha")
+        library.reset_shared_catalog()
+        cat = library.shared_catalog()
+        tool = cat.all_tools()[0]
+        tool["name"] = tool["name"] + " editada"
+        cat.update(tool["id"], tool)
+        self.assertTrue(cat.is_overridden(tool["id"]))
+        res = factory.restore_libraries(tools=True, posts=True)
+        self.assertEqual(res["posts"], 1)
+        self.assertEqual(res["tools"], 1)
+        self.assertTrue(res["backup"] and os.path.exists(res["backup"]))
+        self.assertFalse(pp.get_profile("grbl").get("overridden"))
+        self.assertEqual(pp.get_profile(own["id"])["label"], "Minha")
+        cat2 = library.shared_catalog()
+        self.assertFalse(cat2.is_overridden(tool["id"]))
+
+    def test_factory_zip_has_starter_library(self):
+        from fcam import factory
+        self.assertTrue(factory.FACTORY_ZIP.exists())
+        self.assertIn('"tools"', factory.factory_starter_text() or "")
+
+
+class FagorAndDwellTest(unittest.TestCase):
+    def test_fagor_sample(self):
+        from fcam import post_manager as pm
+        txt = pm.sample_program(pp.get_profile("fagor_8065"))
+        self.assertIn("%FCAM1234", txt)
+        self.assertIn("G71 G17", txt)
+        self.assertNotIn("G43", txt)
+        self.assertNotIn("G28", txt)
+        self.assertNotIn("G83", txt)          # pica-pau expandido
+        self.assertNotRegex(txt, r"(?m)^%$")
+
+    def test_fagor_g81_and_dwell(self):
+        n = lambda v, d=3: post._num(float(v), d)  # noqa: E731
+        holes = {"cycle": "drill", "hole_list": [{"x": 1, "y": 2, "top_z": 0, "bottom_z": -10, "r_z": 3},
+                                                   {"x": 5, "y": 2, "top_z": 0, "bottom_z": -10, "r_z": 3}]}
+        lines = post._drill_cycle_lines(holes, {"passes": {}}, {}, rpm=1000, feed_rate=100, plunge_feed=80,
+                                        clearance=20, retract=3, heights={}, n=n,
+                                        profile=pp.get_profile("fagor_8065"))
+        self.assertIn("G99 G81 X1 Y2 Z3 I-10 F80", lines)
+        self.assertIn("X5 Y2 Z3 I-10", lines)
+        out = post._finish_iso(["G04 P500"], pp.get_profile("fagor_8065"))
+        self.assertEqual(out, ["G04 K0.5"])
+
+    def test_dwell_seconds_for_grbl_and_linuxcnc(self):
+        for pid in ("grbl", "linuxcnc"):
+            self.assertEqual(post._finish_iso(["G04 P1500"], pp.get_profile(pid)), ["G04 P1.5"], pid)
+        self.assertEqual(post._finish_iso(["G04 P1500"], pp.get_profile("fanuc")), ["G04 P1500"])

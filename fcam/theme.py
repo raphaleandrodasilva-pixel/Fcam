@@ -434,7 +434,16 @@ class _FcamTooltipFilter(QtCore.QObject):
         try:
             et = event.type()
             if et == QtCore.QEvent.ToolTip:
-                text = str(event.toolTip() or "")
+                # QHelpEvent não traz o texto: ele vem do próprio widget (ou de um pai).
+                text = ""
+                w = obj
+                for _ in range(3):
+                    if w is None:
+                        break
+                    text = str(w.toolTip() or "") if hasattr(w, "toolTip") else ""
+                    if text:
+                        break
+                    w = w.parentWidget() if hasattr(w, "parentWidget") else None
                 if text:
                     try:
                         QtWidgets.QToolTip.hideText()
@@ -508,7 +517,8 @@ def install_tooltip_filter(root: QtWidgets.QWidget | None) -> None:
         return
     for w in widgets:
         try:
-            if w.toolTip() and not w.property("fcamTooltip"):
+            # Todos os widgets: tooltips definidos depois da montagem também ficam claros.
+            if not w.property("fcamTooltip"):
                 w.installEventFilter(flt)
                 w.setProperty("fcamTooltip", True)
         except Exception:

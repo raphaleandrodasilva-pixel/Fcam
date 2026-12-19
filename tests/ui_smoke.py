@@ -1782,6 +1782,10 @@ def main_p1_live_selection_and_linking_visibility():
             keys = [face_dlg.extra_group_combo.itemData(i)
                     for i in range(face_dlg.extra_group_combo.count())]
             assert keys == ["primary", "cut_area", "wall_geometry", "trim_boundary"], keys
+            # Facear: sem combo de tipo, só área a facear + geometrias a evitar.
+            assert not face_dlg.extra_group_combo.isVisible()
+            assert face_dlg.extra_group_combo.currentData() == "cut_area"
+            assert "facear" in face_dlg.extra_select_btn.text().lower()
             face_dlg._apply_selected_contour_refs([["Bloco", "Face1"]], group="check")
             app.processEvents()
             assert face_dlg._extra_group_refs("check") == [["Bloco", "Face1"]]

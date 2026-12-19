@@ -110,6 +110,21 @@ PROFILES: dict[str, dict[str, Any]] = {
             "Não verificado: confira no simulador da máquina antes de usar."
         ),
     }),
+    "fagor_8065": dict(_ISO_MILL, **{
+        "id": "fagor_8065",
+        "label": "Fagor 8060 / 8065 (fresamento) — RASCUNHO",
+        "manufacturer": "Fagor",
+        "controller": "CNC 8060 / 8065",
+        "dialect": "fagor",
+        "verified": False,
+        "source": ("Fagor CNC 8060/8065 Programming Manual (ref. 1402): G70/G71, %NOME, T M06 com D, "
+                   "G04 K, G81 Z I. Parâmetros dos demais ciclos estão no manual de ciclos (não lido)."),
+        "description": (
+            "G71/G70, cabeçalho %NOME, comprimento pela troca (sem G43/G49), sem G28. Furação G81 (Z = plano R, "
+            "I = fundo); pica-pau, quebra-cavaco, alargar, mandrilar e espera expandidos em G00/G01. "
+            "Sem roscamento com macho. Confira no simulador antes de usinar."
+        ),
+    }),
     "heidenhain_klartext": dict(_ISO_MILL, **{
         "id": "heidenhain_klartext",
         "label": "Heidenhain TNC 640 — Klartext (nativo)",
@@ -168,7 +183,7 @@ PROFILES: dict[str, dict[str, Any]] = {
     }),
 }
 
-PROFILE_ORDER = ("fanuc", "mitsubishi", "mazak_eia", "siemens_iso", "okuma",
+PROFILE_ORDER = ("fanuc", "mitsubishi", "mazak_eia", "siemens_iso", "okuma", "fagor_8065",
                  "heidenhain_klartext", "grbl", "linuxcnc", "mach3_mach4")
 
 # Ids antigos (perfis via script do FreeCAD) -> perfil nativo equivalente.
@@ -200,8 +215,11 @@ def load_user_profiles() -> list[dict[str, Any]]:
         return []
     out = []
     for item in data if isinstance(data, list) else []:
-        if isinstance(item, dict) and str(item.get("id", "")).startswith("user_") \
-                and str(item.get("base", "")) in PROFILES:
+        if not isinstance(item, dict):
+            continue
+        iid = str(item.get("id", ""))
+        if (iid.startswith("user_") and str(item.get("base", "")) in PROFILES) or (
+                item.get("override") and iid in PROFILES):
             out.append(item)
     return out
 
@@ -214,7 +232,8 @@ def save_user_profiles(items: list[dict[str, Any]]) -> None:
 
 
 def _resolve_user(item: dict[str, Any]) -> dict[str, Any]:
-    base_id = str(item["base"])
+    override = bool(item.get("override"))
+    base_id = str(item["id"] if override else item["base"])
     base = dict(PROFILES[PROFILE_ALIASES.get(base_id, base_id)])
     opts = dict(OPTION_DEFAULTS)
     opts.update({k: v for k, v in dict(item.get("options") or {}).items() if k in OPTION_DEFAULTS})
@@ -225,11 +244,37 @@ def _resolve_user(item: dict[str, Any]) -> dict[str, Any]:
         "controller": str(item.get("controller") or base.get("controller", "")),
         "machine": str(item.get("machine") or ""),
         "notes": str(item.get("notes") or ""),
-        "base": str(item["base"]),
-        "user": True,
+        "base": "" if override else str(item["base"]),
+        "user": not override,
+        "overridden": override,   # embutido editado direto (original guardado no código/zip)
+        "image": str(item.get("image") or ""),
         "options": opts,
     })
     return base
+
+
+def is_overridden(profile_id: str) -> bool:
+    return any(i.get("override") and i.get("id") == profile_id for i in load_user_profiles())
+
+
+def restore_builtin(profile_id: str) -> bool:
+    """Descarta a edição de um perfil embutido (volta ao original de fábrica)."""
+    items = load_user_profiles()
+    keep = [i for i in items if not (i.get("override") and i.get("id") == profile_id)]
+    if len(keep) == len(items):
+        return False
+    save_user_profiles(keep)
+    return True
+
+
+def restore_all_builtins() -> int:
+    """Volta todos os perfis embutidos ao original de fábrica; mantém os perfis criados pelo usuário."""
+    items = load_user_profiles()
+    keep = [i for i in items if not i.get("override")]
+    removed = len(items) - len(keep)
+    if removed:
+        save_user_profiles(keep)
+    return removed
 
 
 def all_profiles() -> dict[str, dict[str, Any]]:

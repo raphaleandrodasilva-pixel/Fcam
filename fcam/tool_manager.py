@@ -743,7 +743,11 @@ class ToolManagerDialog(QtWidgets.QDialog):
             self.name_edit.setFocus()
             self.name_edit.selectAll()
         elif self._catalog.is_builtin(str(self._current_id or "")):
-            self._set_status("Ferramenta da biblioteca padrão. Edite à vontade; ao salvar, sua versão vai para Minha biblioteca.", "info")
+            self._set_status("Ferramenta de fábrica: edite à vontade; o original fica guardado "
+                             "(Preferências → FCam → Restaurar).", "info")
+        elif self._catalog.is_overridden(str(self._current_id or "")):
+            self._set_status("Ferramenta de fábrica editada por você. \"Restaurar original\" (Excluir) "
+                             "volta à versão de fábrica.", "info")
         else:
             self._set_status("Ferramenta da minha biblioteca. Edite e clique em Salvar alterações.", "info")
         self._update_buttons()
@@ -946,6 +950,8 @@ class ToolManagerDialog(QtWidgets.QDialog):
                 else "As ferramentas marcadas são padrão e não podem ser excluídas; edite ou duplique."
             )
         else:
+            overridden = has_selection and self._catalog.is_overridden(str(self._current_id or ""))
+            self.delete_btn.setText("Restaurar original" if overridden else "Excluir")
             self.delete_btn.setEnabled(has_selection and self._editable and not is_builtin)
             self.delete_btn.setToolTip(
                 "Ferramentas padrão não podem ser excluídas; edite ou duplique." if is_builtin
@@ -1319,7 +1325,11 @@ class ToolManagerDialog(QtWidgets.QDialog):
         if not self._current_id or not self._editable or self._is_new:
             return
         tool = self._collect_form()
-        text = f'Excluir "{tool.get("name", "")}" da minha biblioteca?'
+        if self._catalog.is_overridden(str(self._current_id)):
+            text = (f'Descartar suas edições em "{tool.get("name", "")}" e voltar '
+                    "à ferramenta original de fábrica?")
+        else:
+            text = f'Excluir "{tool.get("name", "")}" da minha biblioteca?'
         if self._dirty:
             text += "\n\nAs alterações não salvas desta ferramenta também serão descartadas."
         answer = _uimsg.question(

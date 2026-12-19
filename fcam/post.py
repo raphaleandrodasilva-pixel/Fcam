@@ -263,14 +263,35 @@ def _drill_cycle_lines(data: dict[str, Any], params: dict[str, Any], tool: dict[
     if is_tap and dialect == "grbl":
         raise PostError("GRBL não sincroniza o fuso: roscamento com macho não é suportado. "
                         "Use fresamento de rosca (Rosca fresada) ou outro perfil.")
-    if cycle == "fine_bore" and dialect in ("grbl", "linuxcnc", "mach"):
+    if is_tap and dialect == "fagor":
+        raise PostError("Fagor (rascunho): o G84 da Fagor usa parâmetros próprios do manual de ciclos, "
+                        "ainda não conferido. Use Rosca fresada ou programe o G84 na máquina.")
+    if cycle == "fine_bore" and dialect in ("grbl", "linuxcnc", "mach", "fagor"):
         raise PostError("Mandrilamento fino (G76 com orientação do fuso) não existe neste comando; "
                         "use 'Mandrilar' (G86/G89) ou 'Alargar' (G85).")
-    if dialect == "grbl":
+    if dialect == "fagor" and cycle == "drill" and dwell_s <= 0:
+        # Fagor 8060/8065: G81 Z<plano de referência> I<profundidade> (absolutos em G90).
+        out_f: list[str] = [f"G00 Z{n(clearance)}"]
+        first = True
+        for hole in data["hole_list"]:
+            x = float(hole.get("x", 0.0))
+            y = float(hole.get("y", 0.0))
+            z = float(hole.get("bottom_z", heights.get("bottom", 0.0)))
+            r = float(hole.get("r_z", retract))
+            if first:
+                out_f.append(f"G00 X{n(x)} Y{n(y)}")
+                out_f.append(f"{ret_plane} G81 X{n(x)} Y{n(y)} Z{n(r)} I{n(z)} F{n(plunge_feed, 1)}")
+                first = False
+            else:
+                out_f.append(f"X{n(x)} Y{n(y)} Z{n(r)} I{n(z)}")
+        out_f += ["G80", f"G00 Z{n(clearance)}"]
+        return out_f
+    if dialect in ("grbl", "fagor"):
         return _expanded_drill_lines(data, cycle=cycle, ret_plane=ret_plane, clearance=clearance,
                                      retract=retract, heights=heights, n=n, q=q,
                                      chip_retract=chip_retract, dwell_s=dwell_s,
-                                     plunge_feed=plunge_feed)
+                                     plunge_feed=plunge_feed,
+                                     dwell_word="K" if dialect == "fagor" else "P")
     if is_tap and dialect == "linuxcnc" and str(opts.get("tap_mode", "rigid")) != "floating":
         # LinuxCNC: roscamento rígido G33.1 (sai invertendo o fuso; K = passo).
         out_l: list[str] = [f"G00 Z{n(clearance)}"]
@@ -360,7 +381,8 @@ def _drill_cycle_lines(data: dict[str, Any], params: dict[str, Any], tool: dict[
 
 def _expanded_drill_lines(data: dict[str, Any], *, cycle: str, ret_plane: str, clearance: float,
                           retract: float, heights: dict[str, Any], n: Any, q: float,
-                          chip_retract: float, dwell_s: float, plunge_feed: float) -> list[str]:
+                          chip_retract: float, dwell_s: float, plunge_feed: float,
+                          dwell_word: str = "P") -> list[str]:
     """Furação sem ciclo fixo (GRBL): mesmos movimentos do ciclo em G00/G01."""
     out = [f"G00 Z{n(clearance)}"]
     f = f" F{n(plunge_feed, 1)}"
@@ -388,7 +410,7 @@ def _expanded_drill_lines(data: dict[str, Any], *, cycle: str, ret_plane: str, c
         else:
             out.append(f"G01 Z{n(z)}{f}")
         if dwell_s > 0:
-            out.append(f"G04 P{n(dwell_s, 2)}")
+            out.append(f"G04 {dwell_word}{n(dwell_s, 2)}")
         out.append(f"G01 Z{n(r)}{f}" if feed_out else f"G00 Z{n(r)}")
         if ret_plane == "G98":
             out.append(f"G00 Z{n(clearance)}")
@@ -408,6 +430,7 @@ def _finish_iso(lines: list[str], profile: dict[str, Any] | None) -> list[str]:
     dialect = _profile_dialect(profile)
     opts = _profile_opts(profile)
     out: list[str] = []
+    skip_g90_fagor = False
     for ln in lines:
         if dialect == "mazak":
             m = re.match(r"^T(\d+) M06$", ln)
@@ -425,12 +448,34 @@ def _finish_iso(lines: list[str], profile: dict[str, Any] | None) -> list[str]:
             ln = ln.replace(" G49 ", " ")
             if ln in ("G91 G28 Z0", "G28 G91 Z0"):
                 continue
+        elif dialect == "fagor":
+            if ln == "%":
+                continue
+            m = re.match(r"^O(\d+) (\(.*\))$", ln)
+            if m:
+                out.append(f"%FCAM{m.group(1)}")
+                ln = m.group(2)
+            if re.match(r"^G43 H\d+$", ln):
+                continue
+            if ln in ("G91 G28 Z0", "G28 G91 Z0"):
+                skip_g90_fagor = True
+                continue
+            if ln == "G90" and skip_g90_fagor:
+                skip_g90_fagor = False
+                continue
+            ln = ln.replace("G21 ", "G71 ").replace("G20 ", "G70 ").replace(" G49 ", " ")
+            ln = re.sub(r"G04 P(\d+)", lambda mm: f"G04 K{_num(int(mm.group(1)) / 1000.0, 3)}", ln)
+            if re.search(r"\bG73\b", ln):
+                raise PostError("Fagor: G73 é rotação de coordenadas nesta família; o quebra-cavaco é expandido.")
         elif dialect in ("grbl", "linuxcnc", "mach"):
             if ln == "%" and dialect == "grbl":
                 continue
             m = re.match(r"^O\d+ (\(.*\))$", ln)
             if m:
                 ln = m.group(1)
+            if dialect in ("grbl", "linuxcnc"):
+                # GRBL/LinuxCNC: P do G04 é em segundos (o Fanuc usa milissegundos).
+                ln = re.sub(r"G04 P(\d+)$", lambda mm: f"G04 P{_num(int(mm.group(1)) / 1000.0, 3)}", ln)
             if dialect == "grbl":
                 if re.search(r"\bG4[12]\b", ln):
                     raise PostError("GRBL não tem compensação de raio (G41/G42): use compensação "

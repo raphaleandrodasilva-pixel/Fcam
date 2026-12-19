@@ -279,10 +279,11 @@ class DocumentTest(unittest.TestCase):
             (camdoc.FcamOperationViewProvider, "fcam_operation.svg"),
         ):
             inst = cls.__new__(cls)
-            self.assertTrue(inst.getIcon().endswith(expected), (cls.__name__, inst.getIcon()))
+            got = os.path.basename(inst.getIcon())
+            self.assertEqual(os.path.splitext(got)[0], expected[:-4], (cls.__name__, inst.getIcon()))
         op = camdoc.FcamOperationViewProvider.__new__(camdoc.FcamOperationViewProvider)
         op.Object = None
-        self.assertTrue(op.getIcon().endswith("fcam_operation.svg"))
+        self.assertEqual(os.path.splitext(os.path.basename(op.getIcon()))[0], "fcam_operation")
 
 
 if __name__ == "__main__":

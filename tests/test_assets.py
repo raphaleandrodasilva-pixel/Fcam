@@ -51,7 +51,13 @@ class AssetsTest(unittest.TestCase):
         path = icons.icon_path("nao_existe")
         self.assertTrue(path.endswith("Fcam.png"))
         self.assertTrue(os.path.isfile(path))
-        self.assertTrue(icons.icon_path("fcam_workbench").endswith("fcam_workbench.svg"))
+        self.assertTrue(icons.icon_path("fcam_workbench").endswith(("fcam_workbench.svg", "fcam_workbench.png")))
+
+    def test_icon_sets_cover_every_icon(self):
+        names = {p.stem for p in ICONS_DIR.glob("*.svg")} | {p.stem for p in ICONS_DIR.glob("*.png")}
+        for folder in ("light", "dark"):
+            have = {p.stem for p in (ICONS_DIR / folder).glob("*.png")}
+            self.assertEqual(names - have, set(), folder)
 
     def test_starter_library_is_consistent(self):
         payload = json.loads(STARTER_LIBRARY.read_text(encoding="utf-8"))

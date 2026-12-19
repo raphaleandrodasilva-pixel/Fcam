@@ -109,10 +109,11 @@ class P1Stage1Test(unittest.TestCase):
             vp.Object = types.SimpleNamespace(**{**base.__dict__, "Status": status})
             # Com cache de ícones já criado (GUI aberto), vem o PNG com selo do estado.
             got = vp.getIcon()
-            self.assertTrue(got.endswith(icon) or got.endswith(f"__{icon[:-4]}.png"), (status, got))
+            self.assertTrue(got.endswith((icon, icon[:-4] + ".png")) or got.endswith(f"__{icon[:-4]}.png"),
+                            (status, got))
         vp.Object = types.SimpleNamespace(**{**base.__dict__, "Status": "Gerada", "Suppressed": True})
         got = vp.getIcon()
-        self.assertTrue(got.endswith("status_warning.svg") or got.endswith("__status_warning.png"), got)
+        self.assertTrue(got.endswith(("status_warning.svg", "status_warning.png")), got)
         self.assertIn("SUPRIMIDA", vp.getToolTip())
         # Suprimir exclui do G-code da operação e do programa, sem apagar.
         self.assertTrue(camdoc.set_operation_suppressed(self.op, True))
