@@ -23,6 +23,8 @@ E_NAN = "E_NAN"                # coordenada NaN/infinita
 E_ARC = "E_ARC"                # arco com raio inconsistente (G2/G3 inválido)
 E_RAPID_LOW = "E_RAPID_LOW"    # rápido horizontal dentro da zona de corte
 E_FEED = "E_FEED"              # avanço/RPM zero com movimentos de corte
+E_GOUGE = "E_GOUGE"            # ferramenta invade a peça (parede, ilha ou fundo)
+W_GOUGE = "W_GOUGE"            # idem, como aviso (modelo pode não ter a feição; 3D em correção)
 W_BELOW_STOCK = "W_BELOW_STOCK"  # corte muito abaixo do fundo do bruto
 W_ABOVE_CLEARANCE = "W_ABOVE_CLEARANCE"  # corte acima do plano de segurança
 
@@ -33,6 +35,10 @@ MESSAGES = {
     E_RAPID_LOW: ("Movimento rápido em Z {z:.3f} dentro da zona de corte (topo {top:.3f}) "
                   "no movimento {move}: risco de colisão."),
     E_FEED: "{what} é zero, mas a operação tem movimentos de corte.",
+    E_GOUGE: ("A ferramenta invade a peça em {depth:.3f} mm no movimento {move} "
+              "(X {x:.3f} Y {y:.3f} Z {z:.3f})."),
+    W_GOUGE: ("A ferramenta invade o modelo em {depth:.3f} mm no movimento {move} "
+              "(X {x:.3f} Y {y:.3f} Z {z:.3f}); confira se o modelo tem essa feição."),
     W_BELOW_STOCK: ("Corte {depth:.2f} mm abaixo do fundo do bruto (Z {z:.3f}) no movimento {move}: "
                     "confira mesa e fixação."),
     W_ABOVE_CLEARANCE: "Movimento de corte acima do plano de segurança (Z {z:.3f}) no movimento {move}.",
@@ -139,7 +145,8 @@ def _report(issues: list[dict[str, Any]], counts: dict[str, int], checked: list[
 
 
 def validate_operation_result(operation: Any, result: dict[str, Any],
-                              params: dict[str, Any] | None = None) -> dict[str, Any]:
+                              params: dict[str, Any] | None = None, *,
+                              check_gouge: bool = True) -> dict[str, Any]:
     """Valida o resultado de uma operação com o contexto dela (alturas, bruto, corte)."""
     from .. import operation_params as op
     from .geometry import stock_context_for_setup
@@ -147,6 +154,9 @@ def validate_operation_result(operation: Any, result: dict[str, Any],
     kind = str(getattr(operation, "Kind", "") or result.get("kind", ""))
     family = "lathe" if kind.startswith("lathe_") else "wire" if kind.startswith("wire_") else "milling"
     heights = stock_bottom = feed = rpm = None
+    tool: dict[str, Any] = {}
+    p: dict[str, Any] = params or {}
+    ctx: dict[str, Any] = {}
     if family == "milling":
         try:
             setup = getattr(operation, "Setup", None)
@@ -160,8 +170,130 @@ def validate_operation_result(operation: Any, result: dict[str, Any],
             feed = float(op.effective_feed_rate(p, tool))
         except Exception:
             pass
-    return validate_moves(list(result.get("moves") or []), family=family, heights=heights,
-                          stock_bottom=stock_bottom, feed_rate=feed, rpm=rpm)
+    moves = list(result.get("moves") or [])
+    report = validate_moves(moves, family=family, heights=heights,
+                            stock_bottom=stock_bottom, feed_rate=feed, rpm=rpm)
+    if family == "milling" and check_gouge and moves:
+        # Por enquanto aviso: em 2D o modelo pode não ter a feição (usinagem a
+        # partir de esboço na placa bruta) e os geradores 3D ainda ligam
+        # amostras com retas que podem cortar quinas. Vira erro no 3D quando
+        # os geradores subdividirem esses trechos.
+        try:
+            gouges = check_part_gouge(operation, moves, tool, p, ctx, severity_code=W_GOUGE)
+            report["checked"].append(W_GOUGE)
+        except Exception:
+            gouges = []
+        if gouges:
+            report["counts"][W_GOUGE] = len(gouges)
+            report["warnings"].extend(gouges)
+    return report
+
+
+# Operações que cortam o modelo de propósito ou cuja ponta não é modelada.
+GOUGE_SKIP_KINDS = ("mill_engrave", "mill_trace", "mill_chamfer_2d", "mill_thread", "mill_drill",
+                    "mill_bore")
+GOUGE_MESH_DEFLECTION = 0.01
+GOUGE_MAX_SAMPLES = 200
+_MESH_CACHE: dict[Any, Any] = {}
+
+
+def _gouge_mesh(shape: Any, origin: tuple[float, float, float]) -> Any:
+    from ..mill3d import base as m3
+    try:
+        bb = shape.BoundBox
+        # hashCode sozinho pode se repetir entre documentos (forma apagada e
+        # recriada): a chave inclui caixa, volume, área e nº de faces.
+        key = (shape.hashCode(), round(float(shape.Volume), 6), round(float(shape.Area), 6),
+               len(shape.Faces), tuple(round(v, 6) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)),
+               tuple(round(v, 6) for v in origin))
+    except Exception:
+        key = None
+    if key is not None and key in _MESH_CACHE:
+        return _MESH_CACHE[key]
+    mesh = m3.tessellate_shape(shape, origin=list(origin), tolerance=GOUGE_MESH_DEFLECTION)
+    if key is not None:
+        if len(_MESH_CACHE) > 8:
+            _MESH_CACHE.clear()
+        _MESH_CACHE[key] = mesh
+    return mesh
+
+
+def _sample_cut_points(moves: list[dict[str, Any]], spacing: float, max_samples: int):
+    """Pontos (índice, x, y, z) ao longo dos movimentos de corte."""
+    segs = []
+    prev = None
+    total = 0.0
+    for idx, mv in enumerate(moves):
+        p = (float(mv.get("x", 0.0)), float(mv.get("y", 0.0)), float(mv.get("z", 0.0)))
+        if prev is not None and str(mv.get("type", "")) in CUT_TYPES and not mv.get("arc"):
+            ln = math.dist(prev, p)
+            segs.append((idx, prev, p, ln))
+            total += ln
+        elif prev is not None and mv.get("arc") and str(mv.get("type", "")) in CUT_TYPES:
+            segs.append((idx, p, p, 0.0))  # arcos: confere o ponto final
+        prev = p
+    step = max(spacing, total / max(1, max_samples))
+    out = []
+    for idx, a, b, ln in segs:
+        n = max(1, int(math.ceil(ln / step))) if ln > 0 else 1
+        for k in range(1, n + 1):
+            t = k / n
+            out.append((idx, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t))
+    if len(out) > max_samples * 2:
+        stride = len(out) / float(max_samples * 2)
+        out = [out[int(i * stride)] for i in range(max_samples * 2)]
+    return out
+
+
+def check_part_gouge(operation: Any, moves: list[dict[str, Any]], tool: dict[str, Any],
+                     params: dict[str, Any], ctx: dict[str, Any],
+                     severity_code: str = E_GOUGE) -> list[dict[str, Any]]:
+    """E_GOUGE: ponta da ferramenta abaixo da Z mínima de contato (drop-cutter).
+
+    O drop-cutter já considera o cilindro da ferramenta: pega parede, ilha e
+    fundo em 2D e 3D. Malha fina (0,01 mm) e ferramenta encolhida pela mesma
+    folga evitam falso positivo por corda da tesselação e por tangência.
+    """
+    from ..mill3d import base as m3
+    kind = str(getattr(operation, "Kind", "") or "")
+    if not kind.startswith("mill_") or kind in GOUGE_SKIP_KINDS:
+        return []
+    passes = params.get("passes", {}) if isinstance(params, dict) else {}
+    for key in ("stock_to_leave_radial", "stock_to_leave_axial", "stock_3d"):
+        try:
+            if float(passes.get(key, 0.0) or 0.0) < -tol.LINEAR:
+                return []  # sobremetal negativo = invasão intencional
+        except (TypeError, ValueError):
+            pass
+    rot = ctx.get("rotation_identity", True)
+    if rot is False:
+        return []  # WCS girado: malha e trajetória em referenciais diferentes aqui
+    setup = getattr(operation, "Setup", None)
+    model = getattr(setup, "Model", None) if setup is not None else None
+    shape = getattr(model, "Shape", None) if model is not None else None
+    if shape is None or shape.isNull() or not moves:
+        return []
+    slack = GOUGE_MESH_DEFLECTION + 0.01
+    d = float(tool.get("diameter", 0.0) or 0.0)
+    if d <= 2.0 * slack:
+        return []
+    t2 = dict(tool)
+    t2["diameter"] = d - 2.0 * slack
+    if "corner_radius" in t2:
+        t2["corner_radius"] = min(float(t2.get("corner_radius", 0.0) or 0.0), t2["diameter"] / 2.0)
+    cutter = m3.cutter_from_tool(t2, 0.0)
+    origin = (float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0)), float(ctx.get("origin_z", 0.0)))
+    mesh = _gouge_mesh(shape, origin)
+    issues = []
+    worst = 0.0
+    for idx, x, y, z in _sample_cut_points(moves, max(0.2, d / 4.0), GOUGE_MAX_SAMPLES):
+        zmin = m3.drop_cutter(mesh, cutter, x, y)
+        depth = zmin - z
+        if depth > slack and depth > worst + 1e-6:
+            worst = depth
+            issues = [_issue(severity_code, "error" if severity_code == E_GOUGE else "warning",
+                             idx, (x, y, z), depth=depth, x=x, y=y, z=z)]
+    return issues
 
 
 def summary_text(report: dict[str, Any]) -> str:

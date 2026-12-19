@@ -547,7 +547,9 @@ def generate_operation(operation: Any) -> dict[str, Any]:
             _pv = op.merge_parameters(operation.Proxy.get_parameters(operation))
         except Exception:
             _pv = None
-        report = validate_operation_result(operation, result, _pv)
+        report = validate_operation_result(
+            operation, result, _pv,
+            check_gouge=not getattr(operation, "skip_heavy_validation", False))
         result["validation"] = report
         if not report["ok"]:
             first = report["errors"][0]

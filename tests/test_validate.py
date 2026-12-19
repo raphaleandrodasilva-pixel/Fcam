@@ -118,3 +118,43 @@ class ValidateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GougeTest(unittest.TestCase):
+    """E_GOUGE com peça real: bloco 40×40×20 com bolso 20×20×10 (WCS no topo)."""
+
+    def setUp(self):
+        import types
+        import Part
+        import FreeCAD as App
+        blk = Part.makeBox(40, 40, 20, App.Vector(-20, -20, -20))
+        shape = blk.cut(Part.makeBox(20, 20, 10, App.Vector(-10, -10, -10)))
+        self.op = types.SimpleNamespace(Kind="mill_pocket_2d",
+                                        Setup=types.SimpleNamespace(Model=types.SimpleNamespace(Shape=shape)))
+        self.tool = {"type": "flat_end_mill", "diameter": 6.0}
+        self.ctx = {"origin_x": 0.0, "origin_y": 0.0, "origin_z": 0.0, "rotation_identity": True}
+
+    def check(self, pts, params=None):
+        moves = [mv("rapid", pts[0][0], pts[0][1], 5.0)] + [mv("cut", *p) for p in pts]
+        return V.check_part_gouge(self.op, moves, self.tool, params or {"passes": {}}, self.ctx)
+
+    def test_pocket_floor_and_wall_tangent_ok(self):
+        # Fundo do bolso (Z −10) e encostado na parede (centro a 3 mm = raio).
+        self.assertEqual(self.check([(0, 0, -10), (7, 0, -10), (7, 7, -10)]), [])
+
+    def test_wall_gouge_detected(self):
+        g = self.check([(0, 0, -10), (7.5, 0, -10)])  # 0,5 mm dentro da parede x=10
+        self.assertEqual(len(g), 1)
+        self.assertEqual(g[0]["code"], V.E_GOUGE)
+        self.assertGreater(g[0]["xyz"][0], 7.0)
+
+    def test_floor_gouge_detected(self):
+        g = self.check([(0, 0, -10.3)])
+        self.assertEqual(g[0]["code"], V.E_GOUGE)
+        self.assertIn("0.3", g[0]["message"])
+
+    def test_skips_intentional_cases(self):
+        self.op.Kind = "mill_engrave"
+        self.assertEqual(self.check([(0, 0, -10.3)]), [])
+        self.op.Kind = "mill_pocket_2d"
+        self.assertEqual(self.check([(0, 0, -10.3)], {"passes": {"stock_to_leave_axial": -0.5}}), [])

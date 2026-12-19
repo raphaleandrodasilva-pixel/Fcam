@@ -657,6 +657,10 @@ class _PreviewProxy:
 class _PreviewOperation:
     """Operação temporária em memória (não entra no documento) para a prévia."""
 
+    # Prévia ao vivo: o validador pula a checagem de invasão (cara); o "Gerar"
+    # de verdade faz a validação completa.
+    skip_heavy_validation = True
+
     def __init__(self, doc: Any, kind: str, setup: Any, tool: Any, params: dict[str, Any],
                  geometry: dict[str, Any], label: str, family: str):
         self.Document = doc
