@@ -61,6 +61,7 @@ TABS: list[dict[str, Any]] = [
                 _cmd_item("Fcam_NewSetup", "Novo setup", "fcam_setup", "Novo\nsetup"),
                 _cmd_item("Fcam_ToolManager", "Ferramentas", "fcam_tool_manager", "Ferramentas"),
                 _cmd_item("Fcam_PostManager", "Pós-processadores", "machine_mill", "Pós-\nprocessadores"),
+                _cmd_item("Fcam_MachineManager", "Máquinas", "machine_mill", "Máquinas"),
             ]),
             _group("2D", [_op_item(k) for k in (
                 "mill_adaptive", "mill_pocket_2d", "mill_face", "mill_contour_2d",
@@ -87,6 +88,7 @@ TABS: list[dict[str, Any]] = [
                 _cmd_item("Fcam_NewSetupTurning", "Novo setup de torno", "fcam_setup", "Setup\ntorno"),
                 _cmd_item("Fcam_ToolManagerTurning", "Ferramentas de torno", "fcam_tool_manager", "Ferramentas"),
                 _cmd_item("Fcam_PostManager", "Pós-processadores", "machine_lathe", "Pós-\nprocessadores"),
+                _cmd_item("Fcam_MachineManager", "Máquinas", "machine_lathe", "Máquinas"),
             ]),
             # As 6 estratégias do grupo Torneamento ficam sempre visíveis (sem menu).
             _group("Torneamento", [_op_item(k) for k in (
@@ -108,6 +110,7 @@ TABS: list[dict[str, Any]] = [
                 _cmd_item("Fcam_NewSetupWire", "Novo setup de fio", "fcam_setup", "Setup\nfio"),
                 _cmd_item("Fcam_WireTech", "Fio e tecnologia", "fcam_tool_manager", "Ferramentas"),
                 _cmd_item("Fcam_PostManager", "Pós-processadores", "machine_wire", "Pós-\nprocessadores"),
+                _cmd_item("Fcam_MachineManager", "Máquinas", "machine_wire", "Máquinas"),
             ]),
             _group("2 eixos", [_op_item(k) for k in ("wire_contour", "wire_nocore")]),
             _group("Cônico e 4 eixos", [_op_item(k) for k in ("wire_taper", "wire_4axis")]),

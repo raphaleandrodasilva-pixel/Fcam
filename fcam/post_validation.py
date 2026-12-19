@@ -177,9 +177,14 @@ def validate_arcs(moves: list[dict[str, Any]], family: str, *,
 
 
 def axis_limits(setup: Any) -> dict[str, tuple[float, float]]:
+    """Limites de curso: AxisLimitsJson do Setup ou, se vazio, o curso da máquina cadastrada."""
     raw = getattr(setup, "AxisLimitsJson", "") if setup is not None else ""
     if not raw or not str(raw).strip():
-        return {}
+        try:
+            from .machines import machine_for_setup, travel_limits
+            return travel_limits(machine_for_setup(setup))
+        except Exception:
+            return {}
     try:
         data = json.loads(raw) if isinstance(raw, str) else raw
     except Exception as exc:
@@ -254,6 +259,32 @@ def validate_cycles(operation: Any, data: dict[str, Any], params: dict[str, Any]
             raise PostValidationError("A operação de fio não tem passadas válidas.")
 
 
+def validate_machine(setup: Any, tool: dict[str, Any] | None, params: dict[str, Any] | None,
+                     family: str) -> list[str]:
+    """Confere a operação contra a máquina cadastrada do Setup; erros bloqueiam, avisos voltam."""
+    try:
+        from .machines import check_operation, machine_for_setup
+        machine = machine_for_setup(setup)
+    except Exception:
+        return []
+    if not machine:
+        return []
+    rpm = feed = 0.0
+    if isinstance(params, dict) and family != "wire":
+        try:
+            from . import operation_params as op
+            merged = op.merge_parameters(params)
+            rpm = float(op.effective_rpm(merged, tool))
+            feed = float(op.effective_feed_rate(merged, tool))
+        except Exception:
+            pass
+    errors, warns = check_operation(machine, family=family, rpm=rpm, feed=feed, tool=tool,
+                                    wcs=str(getattr(setup, "WCSName", "") or ""))
+    if errors:
+        raise PostValidationError(errors[0])
+    return warns
+
+
 def validate_all(operation: Any, data: dict[str, Any], moves: list[dict[str, Any]],
                  setup: Any, tool: dict[str, Any] | None, params: dict[str, Any] | None,
                  family: str) -> None:
@@ -264,4 +295,5 @@ def validate_all(operation: Any, data: dict[str, Any], moves: list[dict[str, Any
     tol = float(passes_cfg.get("tolerance", 0.01) or 0.01) if isinstance(passes_cfg, dict) else 0.01
     validate_arcs(moves, family, tolerance=tol)
     validate_limits(setup, moves, family)
+    validate_machine(setup, tool, params, family)
     validate_cycles(operation, data, params, family)

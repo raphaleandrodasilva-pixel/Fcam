@@ -675,6 +675,22 @@ class SetupDialog(QtWidgets.QDialog):
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         return form
 
+    def _refresh_machine_completer(self) -> None:
+        try:
+            from . import machines as _mc
+            names = [m["name"] for m in _mc.load_machines() if m.get("name")]
+        except Exception:
+            names = []
+        comp = QtWidgets.QCompleter(names, self.machine_edit)
+        comp.setCaseSensitivity(QtCore.Qt.CaseInsensitive)
+        comp.setFilterMode(QtCore.Qt.MatchContains)
+        self.machine_edit.setCompleter(comp)
+
+    def _open_machines(self) -> None:
+        from .machine_manager import open_machine_manager
+        if open_machine_manager(self):
+            self._refresh_machine_completer()
+
     def _line_edit(self, placeholder: str = "") -> QtWidgets.QLineEdit:
         edit = QtWidgets.QLineEdit()
         edit.setPlaceholderText(placeholder)
@@ -799,8 +815,18 @@ class SetupDialog(QtWidgets.QDialog):
         form.addRow("Tolerâncias (mm)", tol_row)
 
         self.machine_edit = self._line_edit("Ex.: Centro de usinagem 3 eixos / Torno CNC")
+        self.machine_edit.setToolTip(
+            "Nome de uma máquina cadastrada (botão Máquinas…): cursos, rotação máxima, trocador e WCS "
+            "passam a ser conferidos no pós. Texto livre também é aceito, só como descrição."
+        )
         self.machine_edit.textChanged.connect(self._on_changed)
-        form.addRow("Máquina", self.machine_edit)
+        self._refresh_machine_completer()
+        machine_row = QtWidgets.QHBoxLayout()
+        machine_row.addWidget(self.machine_edit, 1)
+        self.machine_btn = QtWidgets.QPushButton("Máquinas…")
+        self.machine_btn.clicked.connect(self._open_machines)
+        machine_row.addWidget(self.machine_btn)
+        form.addRow("Máquina", machine_row)
         self.fixture_edit = self._line_edit("Ex.: Morsa de precisão, castelo, chuck…")
         self.fixture_edit.textChanged.connect(self._on_changed)
         form.addRow("Fixação", self.fixture_edit)

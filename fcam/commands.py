@@ -16,7 +16,7 @@ from . import ui_messages as _uimsg  # noqa: E402
 # faixa em abas de fcam/ribbon.py.
 TOOLBAR = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc"]
 MENU = ["Fcam_NewJob", "Fcam_NewSetup", "Fcam_NewOperation", "Fcam_ToolManager", "Fcam_Simulate", "Fcam_PostFanuc",
-        "Fcam_PostManager", "Separator", "Fcam_Diagnostics"]
+        "Fcam_PostManager", "Fcam_MachineManager", "Separator", "Fcam_Diagnostics"]
 
 _COMMAND_CLASSES: dict[str, Any] = {}
 FAMILY_DEFAULT_SETUP_TYPE = {"milling": "Milling", "turning": "Turning", "wire": "Wire"}
@@ -345,6 +345,22 @@ class PostManagerCommand:
         open_post_manager(Gui.getMainWindow())
 
 
+class MachineManagerCommand:
+    def GetResources(self) -> dict[str, str]:
+        return _command_resources(
+            "Máquinas",
+            "Cadastro de máquinas CNC: cursos, rotação, trocador, WCS, pós e limites de segurança.",
+            "machine_mill",
+        )
+
+    def IsActive(self) -> bool:
+        return True
+
+    def Activated(self) -> None:
+        from .machine_manager import open_machine_manager
+        open_machine_manager(Gui.getMainWindow())
+
+
 class DiagnosticsCommand:
     def GetResources(self) -> dict[str, str]:
         return _command_resources(
@@ -489,6 +505,11 @@ class PostFanucCommand:
             return
         try:
             write_gcode(op, path, **opts)
+            try:
+                from .cutting_data import record_program_usage
+                record_program_usage([op], path)
+            except Exception:
+                pass
             _status(f'Programa de "{op.Label}" salvo em {path}.', 8000)
         except Exception as exc:
             _uimsg.warning(None, "Não foi possível salvar o G-code", str(exc))
@@ -510,6 +531,7 @@ def register_commands() -> None:
         "Fcam_PostFanuc": PostFanucCommand,
         "Fcam_Diagnostics": DiagnosticsCommand,
         "Fcam_PostManager": PostManagerCommand,
+        "Fcam_MachineManager": MachineManagerCommand,
     }
     for kind in operations.OP_TYPES:
         commands[f"Fcam_Op_{kind}"] = type(f"StrategyCommand_{kind}", (StrategyCommand,), {"kind": kind})
