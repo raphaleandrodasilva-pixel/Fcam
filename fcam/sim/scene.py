@@ -166,6 +166,22 @@ class CoinScene:
         sw.whichChild.setValue(0 if visible else -1)
         return True
 
+    def update_colored_mesh_range(self, name: str, vstart: int, vertices: list, fstart: int,
+                                  face_colors: list) -> bool:
+        """Atualiza só um trecho de vértices/cores de uma malha já criada."""
+        cache = self._colored_cache.get(name)
+        if cache is None:
+            return False
+        if vertices:
+            if vstart + len(vertices) > cache["nv"]:
+                return False
+            cache["coords"].point.setValues(int(vstart), len(vertices), vertices)
+        if face_colors:
+            if fstart + len(face_colors) > cache["nt"]:
+                return False
+            cache["mat"].diffuseColor.setValues(int(fstart), len(face_colors), face_colors)
+        return True
+
     def set_tool_mesh(self, name: str, key: Any, vertices: list[tuple[float, float, float]],
                       triangles: list[tuple[int, int, int]], color: tuple[float, float, float],
                       transparency: float, translate: tuple[float, float, float],

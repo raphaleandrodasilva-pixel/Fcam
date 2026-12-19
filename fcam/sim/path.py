@@ -246,25 +246,44 @@ def nearest_path_point(path: dict[str, Any], project_fn: Callable[[tuple[float, 
     return best
 
 
-def move_info(operation: Any, move_index: int, point_index: int, total_points: int) -> dict[str, Any]:
-    """Dados da barra de informação V1/V2 (operação, ferramenta, ponto, tipo, F, S)."""
+_MOVE_INFO_CACHE: dict[Any, tuple[Any, tuple]] = {}
+
+
+def _move_info_base(operation: Any) -> tuple:
+    """Percurso, ferramenta e F/S da operação, com cache (a barra roda a cada quadro)."""
     from .. import operation_params as opp
-    from .. import models
     from ..toolpath import operation_toolpath
 
-    data = operation_toolpath(operation)
-    moves = data.get("moves", []) if isinstance(data, dict) else []
-    kind = str(getattr(operation, "Kind", "") or "")
+    tp = str(getattr(operation, "ToolpathJson", "") or "")
+    prm = str(getattr(operation, "ParametersJson", "") or "")
     tool_obj = getattr(operation, "Tool", None)
+    sig = (len(tp), tp[:64], tp[-64:], len(prm), hash(prm), str(getattr(operation, "Status", "")),
+           getattr(tool_obj, "Name", None), hash(str(getattr(tool_obj, "Definition", "") or ""))
+           if tool_obj is not None else None)
+    key = getattr(operation, "Name", None) or id(operation)
+    hit = _MOVE_INFO_CACHE.get(key)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    data = operation_toolpath(operation)
     tool = {}
     try:
         tool = tool_obj.Proxy.get_tool_data(tool_obj) if tool_obj is not None else {}
     except Exception:
         tool = {}
     params = opp.merge_parameters(operation.Proxy.get_parameters(operation))
-    cutting = params.get("cutting", {})
-    rpm = opp.effective_rpm(params, tool)
-    feed = opp.effective_feed_rate(params, tool)
+    base = (data, tool, params, opp.effective_rpm(params, tool), opp.effective_feed_rate(params, tool))
+    if len(_MOVE_INFO_CACHE) > 64:
+        _MOVE_INFO_CACHE.clear()
+    _MOVE_INFO_CACHE[key] = (sig, base)
+    return base
+
+
+def move_info(operation: Any, move_index: int, point_index: int, total_points: int) -> dict[str, Any]:
+    """Dados da barra de informação V1/V2 (operação, ferramenta, ponto, tipo, F, S)."""
+    data, tool, params, rpm, feed = _move_info_base(operation)
+    moves = data.get("moves", []) if isinstance(data, dict) else []
+    kind = str(getattr(operation, "Kind", "") or "")
+    tool_obj = getattr(operation, "Tool", None)
     if kind.startswith("lathe_"):
         rows = tool.get("cutting_data") or []
         row = rows[0] if rows else {}

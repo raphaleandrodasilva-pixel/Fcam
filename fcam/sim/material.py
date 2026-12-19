@@ -114,6 +114,50 @@ class HeightmapRemoval(MaterialSimulation):
         self.snapshot_stride = 8
         self.snapshot_limit = max(8, int(self.snapshot_budget / max(1, self._state_bytes)))
         self._mesh_topo = None
+        self._dirty_rows: Any = "all"
+
+    def _mark_dirty(self, iy0: int, iy1: int) -> None:
+        d = self._dirty_rows
+        if d == "all":
+            return
+        self._dirty_rows = (iy0, iy1) if d is None else (min(d[0], iy0), max(d[1], iy1))
+
+    def take_dirty_rows(self) -> Any:
+        """Linhas alteradas desde a última leitura: None, (iy0, iy1) ou "all"."""
+        d = self._dirty_rows
+        self._dirty_rows = None
+        return "all" if np is None else d
+
+    def mesh_rows(self, iy0: int, iy1: int) -> tuple[int, list, int, list]:
+        """Só a faixa de linhas alterada: (início vértice, vértices, início face, cores)."""
+        nx, ny = self.nx, self.ny
+        iy0 = max(0, int(iy0))
+        iy1 = min(ny - 1, int(iy1))
+        sl = slice(iy0 * nx, (iy1 + 1) * nx)
+        surf = np.empty(((iy1 - iy0 + 1) * nx, 3), dtype=float)
+        surf[:, 0] = self._mesh_x[sl]
+        surf[:, 1] = self._mesh_y[sl]
+        surf[:, 2] = self.heights[iy0:iy1 + 1, :].ravel()
+        verts = surf.tolist()
+        c0 = max(0, iy0 - 1)
+        c1 = min(ny - 2, iy1)
+        colors: list = []
+        if c1 >= c0 and nx > 1:
+            cells = self.color_ids[c0:c1 + 1, :nx - 1].ravel()
+            lut = self._color_lut()
+            rows = np.where(cells >= 0, (cells % len(OP_COLORS)) + 1, 0)
+            colors = np.repeat(lut[rows], 2, axis=0).tolist()
+        return iy0 * nx, verts, c0 * (nx - 1) * 2, colors
+
+    def _color_lut(self):
+        lut = getattr(self, "_lut", None)
+        if lut is None:
+            lut = np.empty((len(OP_COLORS) + 1, 3), dtype=float)
+            lut[0] = STOCK_COLOR
+            for i, color in enumerate(OP_COLORS):
+                lut[i + 1] = color
+            self._lut = lut
+        return lut
 
     def _copy_state(self):
         if np is not None:
@@ -127,6 +171,7 @@ class HeightmapRemoval(MaterialSimulation):
         else:
             self.heights = [row[:] for row in state[0]]
             self.color_ids = [row[:] for row in state[1]]
+        self._dirty_rows = "all"
 
     def snapshot(self, index: int) -> None:
         while len(self.snapshots) >= self.snapshot_limit and self.snapshot_stride < 4096:
@@ -185,10 +230,12 @@ class HeightmapRemoval(MaterialSimulation):
             if bool(cut_mask.any()):
                 hv[cut_mask] = np.maximum(self.zmin, new_top[cut_mask])
                 cv[cut_mask] = int(op_index)
+                self._mark_dirty(iy0, iy1)
             if z < self.zmax - 1e-6:
                 eq_mask = ok & (np.abs(new_top - hv) <= 1e-9) & (cv < 0)
                 if bool(eq_mask.any()):
                     cv[eq_mask] = int(op_index)
+                    self._mark_dirty(iy0, iy1)
             return
         for iy in range(iy0, iy1 + 1):
             gy = self.ymin + iy * self.resolution

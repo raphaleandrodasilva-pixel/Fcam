@@ -120,12 +120,6 @@ class VerifyPositionSession(QtCore.QObject):
                     self._widget.installEventFilter(self)
                     self._widget.setFocusPolicy(QtCore.Qt.StrongFocus)
                     self._event_installed = True
-                # Filtro na aplicação: o viewport Coin às vezes consome os eventos
-                # antes do widget; assim clique/setas funcionam com qualquer foco.
-                app = QtWidgets.QApplication.instance()
-                if app is not None:
-                    app.installEventFilter(self)
-                    self._app_filter = True
             except Exception:
                 pass
         # Clique no percurso pelo próprio evento Coin da vista 3D: a posição vem
@@ -149,8 +143,48 @@ class VerifyPositionSession(QtCore.QObject):
                     coin.SoLocation2Event.getClassTypeId(), self._on_coin_move)
             except Exception:
                 self._coin_move_cb = None
+        self._shortcuts: list[Any] = []
+        if install_events:
+            self._install_fallback_events()
         if self.points:
             self.set_point(0)
+
+    def _install_fallback_events(self) -> None:
+        """Teclas como atalhos da janela; filtro global só sem o evento Coin.
+
+        Um filtro de eventos na aplicação inteira faz cada evento do Qt passar
+        pelo Python (dezenas de milhares por segundo) e deixava a simulação e o
+        giro da vista lentos; com o callback Coin ele não é necessário.
+        """
+        try:
+            win = self._parent() if hasattr(self, "_parent") else None
+        except Exception:
+            win = None
+        if win is None:
+            try:
+                win = Gui.getMainWindow()
+            except Exception:
+                win = None
+        if win is not None:
+            try:
+                Shortcut = getattr(QtGui, "QShortcut", None) or getattr(QtWidgets, "QShortcut")
+                for key, fn in ((QtCore.Qt.Key_Escape, self.close),
+                                (QtCore.Qt.Key_Left, lambda: self.step(-1)),
+                                (QtCore.Qt.Key_Right, lambda: self.step(1))):
+                    sc = Shortcut(QtGui.QKeySequence(key), win)
+                    sc.setContext(QtCore.Qt.WindowShortcut)
+                    sc.activated.connect(fn)
+                    self._shortcuts.append(sc)
+            except Exception:
+                self._shortcuts = []
+        if getattr(self, "_coin_cb", None) is None or not self._shortcuts:
+            try:
+                app = QtWidgets.QApplication.instance()
+                if app is not None:
+                    app.installEventFilter(self)
+                    self._app_filter = True
+            except Exception:
+                pass
 
     # ---------------------------------------------------------------- view
     def _resolve_active_view(self) -> Any:
@@ -557,12 +591,18 @@ class VerifyPositionSession(QtCore.QObject):
             self._show_edge_hover(None)
         if type(self) is VerifyPositionSession:
             self._sync_part_visibility()
-        self.last_collision = simcol.check_tool_collision(
-            self.part_shape, self.tool, world, family=self.family, holder=self.holder,
-            # Durante o play só checa colisão; a distância é medida ao pausar.
-            measure_distances=bool(getattr(self, "_measure_distances", True)) and not self.playing,
-            check_cut=bool(getattr(self, "_check_cut_collision", True)),
-        )
+        if self.playing and getattr(self, "_skip_live_collision", True):
+            # Durante o play não há booleana do OCC por quadro (era o maior custo):
+            # a checagem completa roda ao pausar/avançar e em "Verificar colisões".
+            self.last_collision = {"collision": False, "colliding": [], "volumes": {},
+                                   "distances": {}, "stock_distances": {}, "solids": {},
+                                   "skipped": True}
+        else:
+            self.last_collision = simcol.check_tool_collision(
+                self.part_shape, self.tool, world, family=self.family, holder=self.holder,
+                measure_distances=bool(getattr(self, "_measure_distances", True)) and not self.playing,
+                check_cut=bool(getattr(self, "_check_cut_collision", True)),
+            )
         self._update_tool_scene(self.last_collision)
         info = simpath.move_info(self.operation, self.current_move_index,
                                  self.current_index, max(1, len(self.points)))
@@ -691,6 +731,7 @@ class VerifyPositionSession(QtCore.QObject):
         ao ponto e consome o evento (o FreeCAD não seleciona a peça)."""
         try:
             ev = event_cb.getEvent()
+            self._dragging = ev.getState() == coin.SoButtonEvent.DOWN
             if ev.getButton() != coin.SoMouseButtonEvent.BUTTON1:
                 return
             if ev.getState() != coin.SoButtonEvent.DOWN:
@@ -813,6 +854,8 @@ class VerifyPositionSession(QtCore.QObject):
     def _on_coin_move(self, event_cb: Any) -> None:
         """Passar o mouse perto de uma aresta da ferramenta a realça (amarelo)."""
         try:
+            if getattr(self, "_dragging", False):
+                return  # arrastando (girar/mover a vista): sem cálculo de hover
             now = time.monotonic()
             if now - self._hover_t < 0.03:
                 if self._hover_edge is not None:
@@ -1070,6 +1113,13 @@ class VerifyPositionSession(QtCore.QObject):
                 self.parent_widget.removeEventFilter(self)
             except Exception:
                 pass
+        for sc in getattr(self, "_shortcuts", []) or []:
+            try:
+                sc.setEnabled(False)
+                sc.deleteLater()
+            except Exception:
+                pass
+        self._shortcuts = []
         if getattr(self, "_app_filter", False):
             try:
                 app = QtWidgets.QApplication.instance()

@@ -188,9 +188,26 @@ class SimControlPanel(QtWidgets.QWidget):
             "QListWidget::item { padding:2px 4px; }"
         )
         self.issues_list.itemClicked.connect(self._on_issue_clicked)
+        self.issues_list.setToolTip("Use “Verificar colisões” para procurar colisões no percurso.")
+        self.scan_btn = QtWidgets.QPushButton("Verificar colisões")
+        self.scan_btn.setToolTip("Procura colisões de ferramenta/suporte com a peça e o bruto em todo o percurso.")
+        self.scan_btn.clicked.connect(self._on_scan_clicked)
+        layout.addWidget(self.scan_btn)
         layout.addWidget(self.issues_list)
         # aliases usados em testes
         self.stock_mode_group = (self.stock_solid_radio, self.stock_transparent_radio, self.stock_hidden_radio)
+
+    def _on_scan_clicked(self, *_args: Any) -> None:
+        fn = getattr(self.session, "scan_path_collisions", None)
+        if fn is None:
+            return
+        self.scan_btn.setEnabled(False)
+        try:
+            issues = fn(with_progress=True)
+            if not issues and self.issues_list.toolTip() != "Verificação cancelada pelo usuário.":
+                self.issues_list.addItem("Nenhuma colisão no percurso.")
+        finally:
+            self.scan_btn.setEnabled(True)
 
     def _on_option_changed(self, *_args: Any) -> None:
         self.session._apply_panel_options()
@@ -355,11 +372,8 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             self.panel.issues_list.clear()
         self._v4_issues = []
         self.issues: list[dict[str, Any]] = self._v4_issues
-        if install_ui:
-            try:
-                self.scan_path_collisions(with_progress=True)
-            except Exception:
-                pass
+        # A verificação de colisões não roda mais ao abrir: é um comando do
+        # painel ("Verificar colisões"), executado só quando o usuário pede.
 
     # ----------------------------------------------------------- painel V2
     def _parent(self) -> Any:
@@ -386,7 +400,7 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self.playback_bar = SimPlaybackBar(self, parent)
         self.playback_bar.show()
         self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(60)
+        self._timer.setInterval(33)
         self._timer.timeout.connect(self._on_tick)
         try:
             parent.installEventFilter(self)
@@ -419,18 +433,23 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             return None
 
     def _auto_resolution(self) -> float:
-        """Resolução inicial pelo tamanho do bruto (evita malhas gigantes)."""
+        """Resolução inicial pelo tamanho do bruto.
+
+        ~300 células no lado maior (mín. 0,25 mm) e no máximo ~120 mil células:
+        com a atualização só da faixa alterada a grade fina não pesa no play, e
+        paredes de cavidade/furos deixam de ficar serrilhadas.
+        """
         base = 1.0
         try:
             if self.family == "turning" or self.stock_shape is None:
                 return base
             box = self.stock_shape.BoundBox
-            major = max(float(box.XLength), float(box.YLength))
-            if major > 180.0:
-                base = math.ceil((major / 180.0) * 4.0) / 4.0
+            lx, ly = float(box.XLength), float(box.YLength)
+            major = max(lx, ly)
+            res = max(major / 300.0, math.sqrt(max(1e-9, lx * ly) / 120000.0), 0.25)
+            return min(20.0, math.ceil(res * 20.0) / 20.0)
         except Exception:
-            pass
-        return max(1.0, float(base))
+            return base
 
     def _layout_overlays(self) -> None:
         parent = self._parent()
@@ -753,6 +772,21 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         if key == self._last_material_mesh_key:
             self.scene.set_visible("stock_material", True)
             return
+        last = self._last_material_mesh_key
+        take = getattr(mat, "take_dirty_rows", None)
+        dirty = take() if take is not None else "all"
+        # Só a faixa de linhas que a ferramenta mexeu (malha inteira era
+        # remontada e reenviada a cada quadro).
+        if (comp is None and dirty != "all" and last is not None and last[0] == key[0]
+                and last[2:] == key[2:] and hasattr(self.scene, "update_colored_mesh_range")):
+            ok = True
+            if dirty is not None:
+                vstart, verts, fstart, colors = mat.mesh_rows(dirty[0], dirty[1])
+                ok = self.scene.update_colored_mesh_range("stock_material", vstart, verts, fstart, colors)
+            if ok:
+                self.scene.set_visible("stock_material", True)
+                self._last_material_mesh_key = key
+                return
         try:
             if comp is not None:
                 if isinstance(mat, simmat.HeightmapRemoval):
@@ -910,10 +944,14 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self._update_playback()
 
     def pause(self) -> None:
+        was_playing = self.playing
         self.playing = False
         if self._timer is not None:
             self._timer.stop()
-        self._update_playback()
+        if was_playing and self.points and not self.closed:
+            self.set_point(self.current_index)  # checagem completa no ponto parado
+        else:
+            self._update_playback()
 
     def _on_tick(self) -> None:
         if not self.playing:
@@ -1057,7 +1095,7 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             dlg = QtWidgets.QProgressDialog("Verificando colisões no percurso…", "Cancelar",
                                             0, 100, parent)
             dlg.setWindowTitle("FCam — Verificando percurso")
-            dlg.setWindowModality(QtCore.Qt.ApplicationModal)
+            dlg.setWindowModality(QtCore.Qt.NonModal)
             dlg.setMinimumDuration(120)
             dlg.setAutoClose(False)
             dlg.setAutoReset(False)
