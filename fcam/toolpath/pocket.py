@@ -679,15 +679,6 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
             loops = list(reversed(boundary_loops + island_loops))
         else:
             loops = boundary_loops + island_loops
-        if rest_machining_p and rest_tool_dia_p > 2.0 * tool_radius + 1e-6:
-            rest_delta = (rest_tool_dia_p - 2.0 * tool_radius) / 2.0
-            try:
-                rl = offset_contour(boundary, -(clearance_margin + rest_delta))
-                if abs(_signed_area(rl)) > 1e-8 and loop_clear(rl):
-                    loops.append(rl)
-                    rest_extra_p += 1
-            except ToolpathError:
-                pass
         raster_chains: list[list[tuple[float, float]]] = []
         if raster:
             raster_chains = pocket_raster_chains(
@@ -699,6 +690,23 @@ def generate_pocket_toolpath(operation: Any, doc: Any | None = None) -> dict[str
                 if all(_point_in_polygon(p, boundary) for p in isl)
             ]
             loops = wall_loops + loops
+        if rest_machining_p and rest_tool_dia_p > 2.0 * tool_radius + 1e-6:
+            # Rest 2D real: só a sobra da ferramenta anterior (booleana de áreas).
+            from .rest2d import rest_chains
+            try:
+                rest = rest_chains(boundary, islands, tool_radius, rest_tool_dia_p / 2.0,
+                                   clearance_margin, stepover)
+            except Exception as exc:  # pragma: no cover - OCC instável
+                rest = None
+                warnings.append(f"{prefix}: Rest 2D falhou ({exc}); usinando a cavidade inteira.")
+            if rest is not None:
+                if not rest["chains"]:
+                    warnings.append(f"{prefix}: sem sobra da ferramenta Ø{rest_tool_dia_p:.2f} — nada a usinar.")
+                    continue
+                raster = False
+                loops = [pts for pts, closed in rest["chains"] if closed]
+                raster_chains = [pts for pts, closed in rest["chains"] if not closed]
+                rest_extra_p += len(rest["chains"])
         if not loops and not raster_chains:
             raise ToolpathError(
                 f"{prefix}: a ferramenta Ø{2 * tool_radius:.2f} mm não cabe na cavidade selecionada (nenhum percurso seguro)."

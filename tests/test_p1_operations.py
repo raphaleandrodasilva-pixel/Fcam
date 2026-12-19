@@ -432,6 +432,8 @@ class P1Stage4Test(P1Stage1Test):
         self.assertTrue(rest["ok"], rest.get("error"))
         self.assertGreaterEqual(rest.get("rest_passes", 0), 1, rest.get("rest_passes"))
         self.assertNotEqual(len(rest["moves"]), len(base["moves"]))
+        # Rest 2D real: só a sobra do Ø10 (bem menos corte que a área inteira).
+        self.assertLess(rest["cut_length"], 0.5 * base["cut_length"])
         # Raio mínimo remove laços pequenos (comparado ao caso sem raio mínimo).
         p["passes"].update({"rest_machining": False, "adaptive_min_radius": 0.0})
         op.Proxy.set_parameters(op, p)

@@ -852,13 +852,15 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
     all_levels: list[float] = []
     boundaries: list[list[list[float]]] = []
 
-    def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool) -> None:
-        nonlocal cut_length, initialized, last_x, last_y, last_z
+    def emit_loop(loop: list[tuple[float, float]], z: float, z_from: float, use_ramp: bool,
+                  closed: bool = True) -> None:
+        nonlocal cut_length, initialized, last_x, last_y, last_z, last_closed
         start = loop[0]
         if not initialized:
             tpv._add_rapid(moves, start[0], start[1], clearance)
             initialized = True
-        can_link = last_z != 0.0 and abs(last_z - z) < 1e-9
+        # Trechos abertos do Rest ficam em cantos distintos: sempre sobe entre eles.
+        can_link = closed and last_closed and last_z != 0.0 and abs(last_z - z) < 1e-9
         if not can_link and last_z != 0.0 and last_z < retract - 1e-9:
             tpv._add_move(moves, "retract", last_x, last_y, retract)
             last_z = retract
@@ -870,16 +872,18 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
                 tpv._add_move(moves, "plunge", start[0], start[1], z_from)
         if use_ramp:
             ex, ey, _px, _py, ln, _ed = tpv._append_path_ramp(
-                moves, loop, True, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
+                moves, loop, closed, z_from, z, ramp_type, ramp_angle, ramp_length, tool_radius
             )
             cut_length += ln
         else:
             if z_from > z + 1e-9 and not can_link:
                 tpv._add_move(moves, "plunge", start[0], start[1], z)
-            ex, ey, _px, _py, ln, _ed = tpv._append_flat_loop(moves, loop, True, z, 0.0)
+            ex, ey, _px, _py, ln, _ed = tpv._append_flat_loop(moves, loop, closed, z, 0.0)
             cut_length += ln
         last_x, last_y, last_z = ex, ey, z
+        last_closed = closed
 
+    last_closed = True
     tolerance = float(passes_cfg.get("tolerance", 0.01) or 0.0)
     smoothing = int(passes_cfg.get("smoothing", 0) or 0)
     for region_index, region in enumerate(regions):
@@ -950,16 +954,26 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
             kept = [lp for lp in loops if _loop_mean_radius(lp) >= min_cut_radius - 1e-9]
             if kept:
                 loops = kept
+        closed_flags = [True] * len(loops)
         if rest_machining and rest_tool_dia > 2.0 * tool_radius + 1e-6:
-            rest_delta = (rest_tool_dia - 2.0 * tool_radius) / 2.0
+            # Rest 2D real: só a sobra da ferramenta anterior (booleana de áreas).
+            from .toolpath.rest2d import rest_chains
             try:
-                rl = tpv.offset_contour(boundary, -(clearance_margin + rest_delta))
-                if abs(tpv._signed_area(rl)) > 1e-8 and loop_clear(rl):
-                    loops.append(rl)
-                    rest_extra += 1
-            except Exception:
-                pass
+                rest = rest_chains(boundary, islands, tool_radius, rest_tool_dia / 2.0,
+                                   clearance_margin, spacing)
+            except Exception as exc:  # pragma: no cover - OCC instável
+                rest = None
+                warnings.append(f"{prefix}: Rest 2D falhou ({exc}); usinando a área inteira.")
+            if rest is not None:
+                if not rest["chains"]:
+                    warnings.append(f"{prefix}: sem sobra da ferramenta Ø{rest_tool_dia:.2f} — nada a usinar.")
+                    continue
+                loops = [pts for pts, _c in rest["chains"]]
+                closed_flags = [c for _p, c in rest["chains"]]
+                rest_extra += len(loops)
         for idx in range(len(loops)):
+            if not closed_flags[idx]:
+                continue
             cw = direction == "conventional"
             loops[idx] = tpv._orient_closed(loops[idx], cw)
         target_bottom = tpv._effective_bottom(top, floor_z, stock_axial, "operação")
@@ -972,9 +986,9 @@ def _generate_adaptive_offsets(operation: Any, doc: Any | None = None) -> dict[s
             z_from = feed_z if li == 0 else z
             # mantém ligação contínua entre laços no mesmo nível (carga constante)
             first_loop = True
-            for loop in loops:
-                use_ramp = ramp_type != "none" and first_loop
-                emit_loop(loop, z, feed_z if li == 0 and first_loop else z_from, use_ramp)
+            for loop, is_closed in zip(loops, closed_flags):
+                use_ramp = ramp_type != "none" and first_loop and is_closed
+                emit_loop(loop, z, feed_z if li == 0 and first_loop else z_from, use_ramp, is_closed)
                 total_loops += 1
                 first_loop = False
                 z_from = z

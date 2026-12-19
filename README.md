@@ -110,8 +110,8 @@ limitação):
     reordenar, salvar e excluir).
 - **Estratégias 2D e furação:** Adaptive, Cavidade, Facear, Contorno 2D,
   Canal, Trace, Chanfro, Engrave, Furação (furar, quebra-cavaco, pica-pau,
-  roscar), Bore, Circular e Rosca; Rest 2D por diferença de áreas no contorno
-  fechado; pré-furação como **operação de furação separada** com ferramenta
+  roscar), Bore, Circular e Rosca; Rest 2D por booleana de áreas (sobra da
+  ferramenta anterior) no contorno fechado, Cavidade e Adaptive; pré-furação como **operação de furação separada** com ferramenta
   própria; Trace/Engrave com offset pela **normal da superfície** em modelo
   inclinado; Arcos G2/G3 no pós.
 - **Estratégias 3D:** Desbaste, Paralelo, Contorno 3D (waterline), Horizontal,
@@ -237,11 +237,8 @@ limitação):
   para conferir o percurso. Ela não tem pacote para o Python 3.12 do FreeCAD 1.x.
 
 Outras simplificações conhecidas:
-Rest 2D booleano cobre contorno fechado (Cavidade/Adaptive seguem com seus
-offsets); a pré-furação cria ferramenta própria de broca derivada do diâmetro
-(ou `pre_drill_tool_diameter`), sem escolher da biblioteca; Trace/Engrave usam
-a normal da malha tessellada quando o ponto está sobre/pouco acima da
-superfície; Pencil/Sobra 3D não fazem reconstrução volumétrica completa;
+A pré-furação cria ferramenta própria de broca derivada do diâmetro
+(ou `pre_drill_tool_diameter`), sem escolher da biblioteca; Pencil/Sobra 3D não fazem reconstrução volumétrica completa;
 tolerância/suavização têm tratamento próprio por família; editor de modelos de
 furação edita papel/ciclo/Ø/peck/dwell com dados de corte padrão.
 
