@@ -32,22 +32,7 @@ class ActionsMixin:
         except Exception:
             expanded = [list(r) for r in refs if isinstance(r, (list, tuple)) and len(r) == 2]
         if self._kind() == "mill_drill":
-            holes = detect_holes(self._doc, expanded)
-            if self.same_diameter_check.isChecked() and holes:
-                try:
-                    diameter = float(holes[0].get("diameter", 0.0))
-                    same = detect_same_diameter_holes(self._doc, diameter)
-                    if same:
-                        holes = same
-                except Exception:
-                    pass
-            self._geometry = {
-                "holes_source": {"refs": expanded},
-                "holes": holes,
-                "diameter_min": float(self.diameter_min_spin.value()),
-                "diameter_max": float(self.diameter_max_spin.value()),
-                "same_diameter": bool(self.same_diameter_check.isChecked()),
-            }
+            self._geometry = self._build_drill_geometry([list(r) for r in expanded])
         else:
             if not isinstance(self._geometry, dict):
                 self._geometry = {}

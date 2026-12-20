@@ -44,7 +44,7 @@ TOPIC_TITLES = {
 }
 
 _ATTR_TOPICS = [
-    (("pocket_pattern", "face_pattern", "pocket_start", "face_start", "pass_mode", "pass_direction",
+    (("pocket_pattern", "rough_pattern", "face_pattern", "pocket_start", "face_start", "pass_mode", "pass_direction",
       "pocket_corner_radius", "boundary_"), "pattern"),
     (("stepover", "overlap", "radial_rough", "adaptive_load", "wire_nocore_stepover"), "stepover"),
     (("pocket_angle", "pass_angle"), "angle"),
@@ -54,7 +54,8 @@ _ATTR_TOPICS = [
     (("ramp", "helix_diameter", "pre_drill"), "ramp"),
     (("lead_",), "lead"),
     (("direction_combo", "side_combo", "compensation", "tool_position"), "direction"),
-    (("tab",), "tabs"),
+    # "tab" sozinho casava com o QTabWidget ("tabs") das abas do editor.
+    (("tabs_check", "tab_"), "tabs"),
     (("keep_down", "retract_policy", "safe_distance"), "linking"),
     (("rpm", "surface_speed", "fz_", "plunge_feed", "transition_feed", "retract_feed", "coolant"), "feeds"),
     (("tolerance", "smoothing"), "tolerance"),
@@ -73,11 +74,15 @@ _ATTR_TOPICS = [
 ]
 
 _KIND_DEFAULT = {
+    "mill_3d_roughing": "pattern", "mill_3d_pocket": "pattern",
     "mill_pocket_2d": "pattern", "mill_face": "pattern", "mill_adaptive": "adaptive",
     "mill_contour_2d": "contour", "mill_drill": "drill", "mill_bore": "helix", "mill_circle": "circle",
     "mill_thread": "thread", "mill_chamfer_2d": "chamfer", "mill_engrave": "engrave",
     "mill_trace": "trace", "mill_slot": "slot",
 }
+
+
+_ROUGH3D_KINDS = ("mill_3d_roughing", "mill_3d_pocket")
 
 
 def topic_for_attr(attr: str, kind: str = "") -> str:
@@ -463,7 +468,8 @@ class ParamIllustration(QtWidgets.QWidget):
             lines = raster_segments(inner, ang, step)
             info.update(pattern="lines", angle=ang, lines=lines)
             return zigzag_path(lines, one_way), info
-        pat = _s(prm, "passes", "pocket_pattern", "offset")
+        pat = (_s(prm, "passes", "rough_pattern", "adaptive") if kind in _ROUGH3D_KINDS
+               else _s(prm, "passes", "pocket_pattern", "offset"))
         start = _s(prm, "passes", "pocket_start", "outside_in")
         if pat in ("zigzag", "parallel"):
             ang = _f(prm, "passes", "pocket_angle", 0.0)
@@ -486,8 +492,12 @@ class ParamIllustration(QtWidgets.QWidget):
     def _draw_pattern(self, p: QtGui.QPainter, area: QtCore.QRectF, show_step: bool = False,
                       show_angle: bool = False) -> None:
         # Ilha só nos padrões em linhas (mostra o desvio); offset/espiral ficam limpos.
-        island = (self.kind in ("mill_pocket_2d", "")
-                  and _s(self.params, "passes", "pocket_pattern", "offset") in ("zigzag", "parallel"))
+        if self.kind in _ROUGH3D_KINDS and _s(self.params, "passes", "rough_pattern", "adaptive") == "adaptive":
+            return self._draw_adaptive(p, area, show_step=show_step)
+        island = ((self.kind in ("mill_pocket_2d", "")
+                   and _s(self.params, "passes", "pocket_pattern", "offset") in ("zigzag", "parallel"))
+                  or (self.kind in _ROUGH3D_KINDS
+                      and _s(self.params, "passes", "rough_pattern", "adaptive") in ("zigzag", "parallel")))
         region, isl, scale = self._plan_scene(p, area, island)
         path, info = self._pattern_paths(region, isl, scale)
         tool_r = max(4.0, self._tool_d() * scale / 2.0)
@@ -552,7 +562,9 @@ class ParamIllustration(QtWidgets.QWidget):
                             + (" desviando da ilha (saltos em rápido)." if isl is not None else "."))
 
     def _draw_stepover(self, p: QtGui.QPainter, area: QtCore.QRectF) -> None:
-        if self.kind == "mill_adaptive":
+        if self.kind == "mill_adaptive" or (
+                self.kind in _ROUGH3D_KINDS
+                and _s(self.params, "passes", "rough_pattern", "adaptive") == "adaptive"):
             return self._draw_adaptive(p, area, show_step=True)
         self._draw_pattern(p, area, show_step=True)
 

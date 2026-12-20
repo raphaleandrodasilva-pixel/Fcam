@@ -18,10 +18,10 @@ _RIBBON: dict[str, Any] = {"toolbar": None, "menu": None, "menu_created": False}
 def _op_item(kind: str, label: str | None = None, short: str | None = None) -> dict[str, str]:
     spec = operations.OP_TYPES.get(kind, {})
     short_labels = {
-        "mill_adaptive": "Adaptive", "mill_pocket_2d": "Cavidade", "mill_face": "Facear",
+        "mill_adaptive": "Adaptive", "mill_pocket_2d": "Cavidade\n2D", "mill_face": "Facear",
         "mill_contour_2d": "Contorno\n2D", "mill_slot": "Canal", "mill_trace": "Trace",
         "mill_chamfer_2d": "Chanfro", "mill_engrave": "Engrave",
-        "mill_3d_roughing": "Desbaste", "mill_3d_parallel": "Paralelo",
+        "mill_3d_roughing": "Cavidade\n3D", "mill_3d_parallel": "Paralelo",
         "mill_3d_waterline": "Contorno\n3D", "mill_3d_horizontal": "Horizontal",
         "mill_3d_scallop": "Scallop", "mill_3d_pencil": "Pencil", "mill_3d_rest": "Sobra",
         "mill_3d_steep_shallow": "Aço e raso", "mill_3d_spiral": "Espiral",
@@ -71,7 +71,7 @@ TABS: list[dict[str, Any]] = [
                 "mill_3d_roughing", "mill_3d_parallel", "mill_3d_waterline",
                 "mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest",
                 "mill_3d_steep_shallow", "mill_3d_spiral", "mill_3d_radial",
-                "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket",
+                "mill_3d_ramp", "mill_3d_project",
             )], show=3),
             _group("Furação", [_op_item(k) for k in ("mill_drill", "mill_circle", "mill_thread")], show=2),
             _group("Ações", [
@@ -303,7 +303,7 @@ def _build_menu(main_window: Any) -> Any:
                               ("3D", ("mill_3d_roughing", "mill_3d_parallel", "mill_3d_waterline",
                                       "mill_3d_horizontal", "mill_3d_scallop", "mill_3d_pencil", "mill_3d_rest",
                                       "mill_3d_steep_shallow", "mill_3d_spiral", "mill_3d_radial",
-                                      "mill_3d_ramp", "mill_3d_project", "mill_3d_pocket")),
+                                      "mill_3d_ramp", "mill_3d_project")),
                               ("Furação", ("mill_drill", "mill_circle", "mill_thread"))):
         sub = fresh.addMenu(group_name)
         for kind in kinds:
@@ -683,6 +683,11 @@ def show_ribbon() -> Any | None:
         property_filter.activate()
     except Exception:
         pass
+    try:
+        from . import tree_reorder
+        tree_reorder.install()
+    except Exception:
+        pass
     _hide_tasks_dock()
     try:
         QtCore.QTimer.singleShot(0, _hide_tasks_dock)
@@ -713,6 +718,11 @@ def hide_ribbon(*, restore_tasks: bool = True) -> None:
     try:
         from . import property_filter
         property_filter.deactivate()
+    except Exception:
+        pass
+    try:
+        from . import tree_reorder
+        tree_reorder.uninstall()
     except Exception:
         pass
     toolbar = _RIBBON.get("toolbar")

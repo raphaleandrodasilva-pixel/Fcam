@@ -422,8 +422,12 @@ def _add_contour_indicator(doc: Any, group: Any, operation: Any, moves: list[dic
 def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
                   origin: Any | None = None, boundaries: Any | None = None,
                   boundary_z: float | None = None,
-                  corner_marks: Any | None = None) -> bool:
-    """Cria/substitui a prévia nativa da trajetória, aninhada na operação."""
+                  corner_marks: Any | None = None,
+                  refresh_boundaries: bool = True) -> bool:
+    """Cria/substitui a prévia nativa da trajetória, aninhada na operação.
+
+    ``refresh_boundaries``: refaz também a pasta "Fronteiras" (após calcular).
+    """
     try:
         import FreeCAD as App  # type: ignore
         import Part  # type: ignore
@@ -565,8 +569,14 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
         # em cor distinta dos movimentos, na altura da fronteira.
         boundary_edges: list[Any] = []
         try:
+            from . import preferences as _prefs
+
+            show_boundary = _prefs.get_bool("ShowToolpathBoundary")
+        except Exception:
+            show_boundary = False
+        try:
             bz = float(boundary_z) if boundary_z is not None else 0.0
-            if isinstance(boundaries, (list, tuple)):
+            if show_boundary and isinstance(boundaries, (list, tuple)):
                 for loop in boundaries:
                     pts = []
                     for pt in loop or []:
@@ -644,6 +654,12 @@ def show_toolpath(operation: Any, moves: list[dict[str, Any]] | None = None,
         except Exception:
             pass
         set_preview_visibility(operation, True)
+        if refresh_boundaries:
+            try:
+                from .boundary_items import refresh_boundary_folder
+                refresh_boundary_folder(operation)
+            except Exception:
+                pass
         return True
     except Exception:
         try:
@@ -665,7 +681,227 @@ def show_operation_toolpath(operation: Any) -> bool:
         operation, data.get("moves", []) if isinstance(data, dict) else [], origin=origin,
         boundaries=data.get("boundaries") if isinstance(data, dict) else None,
         boundary_z=data.get("boundary_z") if isinstance(data, dict) else None,
+        refresh_boundaries=False,
     )
+
+
+_HIGHLIGHT_NAME = "FcamBoundaryHighlight"
+
+
+def clear_boundary_highlight(doc: Any) -> None:
+    """Remove o contorno rosa temporário da fronteira clicada na lista."""
+    if doc is None:
+        return
+    try:
+        for obj in list(doc.Objects):
+            if str(getattr(obj, "Name", "")).startswith(_HIGHLIGHT_NAME):
+                doc.removeObject(obj.Name)
+    except Exception:
+        pass
+
+
+def _side_arrow_edges(edges: list[Any], tool_side: str) -> list[Any]:
+    """Setas no contorno apontando para o lado da ferramenta.
+
+    ``tool_side`` = "inside" (ferramenta dentro da área fechada pelos laços) ou
+    "outside". A área é par/ímpar entre os laços (face com furo, sketch com
+    laços aninhados).
+    """
+    try:
+        import FreeCAD as App  # type: ignore
+        import Part  # type: ignore
+    except Exception:
+        return []
+    wires: list[Any] = []
+    try:
+        # sortEdges agrupa as arestas em cadeias conectadas (uma por laço).
+        for grp in Part.sortEdges([e.copy() for e in edges]):
+            try:
+                wires.append(Part.Wire(grp))
+            except Exception:
+                continue
+    except Exception:
+        wires = []
+    if not wires:
+        try:
+            wires = list(Part.Compound([e.copy() for e in edges]).Wires) or []
+        except Exception:
+            wires = []
+    loops: list[list[tuple[float, float]]] = []
+    closed_wires: list[Any] = []
+    for w in wires:
+        try:
+            if not w.isClosed():
+                continue
+            pts = [(float(v.x), float(v.y)) for v in w.discretize(Deflection=0.2)]
+        except Exception:
+            continue
+        if len(pts) >= 3:
+            loops.append(pts)
+            closed_wires.append(w)
+    if not loops:
+        return []
+
+    def inside_count(x: float, y: float) -> int:
+        n = 0
+        for lp in loops:
+            c = False
+            m = len(lp)
+            for i in range(m):
+                (ax, ay), (bx, by) = lp[i], lp[(i + 1) % m]
+                if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+                    c = not c
+            n += int(c)
+        return n
+
+    xs = [p[0] for lp in loops for p in lp]
+    ys = [p[1] for lp in loops for p in lp]
+    diag = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+    size = max(2.0, min(8.0, diag * 0.06))
+    out: list[Any] = []
+    for w in closed_wires:
+        try:
+            length = float(w.Length)
+        except Exception:
+            continue
+        n_arrows = max(2, min(8, int(length // (size * 6.0)) or 2))
+        for k in range(n_arrows):
+            try:
+                pt = w.discretize(Number=n_arrows * 4 + 1)[k * 4 + 2]
+                pts = w.discretize(Number=n_arrows * 40 + 1)
+                j = min(range(len(pts)), key=lambda i: (pts[i] - pt).Length)
+                a = pts[max(0, j - 1)]
+                b = pts[min(len(pts) - 1, j + 1)]
+            except Exception:
+                continue
+            tx, ty = b.x - a.x, b.y - a.y
+            tl = math.hypot(tx, ty)
+            if tl < 1e-9:
+                continue
+            nx, ny = -ty / tl, tx / tl
+            eps = max(0.05, size * 0.1)
+            in_area = inside_count(pt.x + nx * eps, pt.y + ny * eps) % 2 == 1
+            want_in = tool_side != "outside"
+            if in_area != want_in:
+                nx, ny = -nx, -ny
+            z = pt.z
+            tip = App.Vector(pt.x + nx * size, pt.y + ny * size, z)
+            base = App.Vector(pt.x, pt.y, z)
+            out.append(Part.makeLine(base, tip))
+            for ang in (150.0, -150.0):
+                r = math.radians(ang)
+                bx = tip.x + (nx * math.cos(r) - ny * math.sin(r)) * size * 0.4
+                by = tip.y + (ny * math.cos(r) + nx * math.sin(r)) * size * 0.4
+                out.append(Part.makeLine(tip, App.Vector(bx, by, z)))
+    return out
+
+
+_POINT_MARK_NAME = "FcamPointMarker"
+
+
+def clear_point_markers(doc: Any) -> None:
+    """Remove as marcas temporárias de ponto de entrada/saída/pré-furo."""
+    if doc is None:
+        return
+    try:
+        for obj in list(doc.Objects):
+            if str(getattr(obj, "Name", "")).startswith(_POINT_MARK_NAME):
+                doc.removeObject(obj.Name)
+    except Exception:
+        pass
+
+
+def show_point_markers(doc: Any, points: list[tuple[tuple[float, float, float], float, str]]) -> None:
+    """Marca no 3D pontos (coordenadas globais): círculo do diâmetro da
+    ferramenta, cruz e linha vertical acima. ``points`` = [(xyz, raio, papel)],
+    papel "entry" (verde) ou "exit" (vermelho)."""
+    clear_point_markers(doc)
+    if doc is None or not points:
+        return
+    try:
+        import FreeCAD as App  # type: ignore
+        import Part  # type: ignore
+    except Exception:
+        return
+    for (x, y, z), radius, role in points:
+        try:
+            r = max(1.0, float(radius))
+            c = App.Vector(float(x), float(y), float(z))
+            edges = [Part.makeCircle(r, c, App.Vector(0, 0, 1))]
+            edges.append(Part.makeLine(App.Vector(x - r * 1.5, y, z), App.Vector(x + r * 1.5, y, z)))
+            edges.append(Part.makeLine(App.Vector(x, y - r * 1.5, z), App.Vector(x, y + r * 1.5, z)))
+            edges.append(Part.makeLine(c, App.Vector(x, y, z + max(15.0, r * 4.0))))
+            obj = doc.addObject("Part::Feature", _POINT_MARK_NAME)
+            obj.Label = "Ponto de entrada (marca)" if role == "entry" else "Ponto de saída (marca)"
+            obj.Shape = Part.makeCompound(edges)
+            _set_view_style(obj, (0.05, 0.70, 0.35) if role == "entry" else (0.92, 0.10, 0.10), 3.0)
+            for prop, val in (("ShowInTree", False), ("Selectable", False)):
+                try:
+                    setattr(obj.ViewObject, prop, val)
+                except Exception:
+                    pass
+        except Exception:
+            continue
+
+
+def boundary_shape(doc: Any, refs: list[list[str]], tool_side: str | None = None) -> Any:
+    """Compound com as arestas das refs (contorno da face, arestas, sketch) e,
+    se ``tool_side`` ("inside"/"outside"), as setas do lado da ferramenta."""
+    try:
+        import Part  # type: ignore
+    except Exception:
+        return None
+    if doc is None:
+        return None
+    edges: list[Any] = []
+    for ref in refs or []:
+        try:
+            obj = doc.getObject(str(ref[0]))
+            if obj is None:
+                continue
+            sub = str(ref[1] or "")
+            # Sketch/objeto inteiro: sub vazio ou o marcador "Sketch".
+            whole = (not sub) or not (sub.startswith("Face") or sub.startswith("Edge")
+                                       or sub.startswith("Vertex"))
+            shape = getattr(obj, "Shape", None) if whole else obj.getSubObject(sub)
+            if shape is None:
+                continue
+            if sub.startswith("Face"):
+                for w in shape.Wires:
+                    edges.extend(w.Edges)
+            else:
+                edges.extend(shape.Edges)
+        except Exception:
+            continue
+    if not edges:
+        return None
+    try:
+        arrows = _side_arrow_edges(edges, tool_side) if tool_side in ("inside", "outside") else []
+        return Part.makeCompound([e.copy() for e in edges] + arrows)
+    except Exception:
+        return None
+
+
+def show_boundary_highlight(doc: Any, refs: list[list[str]], tool_side: str | None = None) -> bool:
+    """Desenha em rosa (cor da fronteira) as arestas das refs, com setas para o
+    lado da ferramenta. Troca o destaque anterior."""
+    clear_boundary_highlight(doc)
+    comp = boundary_shape(doc, refs, tool_side)
+    if comp is None:
+        return False
+    try:
+        hobj = doc.addObject("Part::Feature", _HIGHLIGHT_NAME)
+        hobj.Label = "Fronteira (destaque)"
+        hobj.Shape = comp
+        _set_view_style(hobj, (0.85, 0.12, 0.62), 4.0)
+        for prop, val in (("DisplayMode", "Wireframe"), ("ShowInTree", False), ("Selectable", False)):
+            try:
+                setattr(hobj.ViewObject, prop, val)
+            except Exception:
+                pass
+    except Exception:
+        return False
+    return True
 
 
 def clear_toolpath(operation: Any | None = None, doc_name: str | None = None) -> None:

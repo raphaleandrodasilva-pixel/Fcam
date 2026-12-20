@@ -190,6 +190,33 @@ def detect_holes(doc: Any, refs: list[Any]) -> list[dict[str, Any]]:
     return holes
 
 
+def hole_key(hole: dict[str, Any]) -> tuple[float, float, float]:
+    """Chave estável de um furo (x, y, Ø) arredondada para comparar detecções."""
+    return (round(float(hole.get("x", 0.0)), 3), round(float(hole.get("y", 0.0)), 3),
+            round(float(hole.get("diameter", 0.0)), 3))
+
+
+def filter_excluded_holes(holes: list[dict[str, Any]], excluded: Any) -> list[dict[str, Any]]:
+    """Remove da lista os furos que o usuário excluiu individualmente na lista."""
+    keys = set()
+    for item in excluded or []:
+        try:
+            keys.add((round(float(item[0]), 3), round(float(item[1]), 3), round(float(item[2]), 3)))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if not keys:
+        return list(holes)
+    out = []
+    for hole in holes:
+        try:
+            if hole_key(hole) in keys:
+                continue
+        except (TypeError, ValueError):
+            pass
+        out.append(hole)
+    return out
+
+
 def detect_same_diameter_holes(doc: Any, diameter: float, *, tol: float = 1e-3,
                                exclude: set[str] | None = None) -> list[dict[str, Any]]:
     """Detecta todos os furos cilíndricos do documento com o mesmo diâmetro."""
@@ -275,6 +302,7 @@ def generate_drill_toolpath(operation: Any, doc: Any | None = None) -> dict[str,
             all_same = detect_same_diameter_holes(doc, first_diam)
             if all_same:
                 holes = all_same
+    holes = filter_excluded_holes(holes, (geometry or {}).get("holes_excluded"))
     selected = []
     for hole in holes:
         try:

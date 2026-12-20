@@ -1671,9 +1671,8 @@ def main_p1_live_selection_and_linking_visibility():
                 side_row = mini.contours_list.itemWidget(mini.contours_list.item(0))
                 assert "Contorno 1" in side_row.label.text()
                 side_combo = side_row.findChild(QtWidgets.QComboBox)
-                assert side_combo.currentIndex() == -1  # lado ainda não escolhido
-                assert not mini.add_contour_btn.isEnabled()
-                assert not mini.accept_btn.isEnabled()
+                # Lado já vem pré-setado em Dentro; o usuário só troca se quiser.
+                assert side_combo.currentData() == "inside", side_combo.currentIndex()
                 side_combo.setCurrentIndex(side_combo.findData("outside"))
                 app.processEvents()
                 assert adaptive_dialog._live_contour_groups[0]["side"] == "outside"
@@ -1704,8 +1703,8 @@ def main_p1_live_selection_and_linking_visibility():
                     ["Bloco", "Face2"],
                 ], adaptive_dialog._contour_refs()
                 assert adaptive_dialog._geometry["adaptive_contours"] == [
-                    {"refs": [["Bloco", "Face2"]], "side": "inside"},
-                ]
+                    {"refs": [["Bloco", "Face2"]], "side": "inside", "offset": 0.0},
+                ], adaptive_dialog._geometry["adaptive_contours"]
 
                 adaptive_dialog._on_avoid_select_clicked()
                 app.processEvents()
@@ -1720,9 +1719,8 @@ def main_p1_live_selection_and_linking_visibility():
                 assert avoid_mini.contours_list.count() == 1
                 avoid_row = avoid_mini.contours_list.itemWidget(avoid_mini.contours_list.item(0))
                 avoid_side = avoid_row.findChild(QtWidgets.QComboBox)
-                assert avoid_side.currentIndex() == -1  # lado (evitar dentro/fora) pendente
+                assert avoid_side.currentData() == "inside"  # pré-setado: Evitar dentro
                 assert "Evitar dentro" in avoid_side.itemText(avoid_side.findData("inside"))
-                assert not avoid_mini.add_contour_btn.isEnabled()
                 avoid_mini.contours_list.setCurrentRow(0)
                 assert avoid_mini.remove_contour_btn.isEnabled()
                 assert adaptive_sel.refs == ["Face3"], adaptive_sel.refs
@@ -1746,7 +1744,7 @@ def main_p1_live_selection_and_linking_visibility():
                     ["Bloco", "Face4"],
                 ], adaptive_dialog._extra_group_refs("check")
                 assert adaptive_dialog._geometry["check"]["groups"] == [
-                    {"refs": [["Bloco", "Face4"]], "side": "outside"},
+                    {"refs": [["Bloco", "Face4"]], "side": "outside", "offset": 0.0},
                 ], adaptive_dialog._geometry["check"]
                 from fcam.toolpath import check_refs_by_side
                 assert check_refs_by_side(adaptive_dialog._geometry) == ([], [["Bloco", "Face4"]])

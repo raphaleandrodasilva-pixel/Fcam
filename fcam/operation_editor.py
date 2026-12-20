@@ -235,12 +235,22 @@ class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadColle
                 pass
 
     def _run_dialog_unblocked(self, fn: Any) -> Any:
-        """Executa um seletor não modal sem fechar o painel (temporariamente não modal)."""
+        """Executa um seletor não modal sem fechar o painel (temporariamente não modal).
+
+        O editor some enquanto o usuário clica no 3D (não cobre o modelo) e volta
+        ao concluir/cancelar, como na seleção de geometria pela mini-barra.
+        """
         old_modality = self.windowModality()
         try:
             self.setWindowModality(QtCore.Qt.NonModal)
         except Exception:
             pass
+        was_visible = self.isVisible()
+        try:
+            if was_visible:
+                self.hide()
+        except Exception:
+            was_visible = False
         try:
             return fn()
         finally:
@@ -248,6 +258,11 @@ class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadColle
                 self.setWindowModality(old_modality)
             except Exception:
                 pass
+            if was_visible:
+                try:
+                    self.show()
+                except Exception:
+                    pass
             try:
                 self.raise_()
                 self.activateWindow()
@@ -532,27 +547,9 @@ class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadColle
             self._on_changed()
             return
         if kind == "mill_drill":
-            holes: list[dict[str, Any]] = []
-            try:
-                holes = detect_holes(self._doc, refs)
-            except Exception as exc:
-                self._set_status(f"Não foi possível detectar furos: {exc}", "warn")
-            same = bool(self.same_diameter_check.isChecked())
-            if same and holes:
-                try:
-                    diameter = float(holes[0].get("diameter", 0.0))
-                    all_same = detect_same_diameter_holes(self._doc, diameter)
-                    if all_same:
-                        holes = all_same
-                except Exception:
-                    pass
-            self._geometry = {
-                "holes_source": {"refs": [list(r) for r in refs]},
-                "holes": holes,
-                "diameter_min": float(self.diameter_min_spin.value()),
-                "diameter_max": float(self.diameter_max_spin.value()),
-                "same_diameter": same,
-            }
+            self._geometry = self._build_drill_geometry([list(r) for r in refs])
+            holes = self._geometry.get("holes") or []
+            same = bool(self._geometry.get("same_diameter"))
             self.tabs.setCurrentIndex(1)
             self._refresh_geometry_list()
             self._on_changed()
@@ -560,7 +557,7 @@ class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadColle
                 extra = " (mesmo diâmetro)" if same else ""
                 self._set_status(
                     f"{len(holes)} furo(s) detectado(s) em {len(refs)} referência(s){extra}. "
-                    "Ajuste o filtro de diâmetro se precisar e salve para gerar a furação.",
+                    "Ajuste o filtro de diâmetro se precisar e clique em Calcular trajetória.",
                     "info",
                 )
             else:
@@ -592,7 +589,7 @@ class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadColle
         else:
             self._set_status(
                 f"{len(expanded)} elemento(s) selecionado(s) para {operations.op_type_label(kind)}. "
-                "Clique em Criar/Salvar para gerar a trajetória.",
+                "Clique em Calcular trajetória para gerar o caminho.",
                 "info",
             )
 
@@ -823,6 +820,11 @@ class OperationDialog(BasicTabsMixin, PassesTabMixin, LinkingTabMixin, LoadColle
     # ------------------------------------------------------------ ilustração
     def done(self, result: int) -> None:
         self._unhook_illustration()
+        try:
+            viewport_preview.clear_boundary_highlight(self._doc)
+            viewport_preview.clear_point_markers(self._doc)
+        except Exception:
+            pass
         super().done(result)
 
     def _unhook_illustration(self) -> None:

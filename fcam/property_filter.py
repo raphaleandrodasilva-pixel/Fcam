@@ -1,4 +1,7 @@
-"""Painel de propriedades só para elementos do CAM na bancada FCam.
+"""Painel de propriedades do FreeCAD escondido na bancada FCam.
+
+(Histórico: antes aparecia só para elementos do CAM; agora toda edição é
+feita nos diálogos do FCam.)
 
 Na bancada FCam, clicar na peça (Body, Pocket, Pad…) enchia o painel de
 propriedades com dados do Part Design: poluição visual para quem está
@@ -66,8 +69,10 @@ def _selection_is_fcam() -> bool:
 
 
 def refresh() -> None:
+    # Na bancada FCam a edição é feita nos diálogos do FCam: o painel de
+    # propriedades do FreeCAD fica sempre escondido (volta ao sair da bancada).
     if _STATE["active"]:
-        _set_visible(_selection_is_fcam())
+        _set_visible(False)
 
 
 class _Observer:
@@ -108,11 +113,21 @@ def activate() -> None:
         deactivate()
         return
     import FreeCADGui as Gui
+    # Observador de uma versão anterior do módulo (recarregar o FCam) ainda
+    # registrado: remove, senão a regra antiga continua mostrando o painel.
+    old = getattr(Gui, "_fcam_property_observer", None)
+    if old is not None and old is not _STATE["observer"]:
+        try:
+            Gui.Selection.removeObserver(old)
+        except Exception:
+            pass
+        Gui._fcam_property_observer = None
     if _STATE["observer"] is None:
         obs = _Observer()
         try:
             Gui.Selection.addObserver(obs)
             _STATE["observer"] = obs
+            Gui._fcam_property_observer = obs
         except Exception:
             return
     _STATE["active"] = True
@@ -130,4 +145,9 @@ def deactivate() -> None:
             pass
     _STATE["observer"] = None
     _STATE["active"] = False
+    try:
+        import FreeCADGui as Gui
+        Gui._fcam_property_observer = None
+    except Exception:
+        pass
     _set_visible(True)

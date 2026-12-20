@@ -875,6 +875,79 @@ def _keep_only_fcam_actions(menu: Any) -> None:
     QtCore.QTimer.singleShot(0, prune)
 
 
+def _fcam_context_target(obj: Any) -> Any:
+    """Objeto FCam cujo menu deve abrir (sobe da prévia/fronteira para a operação)."""
+    seen = 0
+    while obj is not None and seen < 4:
+        proxy = getattr(getattr(obj, "ViewObject", None), "Proxy", None)
+        if (proxy is not None and hasattr(proxy, "setupContextMenu")
+                and str(type(proxy).__module__).startswith("fcam")
+                and not str(getattr(getattr(obj, "Proxy", None), "Type", "")).startswith("Fcam::BoundaryItem")):
+            return obj
+        parents = [o for o in getattr(obj, "InList", []) or [] if _is_operation(o)]
+        if not parents:
+            parents = list(getattr(obj, "InList", []) or [])
+        obj = parents[0] if parents else None
+        seen += 1
+    return None
+
+
+def view_context_menu(recipient: str) -> None:
+    """Botão direito na área gráfica: troca o menu padrão pelo menu FCam do
+    objeto selecionado (o mesmo da árvore). Sem objeto FCam selecionado, o
+    menu do FreeCAD fica como está."""
+    if str(recipient) != "View":
+        return
+    try:
+        import FreeCADGui as Gui  # type: ignore
+        sel = list(Gui.Selection.getSelection() or [])
+    except Exception:
+        return
+    target = None
+    for obj in sel:
+        target = _fcam_context_target(obj)
+        if target is not None:
+            break
+    if target is None:
+        return
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+    except ImportError:  # pragma: no cover
+        from PySide2 import QtCore, QtGui, QtWidgets  # type: ignore
+    name = target.Name
+    doc = target.Document
+
+    def fill(attempt: int = 0) -> None:
+        popup = QtWidgets.QApplication.activePopupWidget()
+        if not isinstance(popup, QtWidgets.QMenu):
+            if attempt < 10:
+                QtCore.QTimer.singleShot(10, lambda: fill(attempt + 1))
+            return
+        obj = doc.getObject(name) if doc is not None else None
+        vobj = getattr(obj, "ViewObject", None)
+        proxy = getattr(vobj, "Proxy", None)
+        if proxy is None:
+            return
+        try:
+            for action in list(popup.actions()):
+                popup.removeAction(action)
+            proxy.setupContextMenu(vobj, popup)
+            if not popup.actions():
+                return
+            popup.adjustSize()
+            pos = QtGui.QCursor.pos()
+            screen = QtGui.QGuiApplication.screenAt(pos) or popup.screen()
+            area = screen.availableGeometry()
+            size = popup.sizeHint()
+            x = min(max(pos.x(), area.left()), area.right() - size.width())
+            y = pos.y() if pos.y() + size.height() <= area.bottom() else pos.y() - size.height()
+            popup.move(x, max(area.top(), y))
+        except Exception:
+            pass
+
+    QtCore.QTimer.singleShot(0, fill)
+
+
 class _BaseViewProvider:
     _default_icon = "fcam_operation"
 
@@ -980,9 +1053,10 @@ class FcamJobViewProvider(_BaseViewProvider):
             tools_group = getattr(o, "ToolsGroup", None)
             if tools_group is not None:
                 owned.add(tools_group.Name)
-            preview_group = getattr(o, "PreviewGroup", None)
-            if preview_group is not None:
-                owned.add(preview_group.Name)
+            for _attr in ("PreviewGroup", "BoundaryGroup"):
+                preview_group = getattr(o, _attr, None)
+                if preview_group is not None:
+                    owned.add(preview_group.Name)
             if hasattr(o, "StockLength") and hasattr(o, "StockType"):
                 setups.append(o)
                 wcs = getattr(o, "WCSObject", None)
@@ -1402,20 +1476,16 @@ class FcamSetupViewProvider(_BaseViewProvider):
         return None
 
     def canDropObjects(self, *_args: Any) -> bool:
-        return True
+        # Soltar no Setup: o FreeCAD barra com "Dependency loop" (a operação
+        # depende do Setup) antes de chamar o FCam. Para ir ao começo, solte na
+        # metade de cima da primeira operação ou use "Mover para o início".
+        return False
 
-    def canDropObject(self, *args: Any) -> bool:
-        return _can_reorder_drop(self.Object, _dragged_operation_from_args(args))
+    def canDropObject(self, *_args: Any) -> bool:
+        return False
 
-    def canDropObjectEx(self, *args: Any) -> bool:
-        return _can_reorder_drop(self.Object, _dragged_operation_from_args(args))
-
-    def dropObject(self, *args: Any) -> None:
-        _drop_operation_onto(self.Object, args)
-
-    def dropObjectEx(self, *args: Any) -> str:
-        _drop_operation_onto(self.Object, args)
-        return ""
+    def canDropObjectEx(self, *_args: Any) -> bool:
+        return False
 
     def claimChildren(self) -> list[Any]:
         children: list[Any] = []
@@ -1589,8 +1659,14 @@ class FcamOperationViewProvider(_BaseViewProvider):
         return text
 
     def claimChildren(self) -> list[Any]:
-        preview = getattr(self.Object, "PreviewGroup", None) if self.Object is not None else None
-        return [preview] if preview is not None else []
+        if self.Object is None:
+            return []
+        out = []
+        for attr in ("PreviewGroup", "BoundaryGroup"):
+            child = getattr(self.Object, attr, None)
+            if child is not None:
+                out.append(child)
+        return out
 
     # Reordenar o programa arrastando uma operação sobre outra.
     def canDropObjects(self, *_args: Any) -> bool:
@@ -1656,6 +1732,11 @@ class FcamOperationViewProvider(_BaseViewProvider):
             if obj is not None:
                 from . import viewport as _vp
                 _vp.clear_toolpath(obj)
+                try:
+                    from .boundary_items import remove_boundary_folder
+                    remove_boundary_folder(obj)
+                except Exception:
+                    pass
                 doc = getattr(obj, "Document", None)
                 if doc is not None:
                     _vp.schedule_orphan_preview_cleanup(doc)
@@ -1899,7 +1980,7 @@ class FcamOperationViewProvider(_BaseViewProvider):
         if self.Object is None:
             return False
         try:
-            regenerate_operation(self.Object)
+            regenerate_with_progress(self.Object)
             return True
         except Exception as exc:
             try:
@@ -1996,10 +2077,11 @@ def owned_objects(container: Any) -> list[Any]:
                     out.append(extra)
                     _group_descendants(extra, out)
     for o in list(out):
-        pg = getattr(o, "PreviewGroup", None) if _is_operation(o) else None
-        if pg is not None and pg not in out:
-            out.append(pg)
-            _group_descendants(pg, out)
+        for _attr in ("PreviewGroup", "BoundaryGroup"):
+            pg = getattr(o, _attr, None) if _is_operation(o) else None
+            if pg is not None and pg not in out:
+                out.append(pg)
+                _group_descendants(pg, out)
     return out
 
 
@@ -2760,22 +2842,33 @@ def move_operation_relative(operation: Any, target: Any, *, after: bool = False)
         dst_parent.Group = dst_group
     except Exception:
         return False
-    try:
-        for obj in (src_parent, dst_parent, setup, job):
-            if obj is not None:
-                obj.touch()
-        refresh_setup_tree(setup)
-        doc.recompute()
-        for obj in list(getattr(doc, "Objects", []) or []):
-            vo = getattr(obj, "ViewObject", None)
-            if vo is not None:
-                try:
-                    vo.update()
-                except Exception:
-                    pass
-    except Exception:
-        pass
+    # Só a árvore precisa reler a ordem: sem recompute (no documento com ciclo de
+    # dependência ele falhava) e sem atualizar os demais objetos (isso abria a
+    # árvore do modelo/Body sozinha).
+    _bump_tree_order(setup, src_parent, dst_parent)
     return True
+
+
+def _bump_tree_order(*objs: Any) -> None:
+    """Faz a árvore reler os filhos (nova ordem) sem recompute.
+
+    A árvore do FreeCAD relê ``claimChildren`` quando uma propriedade do objeto
+    muda; ``touch()`` não basta. Usa uma propriedade escondida do tipo Output
+    (não marca o documento para recompute)."""
+    for obj in dict.fromkeys(o for o in objs if o is not None):
+        try:
+            if not hasattr(obj, "TreeOrder"):
+                obj.addProperty("App::PropertyInteger", "TreeOrder", "Fcam", "Revisão da ordem na árvore")
+                try:
+                    obj.setPropertyStatus("TreeOrder", ["Hidden", "Output"])
+                except Exception:
+                    obj.setEditorMode("TreeOrder", 2)
+            obj.TreeOrder = int(getattr(obj, "TreeOrder", 0) or 0) + 1
+        except Exception:
+            try:
+                obj.touch()
+            except Exception:
+                pass
 
 
 def move_operation_to_program_edge(operation: Any, *, to_end: bool = False) -> bool:
@@ -2963,6 +3056,11 @@ def delete_operation(operation: Any) -> bool:
         from . import viewport as viewport_preview
 
         viewport_preview.clear_toolpath(operation)
+        try:
+            from .boundary_items import remove_boundary_folder
+            remove_boundary_folder(operation)
+        except Exception:
+            pass
     except Exception:
         pass
     setup = getattr(operation, "Setup", None)
@@ -3151,6 +3249,68 @@ def run_auto_update(doc_name: str) -> dict[str, Any] | None:
                            + "\n".join(lines)
                            + "\n\nAbra cada operação (duplo clique) e selecione de novo a geometria. "
                            "As demais operações foram recalculadas.")
+        except Exception:
+            pass
+    return result
+
+
+def regenerate_with_progress(operation: Any) -> dict[str, Any] | None:
+    """Regenera a operação com barra de progresso e Cancelar (sem "não responde").
+
+    O progresso vem dos geradores (report_progress/tick), que também processam
+    eventos da interface; Cancelar interrompe a geração.
+    """
+    from . import toolpath as _tp
+    try:
+        from PySide6 import QtCore, QtWidgets  # type: ignore
+    except Exception:
+        try:
+            from PySide2 import QtCore, QtWidgets  # type: ignore
+        except Exception:
+            return regenerate_operation(operation)
+    if QtWidgets.QApplication.instance() is None:
+        return regenerate_operation(operation)
+    label = str(getattr(operation, "Label", "") or getattr(operation, "Name", ""))
+    try:
+        import FreeCADGui as Gui
+        parent = Gui.getMainWindow()
+    except Exception:
+        parent = None
+    dlg = QtWidgets.QProgressDialog(f"Calculando a trajetória de {label}…", "Cancelar", 0, 100, parent)
+    dlg.setWindowTitle("FCam — regenerar trajetória")
+    dlg.setWindowModality(QtCore.Qt.WindowModal)
+    dlg.setMinimumDuration(0)
+    dlg.setAutoClose(False)
+    dlg.setAutoReset(False)
+    dlg.setValue(0)
+    dlg.show()
+    QtWidgets.QApplication.processEvents()
+
+    def gen_progress(percent: int = 0, msg: str = "") -> None:
+        dlg.setValue(max(0, min(99, int(percent))))
+        if msg:
+            dlg.setLabelText(f"{label}: {msg}")
+        QtWidgets.QApplication.processEvents()
+        if dlg.wasCanceled():
+            raise _tp.GenerationCancelled("Geração cancelada.")
+
+    _tp.set_progress_callback(gen_progress)
+    try:
+        result = regenerate_operation(operation)
+    except _tp.GenerationCancelled:
+        result = {"ok": False, "cancelled": True, "error": "Geração cancelada."}
+    finally:
+        _tp.set_progress_callback(None)
+        dlg.close()
+    if isinstance(result, dict) and not result.get("ok"):
+        try:
+            from . import ui_messages as _uimsg
+            if result.get("cancelled"):
+                _uimsg.information(None, "Geração cancelada",
+                                   f"A trajetória de {label} não foi recalculada.")
+            else:
+                _uimsg.warning(None, "A trajetória não foi gerada",
+                               f"{label}: {result.get('error', 'Falha ao gerar a trajetória.')}")
         except Exception:
             pass
     return result

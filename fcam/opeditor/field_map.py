@@ -106,6 +106,7 @@ FIELD_WIDGETS: dict[str, str] = {
     "passes.pocket_corner_radius": "pocket_corner_radius_spin",
     "passes.pocket_pattern": "pocket_pattern_combo",
     "passes.pocket_start": "pocket_start_combo",
+    "passes.rough_pattern": "rough_pattern_combo",
     "passes.pre_drill_depth": "pre_drill_depth_spin",
     "passes.pre_drill_entry": "pre_drill_entry_check",
     "passes.radial_rough_passes": "radial_rough_passes_spin",

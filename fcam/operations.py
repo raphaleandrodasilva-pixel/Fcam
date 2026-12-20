@@ -23,7 +23,7 @@ OP_TYPES: dict[str, dict[str, str]] = {
     "mill_adaptive": {"label": "Adaptive 2D", "icon": "mill_adaptive", "family": "milling"},
     "mill_3d_parallel": {"label": "Paralelo 3D", "icon": "mill_3d_parallel", "family": "milling"},
     "mill_3d_waterline": {"label": "Contorno 3D (waterline)", "icon": "mill_3d_waterline", "family": "milling"},
-    "mill_3d_roughing": {"label": "Desbaste 3D por níveis", "icon": "mill_3d_roughing", "family": "milling"},
+    "mill_3d_roughing": {"label": "Cavidade 3D", "icon": "mill_3d_roughing", "family": "milling"},
     "mill_3d_horizontal": {"label": "Horizontal 3D", "icon": "mill_3d_horizontal", "family": "milling"},
     "mill_3d_scallop": {"label": "Scallop 3D", "icon": "mill_3d_scallop", "family": "milling"},
     "mill_3d_pencil": {"label": "Pencil 3D", "icon": "mill_3d_pencil", "family": "milling"},
@@ -33,7 +33,7 @@ OP_TYPES: dict[str, dict[str, str]] = {
     "mill_3d_radial": {"label": "Radial 3D", "icon": "mill_3d_horizontal", "family": "milling"},
     "mill_3d_ramp": {"label": "Rampa 3D", "icon": "mill_3d_waterline", "family": "milling"},
     "mill_3d_project": {"label": "Projeção 3D", "icon": "mill_3d_pencil", "family": "milling"},
-    "mill_3d_pocket": {"label": "Cavidade 3D", "icon": "mill_3d_roughing", "family": "milling"},
+    "mill_3d_pocket": {"label": "Cavidade 3D (antiga)", "icon": "mill_3d_roughing", "family": "milling"},
     # Torneamento
     "lathe_face": {"label": "Facear (torno)", "icon": "lathe_face", "family": "turning"},
     "lathe_profile": {"label": "Perfil externo", "icon": "lathe_profile", "family": "turning"},

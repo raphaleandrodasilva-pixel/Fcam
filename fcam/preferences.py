@@ -23,14 +23,16 @@ BOOL_PREFS: dict[str, tuple[bool, str, str]] = {
                               "No modo overlay o FreeCAD mostra o painel de baixo junto com o painel de tarefas."),
     "VerifySelectableTool": (True, "Verificar posição: ferramenta selecionável (medir) e ímã de arestas",
                              "A ferramenta vira sólidos temporários no documento para medir com o Measure."),
-    "CamOnlyProperties": (True, "Painel de propriedades só para elementos do CAM",
-                          "Na bancada FCam, clicar na peça não mostra as propriedades do Part Design; "
-                          "o painel aparece ao selecionar trabalho, setup, ferramenta, operação ou caminho."),
+    "CamOnlyProperties": (True, "Esconder o painel de propriedades na bancada FCam",
+                          "Na bancada FCam a edição é feita nos diálogos do FCam; o painel de propriedades "
+                          "do FreeCAD volta ao trocar de bancada."),
     "AdaptiveFast": (True, "Adaptive rápido (tolerância mínima 0,05 mm no motor)",
                      "Desligado usa a tolerância da operação sem limite: mais preciso e bem mais lento."),
     "AutoRegenerate": (True, "Regenerar operações ao editar o modelo",
                        "Ao alterar a peça, refaz os links das faces/arestas e recalcula as operações. "
                        "Links perdidos são listados para reselecionar."),
+    "ShowToolpathBoundary": (False, "Mostrar a fronteira (contorno rosa) junto com o caminho",
+                             "Desenha no 3D o contorno da área usinada calculada pela operação."),
     "CollisionToolModel": (True, "Novas operações: colisão com a ferramenta modelada",
                            "Desligado, novas operações checam colisão só pelo diâmetro (sem haste/suporte)."),
 }

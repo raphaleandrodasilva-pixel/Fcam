@@ -130,6 +130,15 @@ class FcamWorkbench(Workbench):
 
         ribbon.hide_ribbon()
 
+    def ContextMenu(self, recipient):
+        # Área gráfica (3D): com objeto FCam selecionado, usa o mesmo menu da árvore.
+        try:
+            from fcam import document
+
+            document.view_context_menu(recipient)
+        except Exception:
+            pass
+
     def GetClassName(self):
         return "Gui::PythonWorkbench"
 

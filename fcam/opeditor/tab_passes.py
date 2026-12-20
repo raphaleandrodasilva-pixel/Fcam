@@ -39,6 +39,15 @@ class PassesTabMixin:
         self.pocket_pattern_combo.currentIndexChanged.connect(
             lambda *_a: (None if self._loading else self._update_kind_visibility())
         )
+        self.rough_pattern_combo = self._combo(op.ROUGH_3D_PATTERNS)
+        self.rough_pattern_combo.setToolTip(
+            "Padrão de cada nível: adaptativo (carga constante), offsets concêntricos/espiral, "
+            "zigue-zague (vai-e-volta) ou paralelo (um sentido). Varredura termina com contorno nas paredes."
+        )
+        form.addRow("Padrão da cavidade", self.rough_pattern_combo)
+        self.rough_pattern_combo.currentIndexChanged.connect(
+            lambda *_a: (None if self._loading else self._update_kind_visibility())
+        )
         self.pocket_start_combo = self._combo(op.POCKET_STARTS)
         self.pocket_start_combo.setToolTip(
             "Ordem dos laços concêntricos: começar junto às paredes e ir para o centro, "

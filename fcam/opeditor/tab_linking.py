@@ -69,12 +69,13 @@ class LinkingTabMixin:
                 f"Coordenada {axis.upper()} do ponto de {qualifier} no WCS (mm)"
             )
             spins[axis] = spin
+            spin.valueChanged.connect(lambda *_a: None if self._loading else self._refresh_point_markers())
             form.addRow(f"{axis.upper()} do ponto de {qualifier} (WCS)", spin)
 
         pick_row = QtWidgets.QHBoxLayout()
         pick_row.setSpacing(8)
-        pick_btn = QtWidgets.QPushButton("Escolher no 3D…")
-        pick_btn.setIcon(QtGui.QIcon(icon_path("select")))
+        pick_btn = QtWidgets.QPushButton("Marcar no modelo…")
+        pick_btn.setIcon(QtGui.QIcon(icon_path("pick_point")))
         pick_btn.setToolTip(
             f"Clique no modelo ou em qualquer lugar do 3D (fora do bloco vale o plano do topo do bruto) "
             f"para preencher X, Y e Z do ponto de {qualifier} (WCS)."
@@ -116,6 +117,50 @@ class LinkingTabMixin:
         self._refresh_point_widget(which)
         return box
 
+    def _refresh_point_markers(self) -> None:
+        """Marca no 3D os pontos de entrada/saída (pré-furo) que não estão em automático."""
+        try:
+            from .. import viewport as _vp
+        except Exception:
+            return
+        doc = getattr(self, "_doc", None)
+        if doc is None or getattr(self, "_gui", None) is None or not hasattr(self, "_point_widgets"):
+            return
+        try:
+            ctx = self._stock_context()
+            ox, oy, oz = (float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0)),
+                          float(ctx.get("origin_z", 0.0)))
+            try:
+                radius = float(self._get_tool_data().get("diameter", 6.0) or 6.0) / 2.0
+            except Exception:
+                radius = 3.0
+            pts = []
+            exit_block = getattr(self, "_exit_point_block", None)
+            for which in ("entry", "exit"):
+                w = self._point_widgets.get(which)
+                if w is None or str(w["mode"].currentData() or "auto") == "auto":
+                    continue
+                if which == "exit" and exit_block is not None and not exit_block.isVisible():
+                    continue
+                pts.append(((float(w["x"].value()) + ox, float(w["y"].value()) + oy,
+                             float(w["z"].value()) + oz), radius, which))
+            _vp.show_point_markers(doc, pts)
+        except Exception:
+            pass
+
+    def _preview_picked_point(self, which: str, res: dict[str, Any]) -> None:
+        """Durante "Marcar no modelo…": a marca segue cada clique, antes de concluir."""
+        try:
+            from .. import viewport as _vp
+            try:
+                radius = float(self._get_tool_data().get("diameter", 6.0) or 6.0) / 2.0
+            except Exception:
+                radius = 3.0
+            _vp.show_point_markers(self._doc, [((float(res["x"]), float(res["y"]), float(res["z"])),
+                                                radius, which)])
+        except Exception:
+            pass
+
     def _refresh_point_widget(self, which: str) -> None:
         widgets = self._point_widgets.get(which)
         if widgets is None:
@@ -135,8 +180,9 @@ class LinkingTabMixin:
             label = info.get("label") or f"{info['ref'][0]} · {info['ref'][1]}"
             widgets["label"].setText(f"Ponto escolhido: {label}")
         else:
-            widgets["label"].setText("Clique em “Escolher no 3D…”.")
+            widgets["label"].setText("Clique em “Marcar no modelo…”.")
         widgets["pick"].setEnabled(mode != "auto" or not info)
+        self._refresh_point_markers()
 
     def _on_point_mode_changed(self, which: str) -> None:
         if self._loading:
@@ -195,6 +241,7 @@ class LinkingTabMixin:
             hint="Clique no modelo ou em qualquer lugar do 3D (fora do modelo o ponto fica no plano do topo do "
                  "bruto); o ponto é convertido para o WCS. Depois conclua.",
             plane_z=self._entry_plane_z(),
+            on_point_changed=lambda r, w=which: self._preview_picked_point(w, r),
         ))
         self._apply_point_pick(which, res)
 

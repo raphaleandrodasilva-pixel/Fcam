@@ -16,7 +16,20 @@ from .common import (  # noqa: F401
     expand_chain_refs,
     resolve_chains,
     uses_boundary_list,
+    uses_side_contours,
 )
+
+
+def _side_group(g: dict[str, Any], keep_none: bool = False) -> dict[str, Any]:
+    """Cópia de um grupo de fronteira: refs, lado (dentro/fora) e offset adicional."""
+    side = g.get("side")
+    if side not in ("inside", "outside"):
+        side = None if keep_none and side is None else "inside"
+    try:
+        offset = float(g.get("offset", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        offset = 0.0
+    return {"refs": [list(r) for r in g.get("refs") or []], "side": side, "offset": offset}
 
 
 class LiveSelectionMixin:
@@ -93,6 +106,11 @@ class LiveSelectionMixin:
                     sides=[item.get("side") for item in self._live_contour_groups]
                     if with_sides else None,
                     on_side_changed=self._on_live_contour_side_changed if with_sides else None,
+                    offsets=[float(item.get("offset", 0.0) or 0.0) for item in self._live_contour_groups]
+                    if with_sides else None,
+                    on_offset_changed=self._on_live_contour_offset_changed if with_sides else None,
+                    empty_hint=("Seleção ativa: clique no 3D na face, sketch ou linhas do contorno."
+                                if getattr(self, "_live_armed", False) else None),
                     side_labels=CHECK_SIDE_LABELS if self._live_group == "check" else None,
                 )
                 self._update_live_buttons()
@@ -106,7 +124,7 @@ class LiveSelectionMixin:
         group = str(getattr(self, "_live_group", ""))
         if group == "check":
             return True  # evitar dentro / evitar fora
-        return uses_boundary_list(self._kind()) and group == "primary"
+        return uses_side_contours(self._kind()) and group == "primary"
 
     def _check_side_groups(self) -> list[dict[str, Any]]:
         """Geometrias a evitar com o lado (evitar dentro/fora), coerentes com as refs."""
@@ -124,8 +142,7 @@ class LiveSelectionMixin:
                      if isinstance(r, (list, tuple)) and len(r) == 2
                      and tuple(map(str, r)) in present and tuple(map(str, r)) not in used]
             if grefs:
-                side = str(item.get("side") or "inside")
-                groups.append({"refs": grefs, "side": side if side in ("inside", "outside") else "inside"})
+                groups.append(_side_group({**item, "refs": grefs}))
                 used.update(tuple(r) for r in grefs)
         remaining = [r for r in refs if tuple(r) not in used]
         for group in self._adaptive_contour_groups(remaining):
@@ -169,8 +186,7 @@ class LiveSelectionMixin:
                      and tuple(map(str, r)) in present and tuple(map(str, r)) not in used]
             if not grefs:
                 continue
-            side = str(item.get("side") or "inside")
-            groups.append({"refs": grefs, "side": side if side in ("inside", "outside") else "inside"})
+            groups.append(_side_group({**item, "refs": grefs}))
             used.update(tuple(r) for r in grefs)
         remaining = [r for r in refs if tuple(r) not in used]
         default = self._default_boundary_side()
@@ -182,7 +198,7 @@ class LiveSelectionMixin:
         """Grava ``adaptive_contours`` (refs + lado) a partir da geometria atual."""
         if not isinstance(self._geometry, dict):
             return
-        if not uses_boundary_list(self._kind()):
+        if not uses_side_contours(self._kind()):
             self._geometry.pop("adaptive_contours", None)
             return
         groups = self._adaptive_side_groups()
@@ -205,7 +221,14 @@ class LiveSelectionMixin:
             return
         self._live_contour_groups[int(index)]["side"] = side if side in ("inside", "outside") else "inside"
         self._apply_live_preview_refs(self._adaptive_live_refs(include_current=False))
+        if [list(r) for r in self._live_contour_groups[int(index)]["refs"]] == self._live_highlight_refs:
+            self._highlight_live_contour(int(index))
         self._update_live_buttons()
+
+    def _on_live_contour_offset_changed(self, index: int, value: float) -> None:
+        if not 0 <= int(index) < len(self._live_contour_groups):
+            return
+        self._live_contour_groups[int(index)]["offset"] = float(value)
 
     def _expand_adaptive_selection(self, refs: list[Any]) -> list[list[str]]:
         clean = [[str(r[0]), str(r[1])] for r in refs or []
@@ -306,7 +329,7 @@ class LiveSelectionMixin:
             self._geometry[group] = {"refs": effective, "auto": bool(auto and group == "wall_geometry")}
             if group == "check" and getattr(self, "_live_selecting", False) and self._live_multi_contour:
                 self._geometry[group]["groups"] = [
-                    {"refs": [list(r) for r in g["refs"]], "side": str(g.get("side") or "inside")}
+                    _side_group(g)
                     for g in self._live_contour_groups
                 ]
             self._refresh_geometry_list()
@@ -317,27 +340,8 @@ class LiveSelectionMixin:
             return
         kind = self._kind()
         if kind == "mill_drill":
-            holes: list[dict[str, Any]] = []
-            try:
-                holes = detect_holes(self._doc, clean)
-            except Exception:
-                holes = []
-            same = bool(getattr(self, "same_diameter_check", None) is not None and
-                        self.same_diameter_check.isChecked())
-            if same and holes:
-                try:
-                    all_same = detect_same_diameter_holes(self._doc, float(holes[0].get("diameter", 0.0)))
-                    if all_same:
-                        holes = all_same
-                except Exception:
-                    pass
-            self._geometry = {
-                "holes_source": {"refs": clean},
-                "holes": holes,
-                "diameter_min": float(self.diameter_min_spin.value()),
-                "diameter_max": float(self.diameter_max_spin.value()),
-                "same_diameter": same,
-            }
+            self._geometry = self._build_drill_geometry(clean)
+            holes = self._geometry.get("holes") or []
             self._refresh_geometry_list()
             self._update_geometry_info()
             self._on_changed()
@@ -357,7 +361,7 @@ class LiveSelectionMixin:
         if uses_boundary_list(kind) and self._live_group == "primary":
             if getattr(self, "_live_selecting", False) and self._live_multi_contour:
                 self._geometry["adaptive_contours"] = [
-                    {"refs": [list(r) for r in g["refs"]], "side": str(g.get("side") or "inside")}
+                    _side_group(g)
                     for g in self._live_contour_groups
                 ]
             self._normalize_adaptive_contours()
@@ -431,6 +435,16 @@ class LiveSelectionMixin:
             self._set_status(f"Não foi possível destacar a geometria selecionada: {exc}", "warn")
             return
         self._apply_live_preview_refs(self._adaptive_live_refs(include_current=False))
+        try:
+            from .. import viewport as _vp
+            side = self._live_contour_groups[int(index)].get("side")
+            tool_side = None
+            if side in ("inside", "outside"):
+                tool_side = (("outside" if side == "inside" else "inside")
+                             if self._live_group == "check" else side)
+            _vp.show_boundary_highlight(self._doc, refs, tool_side)
+        except Exception:
+            pass
 
     def _live_missing_side(self) -> int | None:
         """Índice do contorno que ainda não tem Dentro/Fora escolhido."""
@@ -458,7 +472,7 @@ class LiveSelectionMixin:
         self._live_armed = True
         noun = "a geometria" if self._live_group == "check" else "o contorno"
         self._set_status(f"Clique no 3D para escolher {noun} (face, contorno de sketch ou linhas do Draft).", "info")
-        self._update_live_buttons()
+        self._refresh_selection_mini_bar()
 
     def _update_live_buttons(self) -> None:
         mini = getattr(self, "_selection_mini", None)
@@ -496,9 +510,20 @@ class LiveSelectionMixin:
             if any(tuple(ref) in known for ref in group):
                 continue
             entry: dict[str, Any] = {"refs": group}
+            slot = getattr(self, "_live_replace_slot", None)
             if self._live_group_has_sides():
-                entry["side"] = None  # escolhido na linha antes do próximo
-            self._live_contour_groups.append(entry)
+                # Pré-definido: usinar = ferramenta dentro; evitar = ferramenta fora
+                # (evitar dentro). O usuário troca no combo da linha se quiser.
+                entry["side"] = "inside"
+                entry["offset"] = 0.0
+                if slot is not None:
+                    entry["side"] = slot[1].get("side") or "inside"
+                    entry["offset"] = float(slot[1].get("offset", 0.0) or 0.0)
+            if slot is not None:
+                self._live_contour_groups.insert(min(slot[0], len(self._live_contour_groups)), entry)
+                self._live_replace_slot = None
+            else:
+                self._live_contour_groups.append(entry)
             known.update(tuple(ref) for ref in group)
             added += 1
         self._live_highlight_refs = []
@@ -512,7 +537,7 @@ class LiveSelectionMixin:
         self._apply_live_preview_refs(self._adaptive_live_refs(include_current=False))
         self._refresh_selection_mini_bar()
         if added and self._live_group_has_sides():
-            self._set_status(f"Contorno {len(self._live_contour_groups)} adicionado: escolha Dentro ou Fora na linha.", "info")
+            self._set_status(f"Contorno {len(self._live_contour_groups)} adicionado (lado pré-definido; troque na linha se precisar).", "info")
         elif added:
             noun = "geometria(s)" if self._live_group == "check" else "contorno(s)"
             self._set_status(f"{added} {noun} adicionado(s). Use + Adicionar para outro ou conclua.", "info")
@@ -573,7 +598,7 @@ class LiveSelectionMixin:
             if self._live_group_has_sides():
                 source = self._check_side_groups() if self._live_group == "check" else self._adaptive_side_groups()
                 self._live_contour_groups = [
-                    {"refs": [list(r) for r in g["refs"]], "side": g["side"]}
+                    _side_group(g, keep_none=True)
                     for g in source
                 ]
             else:
@@ -593,6 +618,15 @@ class LiveSelectionMixin:
         self._live_backup_geometry = copy.deepcopy(self._live_backup_geometry)
         # Fluxo passo a passo: com lista, nada fica ativo até "+ Adicionar".
         self._live_armed = not self._live_multi_contour
+        # "Trocar geometria…" (duplo clique na lista): tira a fronteira da lista;
+        # a próxima adicionada entra no mesmo lugar com o mesmo lado/offset.
+        rep = getattr(self, "_live_replace_group_index", None)
+        self._live_replace_group_index = None
+        self._live_replace_slot = None
+        if rep is not None and self._live_multi_contour and 0 <= int(rep) < len(self._live_contour_groups):
+            old = self._live_contour_groups.pop(int(rep))
+            self._live_replace_slot = (int(rep), old)
+            # Combinado: a seleção só fica ativa ao apertar "+ Adicionar".
         self._live_selecting = True
         self._live_orig_modality = self.windowModality()
         try:
@@ -637,19 +671,32 @@ class LiveSelectionMixin:
         self._live_timer.start()
         self._poll_live_selection()
         self._refresh_selection_mini_bar()
+        if getattr(self, "_live_replace_slot", None) is not None:
+            noun = "a geometria" if self._live_group == "check" else "o contorno"
+            self._set_status(f"Trocar item {self._live_replace_slot[0] + 1}: aperte “+ Adicionar” e clique no 3D em {noun} novo.", "info")
 
     def _finish_live_selection(self, apply: bool = True) -> None:
         if not self._live_selecting:
             return
         self._live_timer.stop()
         self._live_selecting = False
+        try:
+            from .. import viewport as _vp
+            _vp.clear_boundary_highlight(self._doc)
+        except Exception:
+            pass
         multi_contour = self._live_multi_contour
         self._live_contour_groups_done = None
+        slot = getattr(self, "_live_replace_slot", None)
+        self._live_replace_slot = None
+        if multi_contour and slot is not None:
+            # Concluiu sem escolher a nova geometria: a antiga volta ao lugar.
+            self._live_contour_groups.insert(min(slot[0], len(self._live_contour_groups)), slot[1])
         if multi_contour:
             refs = self._adaptive_live_refs()
             if self._live_group_has_sides():
                 done = [
-                    {"refs": [list(r) for r in g["refs"]], "side": str(g.get("side") or "inside")}
+                    _side_group(g)
                     for g in self._live_contour_groups
                 ]
                 # Seleção pendente (não guardada com +) entra com o lado padrão.
@@ -686,6 +733,24 @@ class LiveSelectionMixin:
                 self.setGeometry(self._live_orig_geometry)
             except Exception:
                 pass
+        drill_backup = getattr(self, "_drill_replace_backup", None)
+        self._drill_replace_backup = None
+        if drill_backup is not None and apply and self._kind() == "mill_drill":
+            # Trocar furo: se nenhum furo novo entrou, o antigo volta.
+            from ..toolpath import hole_key
+            try:
+                before = {hole_key(h) for h in drill_backup.get("holes") or []}
+                fresh = self._build_drill_geometry([list(r) for r in refs]) if refs else {"holes": []}
+                if not any(hole_key(h) not in before for h in fresh.get("holes") or []):
+                    self._geometry = drill_backup
+                    self._refresh_geometry_list()
+                    self._update_geometry_info()
+                    self._on_changed()
+                    self._set_status("Nenhum furo novo escolhido; furo anterior mantido.", "info")
+                    refs = []
+                    apply = None
+            except Exception:
+                pass
         if apply and refs:
             if group in EXTRA_GEOMETRY_GROUPS:
                 self._select_target = group
@@ -709,6 +774,8 @@ class LiveSelectionMixin:
                     self._geometry["adaptive_contours"] = live_groups
                 self._normalize_adaptive_contours()
                 self._refresh_geometry_list()
+        elif apply is None:
+            pass
         elif not apply:
             self._geometry = copy.deepcopy(self._live_backup_geometry or self._geometry)
             self._refresh_geometry_list()

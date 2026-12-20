@@ -46,6 +46,45 @@ def check_refs_by_side(geometry: Any) -> tuple[list[list[str]], list[list[str]]]
     return inside, outside
 
 
+def check_loops_with_offset(doc: Any, geometry: Any, ctx: dict[str, float]
+                            ) -> tuple[list[tuple[list[tuple[float, float]], float]],
+                                       list[tuple[list[tuple[float, float]], float]]]:
+    """Laços das geometrias a evitar com o offset adicional de cada grupo.
+
+    Retorna (evitar dentro, evitar fora) como listas de (laço, offset).
+    Grupos com offsets diferentes são resolvidos separadamente.
+    """
+    inside_refs, outside_refs = check_refs_by_side(geometry)
+    if not inside_refs and not outside_refs:
+        return [], []
+    block = geometry.get("check") if isinstance(geometry, dict) else None
+    groups = block.get("groups") if isinstance(block, dict) else None
+    extra_of: dict[tuple[str, str], float] = {}
+    for item in groups if isinstance(groups, list) else []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            extra = float(item.get("offset", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            extra = 0.0
+        for r in item.get("refs") or []:
+            if isinstance(r, (list, tuple)) and len(r) == 2:
+                extra_of[(str(r[0]), str(r[1]))] = extra
+
+    def resolve(refs: list[list[str]]) -> list[tuple[list[tuple[float, float]], float]]:
+        buckets: dict[float, list[list[str]]] = {}
+        for r in refs:
+            buckets.setdefault(round(extra_of.get((str(r[0]), str(r[1])), 0.0), 6), []).append(r)
+        out: list[tuple[list[tuple[float, float]], float]] = []
+        for extra, brefs in buckets.items():
+            regs = resolve_feature_regions(doc, brefs, ctx)
+            out.extend((lp, extra) for lp in regs.get("loops", []) or [])
+        return out
+
+    return (resolve(inside_refs) if inside_refs else [],
+            resolve(outside_refs) if outside_refs else [])
+
+
 def _move_mask_checker(operation: Any, doc: Any) -> Any:
     """Função ``ok(x, y)`` (XY no WCS) para Check/Avoid, Trim e Cut Area, ou None
     se a operação não tem nenhuma dessas geometrias."""
@@ -71,20 +110,20 @@ def _move_mask_checker(operation: Any, doc: Any) -> Any:
     wall_stock = max(0.0, float(params.get("passes", {}).get("wall_stock", 0.0) or 0.0))
     trim_regs = resolve_feature_regions(doc, trim_refs, ctx) if trim_refs else {}
     cut_regs = resolve_feature_regions(doc, cut_refs, ctx) if cut_refs else {}
-    check_regs = resolve_feature_regions(doc, check_refs, ctx) if check_refs else {}
-    keep_in_regs = resolve_feature_regions(doc, keep_in_refs, ctx) if keep_in_refs else {}
+    check_loops, keep_in_loops = check_loops_with_offset(doc, geom, ctx)
     allowed_sets: list[list[list[tuple[float, float]]]] = []
-    if keep_in_regs.get("loops"):
-        # "Evitar fora": a ferramenta (com sobremetal) precisa ficar dentro do contorno.
-        allowed_sets.append([_offset_loop_safe(lp, -(tool_radius + wall_stock)) for lp in keep_in_regs["loops"]])
+    if keep_in_loops:
+        # "Evitar fora": a ferramenta (com sobremetal e offset adicional) fica dentro do contorno.
+        allowed_sets.append([_offset_loop_safe(lp, -(tool_radius + wall_stock + extra))
+                             for lp, extra in keep_in_loops])
     if trim_regs.get("outer"):
         # o centro da ferramenta precisa caber dentro do limite (recuo pelo raio)
         allowed_sets.append([_offset_loop_safe(lp, -tool_radius) for lp in trim_regs["outer"]])
     if cut_regs.get("outer"):
         allowed_sets.append([_offset_loop_safe(lp, -tool_radius) for lp in cut_regs["outer"]])
     avoid: list[list[tuple[float, float]]] = []
-    for lp in check_regs.get("loops", []):
-        avoid.append(_offset_loop_safe(lp, tool_radius + wall_stock))
+    for lp, extra in check_loops:
+        avoid.append(_offset_loop_safe(lp, tool_radius + wall_stock + extra))
     for lp in trim_regs.get("islands", []):
         avoid.append(_offset_loop_safe(lp, tool_radius + wall_stock))
 

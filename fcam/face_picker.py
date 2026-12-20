@@ -166,8 +166,10 @@ class PointPickBar(FacePickBar):
     def __init__(self, doc: Any, parent: QtWidgets.QWidget | None = None,
                  freecad_gui: Any | None = None, title: str = "Selecionar ponto",
                  hint: str = "Clique em um ponto do modelo no viewport e depois em Concluir seleção.",
-                 plane_z: float | None = None):
+                 plane_z: float | None = None, on_point_changed: Any | None = None):
         self._plane_z = plane_z
+        self._on_point_changed = on_point_changed
+        self._last_key: Any = None
         self._free_point: dict[str, Any] | None = None
         self._coin_view: Any = None
         self._coin_cb: Any = None
@@ -260,6 +262,15 @@ class PointPickBar(FacePickBar):
         res = self.selected_point()
         self.done_btn.setEnabled(res is not None)
         self.info_label.setText(res["label"] if res else "Nenhum ponto selecionado")
+        # Prévia ao vivo: avisa quem chamou a cada ponto novo (marca no 3D).
+        key = (round(res["x"], 4), round(res["y"], 4), round(res["z"], 4)) if res else None
+        if key != self._last_key:
+            self._last_key = key
+            if self._on_point_changed is not None and res is not None:
+                try:
+                    self._on_point_changed(res)
+                except Exception:
+                    pass
 
     def _accept_if_face(self) -> None:
         res = self.selected_point()
@@ -270,8 +281,11 @@ class PointPickBar(FacePickBar):
 
 def pick_point_nonmodal(doc: Any, freecad_gui: Any, parent: QtWidgets.QWidget | None = None,
                         title: str = "Selecionar ponto", hint: str | None = None,
-                        plane_z: float | None = None) -> dict[str, Any] | None:
-    """Abre a barra e espera um ponto clicado no modelo. None = cancelado."""
+                        plane_z: float | None = None,
+                        on_point_changed: Any | None = None) -> dict[str, Any] | None:
+    """Abre a barra e espera um ponto clicado no modelo. None = cancelado.
+
+    ``on_point_changed(res)`` é chamado a cada ponto novo (prévia ao vivo)."""
     if freecad_gui is None or not hasattr(freecad_gui, "getMainWindow"):
         return None
     kwargs: dict[str, Any] = {"parent": None, "freecad_gui": freecad_gui, "title": title}
@@ -279,6 +293,8 @@ def pick_point_nonmodal(doc: Any, freecad_gui: Any, parent: QtWidgets.QWidget | 
         kwargs["hint"] = hint
     if plane_z is not None:
         kwargs["plane_z"] = float(plane_z)
+    if on_point_changed is not None:
+        kwargs["on_point_changed"] = on_point_changed
     bar = PointPickBar(doc, **kwargs)
     loop = QtCore.QEventLoop()
     bar.finished.connect(loop.exit)

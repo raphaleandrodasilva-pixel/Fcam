@@ -31,32 +31,40 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
     if getattr(operation, "Kind", "") in ("mill_adaptive", "mill_pocket_2d"):
         saved_groups = geometry.get("adaptive_contours") if isinstance(geometry, dict) else None
         if isinstance(saved_groups, list):
-            grouped_refs: dict[str, list[Any]] = {"inside": [], "outside": []}
+            # Agrupa por (lado, offset adicional): cada fronteira pode ter o seu.
+            grouped_refs: dict[tuple[str, float], list[Any]] = {}
             for item in saved_groups:
                 if not isinstance(item, dict):
                     continue
                 side = str(item.get("side", ""))
                 refs = item.get("refs")
-                if side not in grouped_refs or not isinstance(refs, list):
+                if side not in ("inside", "outside") or not isinstance(refs, list):
                     continue
+                try:
+                    extra = round(float(item.get("offset", 0.0) or 0.0), 6)
+                except (TypeError, ValueError):
+                    extra = 0.0
+                bucket = grouped_refs.setdefault((side, extra), [])
                 for ref in refs:
                     if (
                         isinstance(ref, (list, tuple))
                         and len(ref) == 2
-                        and list(ref) not in grouped_refs[side]
+                        and list(ref) not in bucket
                     ):
-                        grouped_refs[side].append(list(ref))
+                        bucket.append(list(ref))
             if any(grouped_refs.values()):
                 regions: list[dict[str, Any]] = []
                 warnings: list[str] = []
-                for side in ("inside", "outside"):
-                    refs = grouped_refs[side]
+                order = sorted(grouped_refs, key=lambda k: (k[0] != "inside", k[1]))
+                for side, extra in order:
+                    refs = grouped_refs[(side, extra)]
                     if not refs:
                         continue
                     side_geometry = dict(geometry)
                     side_geometry.pop("adaptive_contours", None)
                     side_geometry["contour"] = {"refs": refs}
                     side_geometry["boundary_side"] = side
+                    side_geometry["boundary_extra_offset"] = extra
                     side_regions, side_warnings = _pocket_geometry(
                         operation, doc, params, ctx, heights,
                         geometry_override=side_geometry,
@@ -114,6 +122,9 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
                     pass
         if not islands_out:
             raise ToolpathError("Fora da área: selecione uma face ou contorno fechado que será a ilha protegida.")
+        extra_out = _boundary_extra_offset(geometry)
+        if abs(extra_out) > _tol.EPS:
+            islands_out = [_safe_offset(lp, extra_out, warnings) for lp in islands_out]
         outer_poly: list[tuple[float, float]] | None = None
         stock_boundary = geometry.get("stock_boundary") if isinstance(geometry, dict) else None
         sb_refs = stock_boundary.get("refs") if isinstance(stock_boundary, dict) else None
@@ -235,7 +246,32 @@ def _pocket_geometry(operation: Any, doc: Any, params: dict[str, Any], ctx: dict
             regions.append({"boundary": pts, "islands": [], "floor_z": None})
     if not regions:
         raise ToolpathError("Nenhuma cavidade fechada válida foi encontrada na seleção.")
+    extra_in = _boundary_extra_offset(geometry)
+    if abs(extra_in) > _tol.EPS:
+        # Offset adicional da fronteira: positivo afasta a ferramenta da linha
+        # para dentro da área (contorno encolhe, ilhas crescem).
+        for reg in regions:
+            reg["boundary"] = _safe_offset(reg["boundary"], -extra_in, warnings)
+            reg["islands"] = [_safe_offset(lp, extra_in, warnings) for lp in reg.get("islands") or []]
     return regions, warnings
+
+
+def _boundary_extra_offset(geometry: Any) -> float:
+    try:
+        return float(geometry.get("boundary_extra_offset", 0.0) or 0.0) if isinstance(geometry, dict) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _safe_offset(loop: list[tuple[float, float]], dist: float,
+                 warnings: list[str]) -> list[tuple[float, float]]:
+    try:
+        return offset_contour(loop, dist)
+    except ToolpathError as exc:
+        msg = f"Offset adicional da fronteira não aplicado: {exc}"
+        if msg not in warnings:
+            warnings.append(msg)
+        return list(loop)
 
 
 def apply_stock_boundary(doc: Any, geometry_cfg: dict[str, Any], ctx: dict[str, float],

@@ -14,6 +14,7 @@ from .common import (  # noqa: F401
     stock_context_for_setup,
     tool_category,
     uses_boundary_list,
+    SIDE_BOUNDARY_3D_KINDS,
     viewport_preview,
 )
 
@@ -186,6 +187,7 @@ class LoadCollectMixin:
         self.stepover_min_spin.setValue(float(params["passes"].get("stepover_min", 0.0)))
         self.stepover_max_spin.setValue(float(params["passes"].get("stepover_max", 0.0)))
         self._set_combo(self.pocket_pattern_combo, params["passes"].get("pocket_pattern", "offset"))
+        self._set_combo(self.rough_pattern_combo, params["passes"].get("rough_pattern", "adaptive"))
         self._set_combo(self.pocket_start_combo, params["passes"].get("pocket_start", "outside_in"))
         self.pocket_angle_spin.setValue(float(params["passes"].get("pocket_angle", 0.0) or 0.0))
         self.stock_radial_spin.setValue(float(params["passes"]["stock_to_leave_radial"]))
@@ -596,9 +598,13 @@ class LoadCollectMixin:
                 "boundary_side": str(self.boundary_side_combo.currentData() or "inside"),
                 "direction": direction_value,
                 "compensation": str(self.compensation_combo.currentData()),
-                "boundary_mode": str(self.boundary_mode_combo.currentData()),
-                "tool_position": str(self.tool_position_combo.currentData()),
-                "boundary_offset": float(self.boundary_offset_spin.value()),
+                "boundary_mode": (("selection" if self._contour_refs() else "stock")
+                                  if self._kind() in SIDE_BOUNDARY_3D_KINDS
+                                  else str(self.boundary_mode_combo.currentData())),
+                "tool_position": ("inside" if self._kind() in SIDE_BOUNDARY_3D_KINDS
+                                  else str(self.tool_position_combo.currentData())),
+                "boundary_offset": (0.0 if self._kind() in SIDE_BOUNDARY_3D_KINDS
+                                    else float(self.boundary_offset_spin.value())),
             },
             "cutting": {
                 "preset": self.preset_edit.text().strip() or "Padrão",
@@ -623,6 +629,7 @@ class LoadCollectMixin:
                 "stepover_min": float(self.stepover_min_spin.value()),
                 "stepover_max": float(self.stepover_max_spin.value()),
                 "pocket_pattern": str(self.pocket_pattern_combo.currentData()),
+                "rough_pattern": str(self.rough_pattern_combo.currentData() or "adaptive"),
                 "pocket_start": str(self.pocket_start_combo.currentData()),
                 "pocket_angle": float(self.pocket_angle_spin.value()),
                 "stock_to_leave_radial": float(self.stock_radial_spin.value()),

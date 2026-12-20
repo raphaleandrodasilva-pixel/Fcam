@@ -366,7 +366,8 @@ def _apply_entry_exit_links(operation: Any, result: dict[str, Any], params: dict
             while j + 1 < n and str(moves[j + 1].get("type", "")) in cut_types:
                 j += 1
             block = [dict(m) for m in moves[i:j + 1]]
-            if in_size > 0.0 and len(block) >= 2 and out:
+            # Descida no pré-furo indicado (3D): fica reta no furo, sem lead-in.
+            if in_size > 0.0 and len(block) >= 2 and out and not out[-1].get("pre_drill"):
                 p0, p1 = block[0], block[1]
                 dx = float(p1.get("x", 0.0)) - float(p0.get("x", 0.0))
                 dy = float(p1.get("y", 0.0)) - float(p0.get("y", 0.0))

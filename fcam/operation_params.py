@@ -153,6 +153,15 @@ POCKET_PATTERNS: dict[str, str] = {
     "parallel": "Paralelo (um sentido)",
 }
 
+# Desbaste/Cavidade 3D: os padrões do 2D + adaptativo (carga constante, padrão).
+ROUGH_3D_PATTERNS: dict[str, str] = {
+    "adaptive": "Adaptativo (carga constante)",
+    "offset": "Deslocamento (concêntrico)",
+    "spiral": "Espiral",
+    "zigzag": "Zigue-zague (vai-e-volta)",
+    "parallel": "Paralelo (um sentido)",
+}
+
 FACE_PATTERNS: dict[str, str] = {
     "lines": "Linhas (zigue-zague / mão única)",
     "spiral": "Espiral (concêntrico)",
@@ -364,6 +373,7 @@ DEFAULT_PARAMETERS: dict[str, dict[str, Any]] = {
         "waterline_min_slope": 0.0,
         "waterline_max_slope": 90.0,
         "rough_stepover": 50.0,
+        "rough_pattern": "adaptive",
         "lathe_hole_depth": 0.0,
         "lathe_profile_start_ext": 0.0,
         "lathe_profile_end_ext": 0.0,
@@ -805,6 +815,7 @@ def merge_parameters(data: dict[str, Any] | None) -> dict[str, Any]:
                          ("depth_order", DEPTH_ORDERS), ("tab_mode", TAB_MODES),
                          ("tab_shape", TAB_SHAPES), ("pocket_pattern", POCKET_PATTERNS),
                          ("pocket_start", POCKET_STARTS),
+                         ("rough_pattern", ROUGH_3D_PATTERNS),
                          ("face_pattern", FACE_PATTERNS), ("face_start", FACE_STARTS),
                          ("drill_cycle", DRILL_CYCLES), ("bore_shift_dir", BORE_SHIFT_DIRS), ("drill_order", DRILL_ORDERS),
                          ("drill_template", DRILL_TEMPLATES), ("circle_mode", CIRCLE_MODES),

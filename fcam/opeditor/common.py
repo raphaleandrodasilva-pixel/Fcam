@@ -55,6 +55,19 @@ def uses_boundary_list(kind: str) -> bool:
     return str(kind) in BOUNDARY_LIST_KINDS
 
 
+# Operações 3D com fronteira: mesmo esquema do 2D (contornos com Dentro/Fora
+# na lista de geometrias; sem contorno = bruto). Os combos "Fronteira de
+# usinagem / Posição da ferramenta / Offset adicional" saíram da tela.
+SIDE_BOUNDARY_3D_KINDS = ("mill_3d_roughing", "mill_3d_pocket", "mill_3d_parallel", "mill_3d_scallop",
+                          "mill_3d_rest", "mill_3d_spiral", "mill_3d_radial", "mill_3d_ramp",
+                          "mill_3d_steep_shallow")
+
+
+def uses_side_contours(kind: str) -> bool:
+    """Contornos com lado (Dentro/Fora) na seleção principal: 2D Cavidade/Adaptive e 3D."""
+    return uses_boundary_list(kind) or str(kind) in SIDE_BOUNDARY_3D_KINDS
+
+
 def extra_groups_for_kind(kind: str) -> list[str]:
     if str(kind).startswith("wire_"):
         return ["check", "trim_boundary"]
@@ -842,6 +855,10 @@ class SelectionMiniBar(QtWidgets.QDialog):
         self.contours_list.setFixedHeight(self.LIST_ROWS * self.ROW_HEIGHT + 8)
         self.contours_list.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.contours_list.currentRowChanged.connect(self._on_current_item_changed)
+        # Clicar de novo no mesmo item (ou no único da lista) não muda a linha
+        # atual: o clique também destaca a geometria no 3D.
+        self.contours_list.itemClicked.connect(
+            lambda it: self._on_current_item_changed(self.contours_list.row(it)))
         self.contours_list.setVisible(on_add_item is not None)
         if on_add_item is not None:
             root.addWidget(self.contours_list)
@@ -928,7 +945,8 @@ class SelectionMiniBar(QtWidgets.QDialog):
             pass
 
     def _side_row(self, text: str, index: int, side: str | None, on_side_changed: Any,
-                  side_labels: dict[str, str] | None = None) -> QtWidgets.QWidget:
+                  side_labels: dict[str, str] | None = None,
+                  offset: float | None = None, on_offset_changed: Any | None = None) -> QtWidgets.QWidget:
         """Linha "Contorno N" com o lado da ferramenta (dentro/fora) daquele contorno."""
         row = QtWidgets.QWidget()
         lay = QtWidgets.QHBoxLayout(row)
@@ -957,13 +975,32 @@ class SelectionMiniBar(QtWidgets.QDialog):
         style_combo(combo)
         combo.setFixedHeight(30)
         lay.addWidget(combo, 0, QtCore.Qt.AlignVCenter)
+        if on_offset_changed is not None:
+            spin = QtWidgets.QDoubleSpinBox()
+            spin.setRange(-100.0, 100.0)
+            spin.setDecimals(2)
+            spin.setSingleStep(0.1)
+            spin.setSuffix(" mm")
+            spin.setValue(float(offset or 0.0))
+            spin.setFixedHeight(30)
+            spin.setMinimumWidth(92)
+            spin.setToolTip("Offset adicional desta fronteira (mm): positivo afasta a ferramenta "
+                            "da linha para o lado escolhido; negativo aproxima/ultrapassa.")
+            spin.valueChanged.connect(lambda v, n=index: on_offset_changed(n, float(v)))
+            off_lbl = QtWidgets.QLabel("Offset")
+            off_lbl.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
+            lay.addWidget(off_lbl, 0, QtCore.Qt.AlignVCenter)
+            lay.addWidget(spin, 0, QtCore.Qt.AlignVCenter)
         return row
 
     def set_items(self, labels: list[str], pending: str = "", *,
                   pending_label: str = "Seleção atual",
                   sides: list[str | None] | None = None,
                   on_side_changed: Any | None = None,
-                  side_labels: dict[str, str] | None = None) -> None:
+                  side_labels: dict[str, str] | None = None,
+                  offsets: list[float] | None = None,
+                  on_offset_changed: Any | None = None,
+                  empty_hint: str | None = None) -> None:
         if not self._has_list:
             return
         selected_item = self.contours_list.currentItem()
@@ -986,7 +1023,11 @@ class SelectionMiniBar(QtWidgets.QDialog):
                     item.setText("")
                     item.setSizeHint(QtCore.QSize(0, self.ROW_HEIGHT))
                     self.contours_list.setItemWidget(
-                        item, self._side_row(text, index - 1, sides[index - 1], on_side_changed, side_labels)
+                        item, self._side_row(
+                            text, index - 1, sides[index - 1], on_side_changed, side_labels,
+                            offset=(offsets[index - 1] if offsets is not None and index - 1 < len(offsets) else 0.0),
+                            on_offset_changed=on_offset_changed,
+                        )
                     )
             if pending:
                 pending_text = f"{pending_label} (clique + para guardar): {pending}"
@@ -997,7 +1038,7 @@ class SelectionMiniBar(QtWidgets.QDialog):
                 item.setSizeHint(QtCore.QSize(0, 34))
                 self.contours_list.addItem(item)
             if not labels and not pending:
-                hint_text = f"Clique em “+ Adicionar {self.item_label}” para começar."
+                hint_text = empty_hint or f"Clique em “+ Adicionar {self.item_label}” para começar."
                 item = QtWidgets.QListWidgetItem(hint_text)
                 item.setData(QtCore.Qt.UserRole, None)
                 item.setFlags(QtCore.Qt.NoItemFlags)

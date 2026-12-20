@@ -19,6 +19,7 @@ from .common import (  # noqa: F401
     op,
     operations,
     uses_boundary_list,
+    uses_side_contours,
 )
 
 
@@ -161,6 +162,13 @@ class GeometryListsMixin:
         self._on_changed()
 
     def _refresh_geometry_list(self) -> None:
+        # A lista mudou: o contorno rosa do item clicado deixa de valer.
+        if not getattr(self, "_live_selecting", False):
+            try:
+                from .. import viewport as _vp
+                _vp.clear_boundary_highlight(self._doc)
+            except Exception:
+                pass
         self._fill_machining_geometry_list()
         self._fill_avoid_geometry_list()
         self._update_geometry_info()
@@ -195,19 +203,18 @@ class GeometryListsMixin:
                 item.setForeground(QtGui.QColor("#A15C00"))
                 list_w.addItem(item)
             else:
-                ctx = self._stock_context()
-                ox, oy = float(ctx.get("origin_x", 0.0)), float(ctx.get("origin_y", 0.0))
+                all_list = self._geometry.get("holes") if isinstance(self._geometry, dict) else []
                 for hole in selected:
-                    try:
-                        text = (
-                            f"Ø {float(hole.get('diameter', 0.0)):.2f} mm  ·  "
-                            f"X {float(hole.get('x', 0.0)) - ox:.2f}  Y {float(hole.get('y', 0.0)) - oy:.2f}"
-                        )
-                        if hole.get("label"):
-                            text += f"   ({hole.get('label')})"
-                    except (TypeError, ValueError):
-                        text = str(hole)
-                    list_w.addItem(QtWidgets.QListWidgetItem(text))
+                    text = self._drill_hole_text(hole)
+                    if hole.get("label"):
+                        text += f"   ({hole.get('label')})"
+                    item = QtWidgets.QListWidgetItem(text)
+                    idx = next((i for i, h in enumerate(all_list or []) if h is hole), -1)
+                    ref = hole.get("ref")
+                    if idx >= 0 and isinstance(ref, (list, tuple)) and len(ref) == 2:
+                        item.setData(QtCore.Qt.UserRole, ("drill", idx, [str(ref[0]), str(ref[1])]))
+                        item.setToolTip("Clique: destaca no modelo · Duplo clique: remover/trocar este furo")
+                    list_w.addItem(item)
             list_w.blockSignals(False)
             group = str(self.extra_group_combo.currentData() or "primary") if hasattr(self, "extra_group_combo") else "primary"
             has = bool(refs) or bool(self._geometry.get("holes"))
@@ -222,13 +229,17 @@ class GeometryListsMixin:
         # Geometria principal
         for idx, ref in enumerate(self._contour_refs()):
             target, ok = self._ref_display_text(ref)
-            prefix_txt = "Pocket / Contour" if uses_boundary_list(kind) else "Principal"
-            if uses_boundary_list(kind):
+            prefix_txt = "Pocket / Contour" if uses_boundary_list(kind) else (
+                "Fronteira" if uses_side_contours(kind) else "Principal")
+            if uses_side_contours(kind):
                 found = self._adaptive_side_of_ref(ref)
                 if found is not None:
                     gi, side = found
-                    prefix_txt = f"Pocket / Contour {gi + 1}"
+                    prefix_txt = f"{'Pocket / Contour' if uses_boundary_list(kind) else 'Fronteira'} {gi + 1}"
                     target = f"{target}  —  {op.BOUNDARY_SIDES.get(side, side)}"
+                    off = self._boundary_offset_of_ref("adaptive_contours", ref)
+                    if abs(off) > 1e-9:
+                        target = f"{target}  ·  offset {off:+.2f} mm"
             item = QtWidgets.QListWidgetItem(f"{prefix_txt}: {target}")
             if not ok:
                 item.setForeground(QtGui.QColor("#C0273A"))
@@ -278,6 +289,23 @@ class GeometryListsMixin:
             self.extra_auto_walls_check.setVisible(group == "wall_geometry")
         self._on_geometry_item_selection_changed()
 
+    def _boundary_offset_of_ref(self, where: str, ref: list[str]) -> float:
+        """Offset adicional do grupo (adaptive_contours ou check.groups) que contém ``ref``."""
+        geo = self._geometry if isinstance(self._geometry, dict) else {}
+        if where == "check":
+            block = geo.get("check")
+            groups = block.get("groups") if isinstance(block, dict) else None
+        else:
+            groups = geo.get(where)
+        key = [str(ref[0]), str(ref[1])]
+        for item in groups if isinstance(groups, list) else []:
+            if isinstance(item, dict) and key in [[str(r[0]), str(r[1])] for r in item.get("refs") or []]:
+                try:
+                    return float(item.get("offset", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    return 0.0
+        return 0.0
+
     def _fill_avoid_geometry_list(self) -> None:
         if not hasattr(self, "avoid_geometry_list"):
             return
@@ -288,6 +316,9 @@ class GeometryListsMixin:
         for idx, ref in enumerate(refs):
             target, ok = self._ref_display_text(ref)
             side = CHECK_SIDE_LABELS.get(self._check_side_of_ref(ref), "")
+            off = self._boundary_offset_of_ref("check", ref)
+            if abs(off) > 1e-9:
+                side = f"{side}  ·  offset {off:+.2f} mm"
             item = QtWidgets.QListWidgetItem(f"Check: {target}  —  {side}")
             if not ok:
                 item.setForeground(QtGui.QColor("#C0273A"))
@@ -401,9 +432,10 @@ class GeometryListsMixin:
                               ("direction_combo", is_contour_like or is_circle or is_wire
                                or is_3d_parallel or is_3d_waterline or is_3d_horizontal or is_3d_scallop or is_3d_rest),
                               ("compensation_combo", is_contour_like),
-                              ("boundary_mode_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest or is_3d_new_step or is_3d_pocket),
-                              ("tool_position_combo", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest or is_3d_new_step or is_3d_pocket),
-                              ("boundary_offset_spin", is_face or is_3d_parallel or is_3d_roughing or is_3d_scallop or is_3d_rest or is_3d_new_step or is_3d_pocket)):
+                              # 3D: fronteira pelos contornos Dentro/Fora da lista (como no 2D).
+                              ("boundary_mode_combo", is_face),
+                              ("tool_position_combo", is_face),
+                              ("boundary_offset_spin", is_face)):
             field = getattr(self, attr, None)
             self._set_row_visible(gform, field, visible)
             if field is not None:
@@ -421,8 +453,13 @@ class GeometryListsMixin:
         self._set_row_visible(pform, getattr(self, "pocket_pattern_combo", None), is_pocket)
         _pat = str(self.pocket_pattern_combo.currentData() or "offset") if hasattr(self, "pocket_pattern_combo") else "offset"
         _raster = _pat in ("zigzag", "parallel")
-        self._set_row_visible(pform, getattr(self, "pocket_start_combo", None), is_pocket and not _raster)
-        self._set_row_visible(pform, getattr(self, "pocket_angle_spin", None), is_pocket and _raster)
+        _rough3d = is_3d_roughing or is_3d_pocket
+        _rpat = str(self.rough_pattern_combo.currentData() or "adaptive") if hasattr(self, "rough_pattern_combo") else "adaptive"
+        self._set_row_visible(pform, getattr(self, "rough_pattern_combo", None), _rough3d)
+        self._set_row_visible(pform, getattr(self, "pocket_start_combo", None),
+                              (is_pocket and not _raster) or (_rough3d and _rpat in ("offset", "spiral")))
+        self._set_row_visible(pform, getattr(self, "pocket_angle_spin", None),
+                              (is_pocket and _raster) or (_rough3d and _rpat in ("zigzag", "parallel")))
         self._set_row_visible(pform, getattr(self, "pass_angle_spin", None), (is_face and not _face_spiral) or is_3d_parallel or is_3d_scallop or is_3d_horizontal or is_3d_rest)
         self._set_row_visible(pform, getattr(self, "stock_extension_spin", None), is_face)
         for attr in ("blank_distance_spin", "floor_stock_spin"):
@@ -540,8 +577,9 @@ class GeometryListsMixin:
         for w in getattr(self, "_link_feed_widgets", ()):
             self._set_tool_row_visible(w, not (is_lathe or is_wire))
         if hasattr(self, "_points_group"):
-            self._points_group.setVisible(is_contour_like or is_drill or is_pocket or is_adaptive)
-            area_kind = is_pocket or is_adaptive
+            self._points_group.setVisible(is_contour_like or is_drill or is_pocket or is_adaptive
+                                          or is_3d_roughing or is_3d_pocket)
+            area_kind = is_pocket or is_adaptive or is_3d_roughing or is_3d_pocket
             if is_drill:
                 what = "da furação"
             elif area_kind:
@@ -560,7 +598,18 @@ class GeometryListsMixin:
                 hdr = getattr(blk, "_fcam_header", None)
                 if hdr is not None:
                     hdr.setText(f"PONTO DE {word.upper()} {what.upper()}")
-            if area_kind and getattr(self, "_entry_point_block", None) is not None:
+            if (is_3d_roughing or is_3d_pocket) and getattr(self, "_entry_point_block", None) is not None:
+                self._points_group.setTitle("Pré-furo (ponto de entrada)")
+                self._entry_point_block.setTitle("Pré-furo existente")
+                hdr = getattr(self._entry_point_block, "_fcam_header", None)
+                if hdr is not None:
+                    hdr.setText("PRÉ-FURO EXISTENTE")
+                self._entry_point_block._fcam_desc.setText(
+                    "Indique onde já existe um furo (clique no 3D ou digite X/Y no WCS): em cada "
+                    "nível a ferramenta desce reto nele, sem hélice. No modo automático entra em hélice. "
+                    "O furo precisa chegar ao fundo do desbaste."
+                )
+            elif area_kind and getattr(self, "_entry_point_block", None) is not None:
                 self._entry_point_block._fcam_desc.setText(
                     "Onde a ferramenta desce para começar o desbaste. Pode ficar fora do bloco "
                     "(clique no 3D ou digite X/Y no WCS): a descida usa o modo abaixo e só é "
@@ -657,6 +706,8 @@ class GeometryListsMixin:
                 diameter = 0.0
             all_same = detect_same_diameter_holes(self._doc, diameter) if diameter > 0.0 else []
             if all_same:
-                self._geometry["holes"] = all_same
+                from ..toolpath import filter_excluded_holes
+                self._geometry["holes"] = filter_excluded_holes(
+                    all_same, self._geometry.get("holes_excluded"))
         self._refresh_geometry_list()
         self._on_changed()

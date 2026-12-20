@@ -63,15 +63,54 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
         op_geom = {}
     cut_refs = tpv._extra_geometry_refs(op_geom, "cut_area")
     trim_refs = tpv._extra_geometry_refs(op_geom, "trim_boundary")
-    check_refs, keep_in_refs = tpv.check_refs_by_side(op_geom)
     cut_regs = tpv.resolve_feature_regions(doc or operation.Document, cut_refs, ctx) if cut_refs else None
     trim_regs = tpv.resolve_feature_regions(doc or operation.Document, trim_refs, ctx) if trim_refs else None
-    check_regs = tpv.resolve_feature_regions(doc or operation.Document, check_refs, ctx) if check_refs else None
-    keep_in_regs = (tpv.resolve_feature_regions(doc or operation.Document, keep_in_refs, ctx)
-                    if keep_in_refs else None)
+    check_loops, keep_in_loops = tpv.check_loops_with_offset(doc or operation.Document, op_geom, ctx)
+    side_groups = [g for g in (op_geom.get("adaptive_contours") or [])
+                   if isinstance(g, dict) and g.get("refs")] if isinstance(op_geom.get("adaptive_contours"), list) else []
     loops: list[list[tuple[float, float]]] = []
+    # Offset adicional por laço (fronteiras com lado/offset, esquema do 2D).
+    loop_extra: dict[int, float] = {}
+    side_islands: list[tuple[list[tuple[float, float]], float]] = []
     if cut_regs and cut_regs.get("outer"):
         loops.extend(list(lp) for lp in cut_regs["loops"])
+    elif side_groups:
+        # Fronteiras: "Dentro" = área usinada (ferramenta dentro do contorno);
+        # "Fora" = ilha protegida. Só "Fora" → usina o bruto em volta das ilhas.
+        delta = -tool_radius - wall_stock
+        offset = 0.0
+        for g in side_groups:
+            side = str(g.get("side") or "inside")
+            try:
+                extra = float(g.get("offset", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                extra = 0.0
+            try:
+                chains = tpv.resolve_chains(doc or operation.Document, g.get("refs") or [],
+                                            origin_z=float(ctx.get("origin_z", 0.0)), expand=True)
+            except ToolpathError as exc:
+                raise ToolpathError(f"Fronteira não pôde ser lida: {exc}") from exc
+            for ch in chains:
+                if not ch.get("closed"):
+                    continue
+                pts = [coord.to_wcs_xy(x, y, ctx) for x, y in ch.get("points", [])]
+                if len(pts) < 3 or abs(tpv._signed_area(pts)) <= _tol.POINT:
+                    continue
+                if side == "outside":
+                    side_islands.append((pts, extra))
+                    continue
+                loops.append(pts)
+                loop_extra[id(pts)] = extra
+                for isl in ch.get("islands", []) or []:
+                    ip = [coord.to_wcs_xy(x, y, ctx) for x, y in isl]
+                    if len(ip) >= 3 and abs(tpv._signed_area(ip)) > _tol.POINT:
+                        loops.append(ip)
+                        loop_extra[id(ip)] = extra
+        if not loops:
+            if not side_islands:
+                raise ToolpathError("Fronteira 3D sem contorno fechado válido.")
+            xmin, xmax, ymin, ymax = tpv._stock_xy_bounds_wcs(setup, ctx)
+            loops.append([(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)])
     elif mode == "selection":
         op_geom = operation.Proxy.get_geometry(operation)
         contour = op_geom.get("contour") if isinstance(op_geom, dict) else None
@@ -119,6 +158,14 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
             regions.append({"outer": pts, "islands": []})
         else:
             containing["islands"].append(pts)
+    for isl, extra in side_islands:
+        loop_extra[id(isl)] = extra
+        best = None
+        for reg in regions:
+            if tpv._point_in_polygon(isl[0], reg["outer"]):
+                if best is None or abs(tpv._signed_area(reg["outer"])) < abs(tpv._signed_area(best["outer"])):
+                    best = reg
+        (best or regions[0])["islands"].append(isl)
     trim_outer_eff: list[list[tuple[float, float]]] = []
     trim_islands_eff: list[list[tuple[float, float]]] = []
     if trim_regs:
@@ -132,29 +179,28 @@ def boundary_regions(operation: Any, setup: Any, ctx: dict[str, float], params: 
                 trim_islands_eff.append(tpv.offset_contour(lp, tool_radius + wall_stock))
             except ToolpathError:
                 trim_islands_eff.append(lp)
-    if keep_in_regs:
-        # "Evitar fora": a ferramenta fica dentro do contorno (recuo pelo raio + sobremetal).
-        for lp in keep_in_regs.get("loops", []):
-            try:
-                trim_outer_eff.append(tpv.offset_contour(lp, -(tool_radius + wall_stock)))
-            except ToolpathError:
-                trim_outer_eff.append(lp)
+    # "Evitar fora": a ferramenta fica dentro do contorno (recuo pelo raio + sobremetal + offset).
+    for lp, extra in keep_in_loops:
+        try:
+            trim_outer_eff.append(tpv.offset_contour(lp, -(tool_radius + wall_stock + extra)))
+        except ToolpathError:
+            trim_outer_eff.append(lp)
     checks_eff: list[list[tuple[float, float]]] = []
-    if check_regs:
-        for lp in check_regs.get("loops", []):
-            try:
-                checks_eff.append(tpv.offset_contour(lp, tool_radius + wall_stock))
-            except ToolpathError:
-                checks_eff.append(lp)
+    for lp, extra in check_loops:
+        try:
+            checks_eff.append(tpv.offset_contour(lp, tool_radius + wall_stock + extra))
+        except ToolpathError:
+            checks_eff.append(lp)
     for reg in regions:
         try:
-            reg["outer_eff"] = tpv.offset_contour(reg["outer"], delta)
+            reg["outer_eff"] = tpv.offset_contour(reg["outer"], delta - loop_extra.get(id(reg["outer"]), 0.0))
         except ToolpathError:
             reg["outer_eff"] = reg["outer"]
         reg["islands_eff"] = []
         for isl in reg["islands"]:
             try:
-                reg["islands_eff"].append(tpv.offset_contour(isl, max(0.0, tool_radius + wall_stock - offset)))
+                dist = tool_radius + wall_stock - offset + loop_extra.get(id(isl), 0.0)
+                reg["islands_eff"].append(tpv.offset_contour(isl, max(0.0, dist)))
             except ToolpathError:
                 reg["islands_eff"].append(isl)
         reg["trim_outer"] = trim_outer_eff

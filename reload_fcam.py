@@ -60,15 +60,20 @@ except Exception:
 names = {m.name for m in pkgutil.walk_packages(fcam.__path__, "fcam.")}
 names.update(n for n in list(sys.modules) if n.startswith("fcam."))
 errors = []
-# Duas passadas: na 1ª, um módulo pode importar nomes (`from .x import f`) de
-# outro que ainda não foi recarregado e ficar com a versão antiga; a 2ª corrige.
-for _pass in range(2):
-    errors = []
-    for name in sorted(names, key=lambda s: (s.count("."), s)):
-        try:
-            importlib.reload(importlib.import_module(name))
-        except Exception as exc:
-            errors.append((name, str(exc)))
+# Importação do zero (não importlib.reload em passadas): recarregar módulo a
+# módulo deixava classes duplicadas — ex.: geometry levantava o ToolpathError
+# novo e o mill3d/pocket só capturava o antigo, e o erro "offset result has no
+# wires" escapava do try. Tirando todos os fcam.* do sys.modules, cada classe
+# existe uma única vez.
+for _n in [n for n in list(sys.modules) if n == "fcam" or n.startswith("fcam.")]:
+    sys.modules.pop(_n, None)
+importlib.invalidate_caches()
+import fcam  # noqa: E402,F811
+for name in sorted(names, key=lambda s: (s.count("."), s)):
+    try:
+        importlib.import_module(name)
+    except Exception as exc:
+        errors.append((name, str(exc)))
 
 try:
     from fcam import document as camdoc
@@ -87,9 +92,32 @@ try:
         # classes recém-carregadas (área de trabalho, setup, WCS, ferramenta...).
         for doc in list(App.listDocuments().values()):
             for obj in list(getattr(doc, "Objects", []) or []):
+                # Proxy do objeto (Python) aponta para a classe do módulo novo:
+                # com a importação do zero, a instância antiga ainda usaria o
+                # código e as classes antigas.
+                try:
+                    _px = getattr(obj, "Proxy", None)
+                    _cls = type(_px)
+                    _mod = getattr(_cls, "__module__", "") or ""
+                    if _px is not None and (_mod == "fcam" or _mod.startswith("fcam.")):
+                        _new_cls = getattr(sys.modules.get(_mod), _cls.__name__, None)
+                        if isinstance(_new_cls, type) and _new_cls is not _cls:
+                            _px.__class__ = _new_cls
+                except Exception as exc:
+                    errors.append((f"{doc.Name}.{obj.Name} proxy", str(exc)))
                 vo = getattr(obj, "ViewObject", None)
                 if vo is None:
                     continue
+                try:
+                    _vpx = getattr(vo, "Proxy", None)
+                    _vcls = type(_vpx)
+                    _vmod = getattr(_vcls, "__module__", "") or ""
+                    if _vpx is not None and _vmod.startswith("fcam."):
+                        _nv = getattr(sys.modules.get(_vmod), _vcls.__name__, None)
+                        if isinstance(_nv, type) and _nv is not _vcls:
+                            _vpx.__class__ = _nv
+                except Exception:
+                    pass
                 try:
                     if camdoc._is_job(obj):
                         vo.Proxy = camdoc.FcamJobViewProvider(vo)
@@ -130,6 +158,25 @@ if _ribbon_was_active:
         _ribbon.show_ribbon()
     except Exception as exc:
         errors.append(("ribbon", str(exc)))
+
+# Filtro do painel de propriedades e arrasto de operações com o código novo
+# (trocam os antigos), sempre que a bancada FCam estiver ativa.
+try:
+    import FreeCADGui as _Gui
+    _fcam_wb = type(_Gui.activeWorkbench()).__name__ == "FcamWorkbench"
+except Exception:
+    _fcam_wb = False
+if _ribbon_was_active or _fcam_wb:
+    try:
+        from fcam import property_filter as _pf
+        _pf.activate()
+    except Exception as exc:
+        errors.append(("property_filter", str(exc)))
+    try:
+        from fcam import tree_reorder as _tr
+        _tr.install()
+    except Exception as exc:
+        errors.append(("tree_reorder", str(exc)))
 
 if errors:
     print("FCam recarregado com avisos:", errors)

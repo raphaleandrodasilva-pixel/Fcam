@@ -13,7 +13,7 @@ from .errors import ToolpathError  # noqa: F401
 from .geometry import _tangent_lead_arc, _apply_smoothing, _depth_levels, _orient_closed, _origin, _rotate_pt, _signed_area, is_open_chain, offset_contour, resolve_chains  # noqa: F401
 from .moves import _add_arc_move, _add_guarded_link, _add_move, _add_rapid, _append_flat_loop, _append_path_ramp, _audit_rapids, _prepare_operation  # noqa: F401
 from .regions import _circle_polygon, _extra_geometry_refs, _intersect_intervals, _line_polygon_intervals, _loops_have_nesting, _stock_xy_bounds_wcs, _subtract_intervals, _union_intervals, auto_wall_refs, resolve_feature_regions  # noqa: F401
-from .masks import check_refs_by_side  # noqa: F401
+from .masks import check_loops_with_offset, check_refs_by_side  # noqa: F401
 
 
 def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, Any]:
@@ -92,8 +92,7 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             pass
     cut_regs = resolve_feature_regions(doc, cut_refs, ctx) if cut_refs else None
     trim_regs = resolve_feature_regions(doc, trim_refs, ctx) if trim_refs else None
-    check_regs = resolve_feature_regions(doc, check_refs, ctx) if check_refs else None
-    keep_in_regs = resolve_feature_regions(doc, keep_in_refs, ctx) if keep_in_refs else None
+    check_loops, keep_in_loops = check_loops_with_offset(doc, geometry_all, ctx)
 
     def _scan_poly(poly: list[tuple[float, float]], dist: float = 0.0) -> list[tuple[float, float]]:
         pts = [_rotate_pt(p, -angle_rad) for p in poly] if abs(angle_rad) > 1e-12 else list(poly)
@@ -112,13 +111,11 @@ def generate_face_toolpath(operation: Any, doc: Any | None = None) -> dict[str, 
             trim_scan_outer.append(_scan_poly(lp, delta))
         for lp in trim_regs["islands"]:
             trim_scan_islands.append(_scan_poly(lp, tool_radius + wall_stock))
-    if check_regs:
-        for lp in check_regs["loops"]:
-            check_scan.append(_scan_poly(lp, tool_radius + wall_stock))
-    if keep_in_regs:
-        # "Evitar fora": limita o faceamento ao interior do contorno.
-        for lp in keep_in_regs["loops"]:
-            trim_scan_outer.append(_scan_poly(lp, -(tool_radius + wall_stock)))
+    for lp, extra in check_loops:
+        check_scan.append(_scan_poly(lp, tool_radius + wall_stock + extra))
+    # "Evitar fora": limita o faceamento ao interior do contorno.
+    for lp, extra in keep_in_loops:
+        trim_scan_outer.append(_scan_poly(lp, -(tool_radius + wall_stock + extra)))
     warnings: list[str] = []
     boundaries: list[list[list[float]]] = []
     moves: list[dict[str, Any]] = []

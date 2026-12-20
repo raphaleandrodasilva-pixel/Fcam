@@ -108,6 +108,7 @@ from .masks import (  # noqa: F401
     _apply_extra_move_masks,
     _move_mask_checker,
     _offset_loop_safe,
+    check_loops_with_offset,
     check_refs_by_side,
 )
 from .contour import (  # noqa: F401
@@ -131,6 +132,8 @@ from .drill import (  # noqa: F401
     _hole_lookup,
     detect_holes,
     detect_same_diameter_holes,
+    filter_excluded_holes,
+    hole_key,
     generate_drill_toolpath,
 )
 from .entry import (  # noqa: F401
