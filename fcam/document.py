@@ -892,22 +892,69 @@ def _fcam_context_target(obj: Any) -> Any:
     return None
 
 
+def _picked_fcam_target() -> Any:
+    """Objeto FCam (operação/setup/trabalho) sob o cursor na área gráfica."""
+    try:
+        import FreeCAD as App  # type: ignore
+        import FreeCADGui as Gui  # type: ignore
+        view = Gui.ActiveDocument.ActiveView
+        info = view.getObjectInfo(view.getCursorPos())
+        if not info:
+            return None
+        doc_name = info.get("Document") or App.ActiveDocument.Name
+        picked = App.getDocument(doc_name).getObject(info.get("Object"))
+    except Exception:
+        return None
+    return _fcam_context_target(picked) if picked is not None else None
+
+
+def _cursor_in_3d_view() -> bool:
+    """True se o clique direito foi na área gráfica (não na árvore/popup)."""
+    try:
+        from PySide6 import QtGui, QtWidgets
+    except ImportError:  # pragma: no cover
+        from PySide2 import QtGui, QtWidgets  # type: ignore
+    try:
+        w = QtWidgets.QApplication.widgetAt(QtGui.QCursor.pos())
+    except Exception:
+        return False
+    depth = 0
+    while w is not None and depth < 12:
+        try:
+            name = str(w.metaObject().className())
+        except Exception:
+            name = ""
+        if "TreeWidget" in name or isinstance(w, QtWidgets.QMenu):
+            return False
+        if "View3DInventor" in name or "QuarterWidget" in name or "QOpenGLWidget" in name:
+            return True
+        w = w.parentWidget()
+        depth += 1
+    return False
+
+
+def _skip_menu_in_3d(obj: Any) -> bool:
+    """O FreeCAD também chama o menu do objeto SELECIONADO no clique direito do
+    3D. Só usamos nosso menu lá se o cursor estiver sobre a trajetória/objeto
+    dele; fora disso o menu do FreeCAD fica intacto."""
+    if not _cursor_in_3d_view():
+        return False
+    target = _picked_fcam_target()
+    if target is None or obj is None:
+        return True
+    return getattr(target, "Name", None) != getattr(obj, "Name", None)
+
+
 def view_context_menu(recipient: str) -> None:
-    """Botão direito na área gráfica: troca o menu padrão pelo menu FCam do
-    objeto selecionado (o mesmo da árvore). Sem objeto FCam selecionado, o
-    menu do FreeCAD fica como está."""
+    """Botão direito na área gráfica: sobre a trajetória (ou outro objeto FCam)
+    troca o menu padrão pelo menu FCam da operação (o mesmo da árvore). Na peça
+    ou no vazio, o menu do FreeCAD fica como está."""
     if str(recipient) != "View":
         return
-    try:
-        import FreeCADGui as Gui  # type: ignore
-        sel = list(Gui.Selection.getSelection() or [])
-    except Exception:
-        return
-    target = None
-    for obj in sel:
-        target = _fcam_context_target(obj)
-        if target is not None:
-            break
+    # Vale o que está sob o cursor (não a seleção, que pode ter ficado presa
+    # numa operação clicada antes na árvore): sobre a trajetória/objeto FCam →
+    # menu FCam; na peça ou no vazio → menu normal do FreeCAD.
+    target = _picked_fcam_target()
     if target is None:
         return
     try:
@@ -1075,6 +1122,8 @@ class FcamJobViewProvider(_BaseViewProvider):
 
     # Menu de contexto do trabalho: pós-processar programa inteiro ou operações selecionadas.
     def setupContextMenu(self, vobj: Any, menu: Any) -> bool:  # noqa: N802
+        if _skip_menu_in_3d(getattr(self, "Object", None)):
+            return False
         try:
             for action in list(menu.actions()):
                 menu.removeAction(action)
@@ -1560,6 +1609,8 @@ class FcamSetupViewProvider(_BaseViewProvider):
         return icon_path("fcam_setup")
 
     def setupContextMenu(self, vobj: Any, menu: Any) -> bool:  # noqa: N802
+        if _skip_menu_in_3d(getattr(self, "Object", None)):
+            return False
         try:
             from PySide6 import QtGui
         except ImportError:  # pragma: no cover
@@ -1757,6 +1808,8 @@ class FcamOperationViewProvider(_BaseViewProvider):
 
     # Menu de contexto na árvore: editar, duplicar (Ctrl+D), regenerar, excluir.
     def setupContextMenu(self, vobj: Any, menu: Any) -> bool:  # noqa: N802
+        if _skip_menu_in_3d(getattr(self, "Object", None)):
+            return False
         try:
             from PySide6 import QtGui, QtWidgets
         except ImportError:  # pragma: no cover
