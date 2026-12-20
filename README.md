@@ -130,7 +130,9 @@ limitação):
   incompleto (no-core sem retalho).
 - **Ações de operação:** menu de contexto com Editar, Duplicar (Ctrl+D),
   **Derivar como** (outra estratégia da mesma família mantendo parâmetros e
-  geometria), **Mover para cima/baixo**, **Ver log/avisos**, Regenerar, Excluir,
+  geometria), **arrastar a operação na árvore** (soltar sobre outra operação
+  ou no Setup para reordenar o programa, inclusive a partir de pastas),
+  **Mover para cima/baixo**, **Ver log/avisos**, Regenerar, Excluir,
   **Mover para setup** (somente setups compatíveis; recalcula no WCS novo e
   avisa se falhar, marcando Erro) e mover para pasta. A seleção de geometria é
   feita sem fechar o painel: o editor fica não modal, a geometria atualiza ao

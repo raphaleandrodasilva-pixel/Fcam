@@ -1193,6 +1193,23 @@ class FcamFolderViewProvider(_BaseViewProvider):
     def claimChildren(self) -> list[Any]:
         return list(getattr(self.Object, "Group", None) or [])
 
+    # Arrastar operações de uma pasta para reordenar o programa.
+    def canDragObjects(self, *_args: Any) -> bool:
+        return True
+
+    def canDragObject(self, *args: Any) -> bool:
+        obj = _dragged_operation_from_args(args)
+        folder = self.Object
+        return bool(
+            obj is not None
+            and folder is not None
+            and obj in (getattr(folder, "Group", None) or [])
+        )
+
+    def dragObject(self, *_args: Any) -> None:
+        # A reordenação é aplicada pelo destino no drop.
+        return None
+
 
 class FcamToolsGroupViewProvider(_BaseViewProvider):
     _default_icon = "fcam_tools_folder"
@@ -1369,6 +1386,37 @@ class FcamSetupViewProvider(_BaseViewProvider):
             except Exception:
                 pass
 
+    # Arrastar operações para reordenar o programa (estilo Fusion).
+    def canDragObjects(self, *_args: Any) -> bool:
+        return True
+
+    def canDragObject(self, *args: Any) -> bool:
+        obj = _dragged_operation_from_args(args)
+        setup = self.Object
+        if obj is None or setup is None or not _is_operation(obj):
+            return False
+        return getattr(obj, "Setup", None) is setup
+
+    def dragObject(self, *_args: Any) -> None:
+        # A reordenação acontece no dropObjectEx do destino.
+        return None
+
+    def canDropObjects(self, *_args: Any) -> bool:
+        return True
+
+    def canDropObject(self, *args: Any) -> bool:
+        return _can_reorder_drop(self.Object, _dragged_operation_from_args(args))
+
+    def canDropObjectEx(self, *args: Any) -> bool:
+        return _can_reorder_drop(self.Object, _dragged_operation_from_args(args))
+
+    def dropObject(self, *args: Any) -> None:
+        _drop_operation_onto(self.Object, args)
+
+    def dropObjectEx(self, *args: Any) -> str:
+        _drop_operation_onto(self.Object, args)
+        return ""
+
     def claimChildren(self) -> list[Any]:
         children: list[Any] = []
         setup = self.Object
@@ -1543,6 +1591,23 @@ class FcamOperationViewProvider(_BaseViewProvider):
     def claimChildren(self) -> list[Any]:
         preview = getattr(self.Object, "PreviewGroup", None) if self.Object is not None else None
         return [preview] if preview is not None else []
+
+    # Reordenar o programa arrastando uma operação sobre outra.
+    def canDropObjects(self, *_args: Any) -> bool:
+        return True
+
+    def canDropObject(self, *args: Any) -> bool:
+        return _can_reorder_drop(self.Object, _dragged_operation_from_args(args))
+
+    def canDropObjectEx(self, *args: Any) -> bool:
+        return _can_reorder_drop(self.Object, _dragged_operation_from_args(args))
+
+    def dropObject(self, *args: Any) -> None:
+        _drop_operation_onto(self.Object, args)
+
+    def dropObjectEx(self, *args: Any) -> str:
+        _drop_operation_onto(self.Object, args)
+        return ""
 
     def _open_editor(self) -> bool:
         if self.Object is None:
@@ -2661,6 +2726,218 @@ def move_operation_order(operation: Any, delta: int) -> bool:
         return True
     except Exception:
         return False
+
+
+def move_operation_relative(operation: Any, target: Any, *, after: bool = False) -> bool:
+    """Move a operação para antes/depois de outra operação do mesmo Setup.
+
+    Também funciona ao arrastar de/para pastas: a operação é retirada do
+    contêiner atual (job ou pasta) e inserida no contêiner da operação alvo,
+    preservando a ordem relativa dos demais objetos.
+    """
+    if (
+        not _is_operation(operation)
+        or not _is_operation(target)
+        or operation is target
+    ):
+        return False
+    doc = operation.Document
+    job = next((o for o in getattr(operation, "InList", []) if _is_job(o)), None) or find_job(doc)
+    if job is None:
+        return False
+    setup = getattr(operation, "Setup", None)
+    if not _is_setup(setup) or getattr(target, "Setup", None) is not setup:
+        return False
+    try:
+        src_parent = _operation_container(operation, job)
+        dst_parent = _operation_container(target, job)
+        src_group = list(getattr(src_parent, "Group", None) or [])
+        dst_group = list(getattr(dst_parent, "Group", None) or [])
+        if operation not in src_group or target not in dst_group:
+            return False
+        src_group.remove(operation)
+        if src_parent is dst_parent:
+            dst_group = src_group
+        idx = dst_group.index(target)
+        if after:
+            idx += 1
+        dst_group.insert(idx, operation)
+        if src_parent is not dst_parent:
+            src_parent.Group = src_group
+        dst_parent.Group = dst_group
+    except Exception:
+        return False
+    try:
+        for obj in (src_parent, dst_parent, setup, job):
+            if obj is not None:
+                obj.touch()
+        refresh_setup_tree(setup)
+        doc.recompute()
+        for obj in list(getattr(doc, "Objects", []) or []):
+            vo = getattr(obj, "ViewObject", None)
+            if vo is not None:
+                try:
+                    vo.update()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return True
+
+
+def _operation_container(operation: Any, job: Any) -> Any:
+    """Contêiner real (job ou pasta) cuja propriedade Group contém a operação."""
+    for parent in getattr(operation, "InList", None) or []:
+        if parent is job or _is_folder(parent):
+            try:
+                if operation in (getattr(parent, "Group", None) or []):
+                    return parent
+            except Exception:
+                pass
+    return job
+
+
+def _dragged_operation_from_args(args: tuple[Any, ...]) -> Any:
+    """Extrai a operação arrastada dos argumentos dos callbacks DnD do FreeCAD."""
+    for arg in args:
+        try:
+            if _is_operation(arg):
+                return arg
+        except Exception:
+            continue
+    return None
+
+
+def _can_reorder_drop(target: Any, dragged: Any) -> bool:
+    if not _is_operation(dragged) or dragged is None:
+        return False
+    if _is_operation(target):
+        setup = getattr(target, "Setup", None)
+        if dragged is target or not _is_setup(setup):
+            return False
+    elif _is_setup(target):
+        setup = target
+    else:
+        return False
+    if getattr(dragged, "Setup", None) is not setup:
+        return False
+    # Não deixa o Qt/FreeCAD transformar em cópia/atalho com Ctrl/Alt.
+    try:
+        from PySide6 import QtCore, QtWidgets
+        mods = QtWidgets.QApplication.keyboardModifiers()
+        if mods & (QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _hovered_tree_operation(setup: Any) -> tuple[Any, bool]:
+    """Retorna (operação sob o cursor, cursor na metade inferior da linha)."""
+    try:
+        from PySide6 import QtGui, QtWidgets
+        import FreeCADGui as Gui
+        mw = Gui.getMainWindow()
+    except Exception:
+        return None, False
+    if mw is None or setup is None:
+        return None, False
+    try:
+        job = None
+        for parent in getattr(setup, "InList", None) or []:
+            if _is_job(parent):
+                job = parent
+                break
+        job = job or find_job(getattr(setup, "Document", None))
+        if job is None:
+            return None, False
+        pos = QtGui.QCursor.pos()
+        for tree in mw.findChildren(QtWidgets.QTreeWidget):
+            try:
+                if tree.metaObject().className() != "Gui::TreeWidget" or not tree.isVisible():
+                    continue
+                viewport = tree.viewport()
+                local = viewport.mapFromGlobal(pos)
+                if not viewport.rect().contains(local):
+                    continue
+                item = tree.itemAt(local)
+                if item is None:
+                    continue
+                label = str(item.text(0))
+                for op in job_operations(job):
+                    if (str(getattr(op, "Label", "")) == label
+                            and getattr(op, "Setup", None) is setup):
+                        rect = tree.visualItemRect(item)
+                        return op, local.y() > rect.center().y()
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None, False
+
+
+def _cursor_is_after_operation(target: Any) -> bool:
+    setup = getattr(target, "Setup", None)
+    hovered, after = _hovered_tree_operation(setup)
+    if hovered is target:
+        return bool(after)
+    return False
+
+
+def _drop_operation_onto(target: Any, args: tuple[Any, ...]) -> bool:
+    dragged = _dragged_operation_from_args(args)
+    if not _can_reorder_drop(target, dragged):
+        return False
+    ok = False
+    if _is_operation(target):
+        after = _cursor_is_after_operation(target)
+        ok = move_operation_relative(dragged, target, after=after)
+    elif _is_setup(target):
+        setup = target
+        hovered, after = _hovered_tree_operation(setup)
+        if hovered is not None and hovered is not dragged:
+            ok = move_operation_relative(dragged, hovered, after=after)
+        else:
+            # Solto no cabeçalho do Setup: manda para o começo do programa.
+            job = next((o for o in getattr(setup, "InList", []) or [] if _is_job(o)), None) or find_job(setup.Document)
+            if job is not None:
+                others = [
+                    o for o in job_operations(job)
+                    if getattr(o, "Setup", None) is setup and o is not dragged
+                ]
+                if others:
+                    ok = move_operation_relative(dragged, others[0], after=False)
+    if ok:
+        _reselect_operation_after_drop(dragged)
+    return ok
+
+
+def _reselect_operation_after_drop(operation: Any) -> None:
+    try:
+        from PySide6 import QtCore
+    except Exception:
+        return
+    try:
+        name = str(operation.Name)
+        doc = operation.Document
+    except Exception:
+        return
+
+    def _restore() -> None:
+        try:
+            import FreeCADGui as Gui
+            obj = doc.getObject(name) if doc is not None else None
+            if obj is None:
+                return
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(obj)
+        except Exception:
+            pass
+
+    try:
+        QtCore.QTimer.singleShot(0, _restore)
+    except Exception:
+        pass
 
 
 def delete_operation(operation: Any) -> bool:
