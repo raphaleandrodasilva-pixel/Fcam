@@ -1738,6 +1738,10 @@ class FcamOperationViewProvider(_BaseViewProvider):
             up_action.triggered.connect(lambda _checked=False: self._move_order(-1))
             down_action = menu.addAction("Mover para baixo")
             down_action.triggered.connect(lambda _checked=False: self._move_order(1))
+            start_action = menu.addAction("Mover para o início do programa")
+            start_action.triggered.connect(lambda _checked=False: self._move_to_edge(False))
+            end_action = menu.addAction("Mover para o fim do programa")
+            end_action.triggered.connect(lambda _checked=False: self._move_to_edge(True))
         except Exception:
             pass
         # E4: mover para outro Setup compatível do mesmo trabalho.
@@ -1800,6 +1804,11 @@ class FcamOperationViewProvider(_BaseViewProvider):
             except Exception:
                 pass
             return False
+
+    def _move_to_edge(self, to_end: bool) -> bool:
+        if self.Object is None:
+            return False
+        return move_operation_to_program_edge(self.Object, to_end=bool(to_end))
 
     def _move_order(self, delta: int) -> bool:
         if self.Object is None:
@@ -2783,6 +2792,27 @@ def move_operation_relative(operation: Any, target: Any, *, after: bool = False)
     except Exception:
         pass
     return True
+
+
+def move_operation_to_program_edge(operation: Any, *, to_end: bool = False) -> bool:
+    """Move a operação para o início ou para o fim do programa do mesmo Setup."""
+    if not _is_operation(operation):
+        return False
+    doc = operation.Document
+    job = next((o for o in getattr(operation, "InList", []) or [] if _is_job(o)), None) or find_job(doc)
+    if job is None:
+        return False
+    setup = getattr(operation, "Setup", None)
+    if not _is_setup(setup):
+        return False
+    siblings = [
+        o for o in job_operations(job)
+        if getattr(o, "Setup", None) is setup and o is not operation
+    ]
+    if not siblings:
+        return False
+    target = siblings[-1] if to_end else siblings[0]
+    return move_operation_relative(operation, target, after=bool(to_end))
 
 
 def _operation_container(operation: Any, job: Any) -> Any:
