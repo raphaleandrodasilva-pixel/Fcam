@@ -7,7 +7,8 @@ fixação aumentada por (raio da ferramenta + offset lateral), abaixo de
 entram nessa zona e faz os deslocamentos passarem por cima dela.
 
 Setup.FixturesJson = [{"name", "object", "top": None|z global, "side_offset",
-"z_offset", "enabled"}]
+"z_offset", "enabled", "refs"?}]  — "refs" = [[objeto, "Edge3"|"Face2"], ...]:
+contorno formado por arestas escolhidas (ou o contorno externo de faces).
 """
 
 from __future__ import annotations
@@ -42,7 +43,10 @@ def load_fixtures(setup: Any) -> list[dict[str, Any]]:
             top = None if top in (None, "") else float(top)
         except (TypeError, ValueError):
             top = None
+        refs = [[str(r[0]), str(r[1])] for r in (item.get("refs") or [])
+                if isinstance(r, (list, tuple)) and len(r) == 2]
         out.append({
+            "refs": refs,
             "name": str(item.get("name") or item["object"]),
             "object": str(item["object"]),
             "top": top,
@@ -117,6 +121,32 @@ def _footprint_loops(shape: Any) -> list[list[tuple[float, float]]]:
     return loops
 
 
+def ref_wires(doc: Any, refs: list[list[str]], name: str = "") -> list[Any]:
+    """Contornos fechados a partir de arestas (ordenadas/unidas) e faces (contorno externo)."""
+    import Part
+    edges, wires = [], []
+    for obj_name, sub in refs:
+        obj = doc.getObject(obj_name) if doc is not None else None
+        try:
+            el = obj.Shape.getElement(sub)
+        except Exception:
+            raise ToolpathError(f"Fixação '{name}': o elemento {obj_name}.{sub} não existe mais no documento.",
+                                code="E_SETUP")
+        if sub.startswith("Face"):
+            wires.append(el.OuterWire)
+        else:
+            edges.append(el)
+    if edges:
+        for group in Part.sortEdges(edges):
+            w = Part.Wire(group)
+            if not w.isClosed():
+                raise ToolpathError(
+                    f"Fixação '{name}': as arestas escolhidas não formam um contorno fechado.", code="E_SETUP",
+                    hint="Selecione todas as arestas do contorno (Ctrl+clique) ou uma face.")
+            wires.append(w)
+    return wires
+
+
 def fixture_zones(setup: Any, doc: Any | None = None) -> list[dict[str, Any]]:
     """Zonas no WCS: {"name", "loops" (pegada XY), "top" (Z do topo), offsets, "shape" (global)}."""
     fixtures = [f for f in load_fixtures(setup) if f["enabled"]]
@@ -129,6 +159,9 @@ def fixture_zones(setup: Any, doc: Any | None = None) -> list[dict[str, Any]]:
     for fx in fixtures:
         obj = doc.getObject(fx["object"]) if doc is not None else None
         shape = getattr(obj, "Shape", None) if obj is not None else None
+        if fx.get("refs") and shape is not None:
+            import Part
+            shape = Part.Compound(ref_wires(doc, fx["refs"], fx["name"]))
         if shape is None or shape.isNull():
             raise ToolpathError(f"Fixação '{fx['name']}': o objeto '{fx['object']}' não existe mais no documento.",
                                 code="E_SETUP")

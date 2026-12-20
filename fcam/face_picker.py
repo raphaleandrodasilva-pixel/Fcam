@@ -289,3 +289,93 @@ def pick_point_nonmodal(doc: Any, freecad_gui: Any, parent: QtWidgets.QWidget | 
     result = bar._chosen if bar.result() == int(QtWidgets.QDialog.Accepted) else None
     bar.deleteLater()
     return result
+
+
+class MultiPickBar(FacePickBar):
+    """Seleção por clique de vários objetos (``mode="objects"``) ou de arestas/faces
+    que formam um contorno (``mode="contour"``). Aceita também a pré-seleção."""
+
+    def __init__(self, doc: Any, mode: str = "objects", freecad_gui: Any | None = None,
+                 title: str = "Selecionar no modelo", hint: str | None = None, single: bool = False):
+        self._mode = mode
+        self._single = bool(single)
+        if hint is None:
+            hint = ("Clique nos corpos no viewport (Ctrl+clique para vários) e depois em Concluir seleção."
+                    if mode == "objects" else
+                    "Clique nas arestas que formam um contorno fechado (Ctrl+clique) ou em faces planas "
+                    "(o contorno externo de cada face é usado) e depois em Concluir seleção.")
+        super().__init__(doc, parent=None, freecad_gui=freecad_gui, title=title, hint=hint)
+
+    @staticmethod
+    def _usable_object(obj: Any) -> bool:
+        if getattr(getattr(obj, "Proxy", None), "Type", "").startswith("Fcam::"):
+            return False
+        shape = getattr(obj, "Shape", None)
+        try:
+            return shape is not None and not shape.isNull() and bool(
+                shape.Solids or any(w.isClosed() for w in shape.Wires))
+        except Exception:
+            return False
+
+    def selected_face(self) -> dict[str, Any] | None:  # nome herdado da barra base
+        if self._gui is None:
+            return self._chosen
+        try:
+            selection = self._gui.Selection.getSelectionEx()
+        except Exception:
+            return None
+        if self._mode == "objects":
+            names: list[str] = []
+            labels: list[str] = []
+            for sel in selection:
+                obj = getattr(sel, "Object", None)
+                if obj is None or obj.Name in names or not self._usable_object(obj):
+                    continue
+                names.append(obj.Name)
+                labels.append(str(getattr(obj, "Label", obj.Name)))
+            if not names:
+                return None
+            if self._single:
+                names, labels = names[-1:], labels[-1:]
+            return {"objects": names, "label": ", ".join(labels)}
+        refs: list[list[str]] = []
+        for sel in selection:
+            obj = getattr(sel, "Object", None)
+            if obj is None:
+                continue
+            for sub in getattr(sel, "SubElementNames", []) or []:
+                sub = str(sub)
+                if sub.startswith(("Edge", "Face")) and [obj.Name, sub] not in refs:
+                    refs.append([obj.Name, sub])
+        if not refs:
+            return None
+        n_e = sum(1 for _o, s in refs if s.startswith("Edge"))
+        n_f = len(refs) - n_e
+        parts = ([f"{n_e} aresta(s)"] if n_e else []) + ([f"{n_f} face(s)"] if n_f else [])
+        return {"refs": refs, "label": " + ".join(parts)}
+
+    def _poll(self) -> None:
+        res = self.selected_face()
+        self.done_btn.setEnabled(res is not None)
+        if res:
+            self.info_label.setText(res["label"])
+        else:
+            self.info_label.setText("Nenhum corpo selecionado" if self._mode == "objects"
+                                    else "Nenhuma aresta/face selecionada")
+
+
+def pick_multi_nonmodal(doc: Any, freecad_gui: Any, mode: str = "objects", title: str = "Selecionar no modelo",
+                        hint: str | None = None, single: bool = False) -> dict[str, Any] | None:
+    """Abre a barra de seleção múltipla sem bloquear o viewport. None = cancelado."""
+    if freecad_gui is None or not hasattr(freecad_gui, "getMainWindow"):
+        return None
+    bar = MultiPickBar(doc, mode=mode, freecad_gui=freecad_gui, title=title, hint=hint, single=single)
+    loop = QtCore.QEventLoop()
+    bar.finished.connect(loop.exit)
+    bar.show()
+    bar.raise_()
+    bar.activateWindow()
+    loop.exec_()
+    result = bar._chosen if bar.result() == int(QtWidgets.QDialog.Accepted) else None
+    bar.deleteLater()
+    return result

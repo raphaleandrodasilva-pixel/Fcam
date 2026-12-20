@@ -370,6 +370,22 @@ def main_editors():
             edit_setup.fixtures_table.setCurrentCell(0, 1)
             edit_setup._remove_fixture_row()
             assert edit_setup._collect_fixtures() == []
+            # Seleção por clique: vários corpos de uma vez, contorno por arestas, corpo do bruto.
+            _cands = [n for n, _l in edit_setup._fixture_candidates()]
+            edit_setup._apply_fixture_pick({"objects": _cands[:2]})
+            edit_setup._apply_fixture_pick({"objects": _cands[:2]})  # repetidos não duplicam
+            assert edit_setup.fixtures_table.rowCount() == min(2, len(_cands))
+            edit_setup._apply_fixture_pick({"refs": [[_cands[0], "Edge1"], [_cands[0], "Edge2"]]})
+            _fx = edit_setup._collect_fixtures()
+            assert _fx[-1]["refs"] == [[_cands[0], "Edge1"], [_cands[0], "Edge2"]], _fx
+            assert _fx[-1]["object"] == _cands[0]
+            while edit_setup.fixtures_table.rowCount():
+                edit_setup.fixtures_table.setCurrentCell(0, 1)
+                edit_setup._remove_fixture_row()
+            _sname = edit_setup.stock_object_combo.itemData(1)
+            edit_setup._apply_stock_pick({"objects": [_sname]})
+            assert edit_setup.stock_object_combo.currentData() == _sname
+            edit_setup.stock_object_combo.setCurrentIndex(0)
             edit_setup.name_edit.setText("Setup Fresamento")
             edit_setup.op_type_combo.setCurrentIndex(edit_setup.op_type_combo.findData("Milling"))
             app.processEvents()

@@ -416,8 +416,43 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             parent.installEventFilter(self)
         except Exception:
             pass
+        self._hidden_doc_objects: list[Any] = []
+        self._hide_document_models()
         self._apply_panel_options()
         self._update_playback()
+
+    def _hide_document_models(self) -> None:
+        """Esconde a peça (e o corpo do bruto sólido) originais do documento durante a
+        simulação: a cena desenha a própria peça/bruto, e o objeto original visível
+        ignoraria a opção "Peça" do painel. Restaurado em close()."""
+        setups = [ctx.get("setup") for ctx in (getattr(self, "_scope_contexts", None) or [])]
+        setups.append(getattr(self, "setup", None))
+        objs: list[Any] = []
+        for setup in setups:
+            if setup is None:
+                continue
+            cands = [getattr(setup, "Model", None)]
+            if str(getattr(setup, "StockMode", "")) == "Solid":
+                cands.append(getattr(setup, "StockObject", None))
+            for obj in cands:
+                if obj is not None and obj not in objs:
+                    objs.append(obj)
+        for obj in objs:
+            try:
+                vo = obj.ViewObject
+                if vo is not None and bool(vo.Visibility):
+                    vo.Visibility = False
+                    self._hidden_doc_objects.append(obj)
+            except Exception:
+                pass
+
+    def _restore_document_models(self) -> None:
+        for obj in getattr(self, "_hidden_doc_objects", []) or []:
+            try:
+                obj.ViewObject.Visibility = True
+            except Exception:
+                pass
+        self._hidden_doc_objects = []
 
     def _viewport_rect(self) -> tuple[int, int, int, int] | None:
         """Retângulo do viewport 3D em coordenadas do parent (main window)."""
@@ -1210,6 +1245,7 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                     pass
         self.panel = None
         self.playback_bar = None
+        self._restore_document_models()
         super().close()
 
 

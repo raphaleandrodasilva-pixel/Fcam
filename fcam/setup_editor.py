@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import math
 from typing import Any
 
@@ -18,7 +20,7 @@ from . import post_profiles as postprof
 from . import coords as coord
 from . import user_defaults
 from .program_settings import WCS_CHOICES, apply_program_options, program_options_from_setup
-from .face_picker import pick_face_nonmodal
+from .face_picker import pick_face_nonmodal, pick_multi_nonmodal
 from .icons import icon_path
 from .tool_manager import app_style, apply_dark_palette, style_all_combos
 from . import ui_messages as _uimsg  # noqa: E402
@@ -1031,7 +1033,13 @@ class SetupDialog(QtWidgets.QDialog):
         solid_form.setContentsMargins(8, 12, 8, 8)
         self.stock_object_combo = QtWidgets.QComboBox()
         self.stock_object_combo.currentIndexChanged.connect(self._on_changed)
-        solid_form.addRow("Corpo", self.stock_object_combo)
+        stock_row = QtWidgets.QHBoxLayout()
+        stock_row.addWidget(self.stock_object_combo, 1)
+        self.stock_object_pick_btn = QtWidgets.QPushButton("Selecionar no modelo…")
+        self.stock_object_pick_btn.setToolTip("Clique no corpo do bruto na vista 3D.")
+        self.stock_object_pick_btn.clicked.connect(lambda: self._request_object_pick("stock_body"))
+        stock_row.addWidget(self.stock_object_pick_btn)
+        solid_form.addRow("Corpo", stock_row)
         solid_hint = QtWidgets.QLabel(
             "Use um corpo modelado como bruto (fundido, forjado, peça já usinada). A simulação parte da forma "
             "real; topo e fundo do bruto vêm do corpo. O corpo deve envolver o modelo."
@@ -1058,6 +1066,14 @@ class SetupDialog(QtWidgets.QDialog):
     def _build_fixtures_group(self, layout: Any) -> None:
         self.fixtures_group = QtWidgets.QGroupBox("Fixações (as operações de fresa não usinam nestas regiões)")
         lay = QtWidgets.QVBoxLayout(self.fixtures_group)
+        fx_hint = QtWidgets.QLabel(
+            "Cada linha é uma fixação (adicione quantas precisar). Use \"Selecionar corpos\" para clicar nas "
+            "morsas/grampos na vista 3D (vários de uma vez) ou \"Selecionar contorno\" para clicar nas arestas "
+            "ou numa face que delimitam a fixação."
+        )
+        fx_hint.setObjectName("Muted")
+        fx_hint.setWordWrap(True)
+        lay.addWidget(fx_hint)
         self.fixtures_table = QtWidgets.QTableWidget(0, len(self.FIXTURE_COLUMNS))
         self.fixtures_table.setHorizontalHeaderLabels(self.FIXTURE_COLUMNS)
         self.fixtures_table.verticalHeader().setVisible(False)
@@ -1073,6 +1089,15 @@ class SetupDialog(QtWidgets.QDialog):
         self.fixture_add_btn.clicked.connect(lambda: self._add_fixture_row(None))
         self.fixture_del_btn = QtWidgets.QPushButton("Remover")
         self.fixture_del_btn.clicked.connect(self._remove_fixture_row)
+        self.fixture_pick_btn = QtWidgets.QPushButton("Selecionar corpos…")
+        self.fixture_pick_btn.setToolTip("Clique nos corpos das fixações na vista 3D; cada corpo vira uma linha.")
+        self.fixture_pick_btn.clicked.connect(lambda: self._request_object_pick("fixture_objects"))
+        self.fixture_contour_btn = QtWidgets.QPushButton("Selecionar contorno…")
+        self.fixture_contour_btn.setToolTip(
+            "Clique nas arestas de um contorno fechado ou em faces (contorno externo) na vista 3D.")
+        self.fixture_contour_btn.clicked.connect(lambda: self._request_object_pick("fixture_contour"))
+        row.addWidget(self.fixture_pick_btn)
+        row.addWidget(self.fixture_contour_btn)
         row.addWidget(self.fixture_add_btn)
         row.addWidget(self.fixture_del_btn)
         row.addStretch(1)
@@ -1103,7 +1128,14 @@ class SetupDialog(QtWidgets.QDialog):
         combo = QtWidgets.QComboBox()
         for name, label in self._fixture_candidates():
             combo.addItem(label, name)
-        if item.get("object"):
+        if item.get("refs"):
+            obj = self._doc.getObject(str(item.get("object", ""))) if self._doc is not None else None
+            label = str(getattr(obj, "Label", item.get("object", "")))
+            subs = ", ".join(sub for _o, sub in item["refs"][:4]) + ("…" if len(item["refs"]) > 4 else "")
+            combo.insertItem(0, f"Contorno: {label} · {subs}",
+                             "refs:" + json.dumps({"object": item.get("object"), "refs": item["refs"]}))
+            combo.setCurrentIndex(0)
+        elif item.get("object"):
             idx = combo.findData(item["object"])
             if idx < 0:
                 combo.addItem(f"{item['object']} (não encontrado)", item["object"])
@@ -1139,6 +1171,13 @@ class SetupDialog(QtWidgets.QDialog):
             name = str(combo.currentData() or "") if combo is not None else ""
             if not name:
                 continue
+            refs: list[list[str]] = []
+            if name.startswith("refs:"):
+                try:
+                    data = json.loads(name[5:])
+                    name, refs = str(data.get("object") or ""), [list(r) for r in data.get("refs") or []]
+                except Exception:
+                    continue
             txt = (t.item(r, 1).text() if t.item(r, 1) is not None else "").strip().replace(",", ".")
             try:
                 top = float(txt) if txt else None
@@ -1147,7 +1186,60 @@ class SetupDialog(QtWidgets.QDialog):
             out.append({"name": combo.currentText(), "object": name, "top": top,
                         "side_offset": float(t.cellWidget(r, 2).value()),
                         "z_offset": float(t.cellWidget(r, 3).value()), "enabled": True})
+            if refs:
+                out[-1]["refs"] = refs
         return out
+
+    # ------------------------------------------------- seleção por clique
+    def _request_object_pick(self, kind: str) -> None:
+        if self.isModal() and self._gui is not None and hasattr(self._gui, "getMainWindow"):
+            self._pending_pick = (kind, None)
+            self.done(2)
+            return
+        self.status_label.setText("Seleção no modelo disponível na interface gráfica.")
+
+    def _run_object_pick(self, kind: str) -> None:
+        if kind == "stock_body":
+            res = pick_multi_nonmodal(self._doc, self._gui, mode="objects", single=True,
+                                      title="Corpo do bruto",
+                                      hint="Clique no corpo sólido que é o bruto e depois em Concluir seleção.")
+            self._apply_stock_pick(res)
+        elif kind == "fixture_objects":
+            self._apply_fixture_pick(pick_multi_nonmodal(self._doc, self._gui, mode="objects",
+                                                         title="Fixações (corpos)"))
+        else:
+            self._apply_fixture_pick(pick_multi_nonmodal(self._doc, self._gui, mode="contour",
+                                                         title="Fixação (contorno)"))
+        self._clear_viewport_selection()
+
+    def _apply_stock_pick(self, res: dict[str, Any] | None) -> None:
+        if not res or not res.get("objects"):
+            return
+        name = str(res["objects"][0])
+        combo = self.stock_object_combo
+        idx = combo.findData(name)
+        if idx < 0:
+            obj = self._doc.getObject(name) if self._doc is not None else None
+            if obj is None or not getattr(getattr(obj, "Shape", None), "Solids", None):
+                _uimsg.information(self, "Corpo do bruto", "O objeto escolhido não é um sólido.")
+                return
+            self._model_objects[name] = obj
+            combo.addItem(str(getattr(obj, "Label", name)), name)
+            idx = combo.count() - 1
+        combo.setCurrentIndex(idx)
+        self._on_changed()
+
+    def _apply_fixture_pick(self, res: dict[str, Any] | None) -> None:
+        if not res:
+            return
+        if res.get("refs"):
+            refs = [list(r) for r in res["refs"]]
+            self._add_fixture_row({"object": refs[0][0], "refs": refs})
+            return
+        existing = {str(it["object"]) for it in self._collect_fixtures() if not it.get("refs")}
+        for name in res.get("objects") or []:
+            if str(name) not in existing:
+                self._add_fixture_row({"object": str(name)})
 
     def _load_fixtures(self) -> None:
         self.fixtures_table.setRowCount(0)
@@ -1700,6 +1792,9 @@ class SetupDialog(QtWidgets.QDialog):
             if code == 2 and self._pending_pick:
                 _kind, key = self._pending_pick
                 self._pending_pick = None
+                if _kind in ("stock_body", "fixture_objects", "fixture_contour"):
+                    self._run_object_pick(_kind)
+                    continue
                 if _kind in ("wcs_z", "wcs_x"):
                     is_z = _kind == "wcs_z"
                     res = pick_face_nonmodal(

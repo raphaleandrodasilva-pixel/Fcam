@@ -151,6 +151,27 @@ class FixtureTest(unittest.TestCase):
         gone = tpv.generate_operation(op)
         self.assertEqual(gone["error_info"]["code"], "E_SETUP")
 
+    def test_contour_from_edges_and_face_refs(self):
+        top_face = next(i for i, f in enumerate(self.clamp.Shape.Faces, 1)
+                        if abs(f.CenterOfMass.z - 14.0) < 1e-6)
+        face_edges = self.clamp.Shape.Faces[top_face - 1].Edges
+        edge_names = []
+        for e in face_edges:
+            idx = next(i for i, ce in enumerate(self.clamp.Shape.Edges, 1) if ce.isSame(e))
+            edge_names.append(["Grampo", f"Edge{idx}"])
+        for refs in (edge_names, [["Grampo", f"Face{top_face}"]]):
+            self._set(refs=refs)
+            self.assertEqual(fx.load_fixtures(self.setup)[0]["refs"], refs)
+            zones = fx.fixture_zones(self.setup)
+            self.assertEqual(len(zones), 1)
+            xs = [p[0] for p in zones[0]["loops"][0]]
+            self.assertAlmostEqual(max(xs) - min(xs), 10.0, places=3)
+            self.assertIsNotNone(zones[0]["shape"])
+        self._set(refs=edge_names[:2])
+        with self.assertRaises(tpv.ToolpathError) as cm:
+            fx.fixture_zones(self.setup)
+        self.assertIn("fechado", str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
