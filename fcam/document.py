@@ -2698,43 +2698,27 @@ def derive_operation(doc: Any, operation: Any, new_kind: str, label: str | None 
 
 def move_operation_order(operation: Any, delta: int) -> bool:
     """Reordena a operação entre as irmãs do mesmo Setup (delta -1 sobe, +1 desce)."""
-    if not _is_operation(operation):
+    if not _is_operation(operation) or int(delta) == 0:
         return False
     doc = operation.Document
-    job = next((o for o in getattr(operation, "InList", []) if _is_job(o)), None) or find_job(doc)
+    job = next((o for o in getattr(operation, "InList", []) or [] if _is_job(o)), None) or find_job(doc)
     if job is None:
         return False
-    try:
-        group = list(getattr(job, "Group", []) or [])
-        setup = getattr(operation, "Setup", None)
-        indices = [i for i, o in enumerate(group)
-                   if _is_operation(o) and getattr(o, "Setup", None) is setup]
-        if operation not in [group[i] for i in indices]:
-            return False
-        pos = indices.index(next(i for i in indices if group[i] is operation))
-        target_pos = pos + int(delta)
-        if target_pos < 0 or target_pos >= len(indices):
-            return False
-        i, j = indices[pos], indices[target_pos]
-        group[i], group[j] = group[j], group[i]
-        try:
-            job.Group = group
-        except Exception:
-            # Alternativa: remover e readicionar na ordem desejada.
-            for o in list(getattr(job, "Group", []) or []):
-                try:
-                    job.removeObject(o)
-                except Exception:
-                    pass
-            for o in group:
-                try:
-                    job.addObject(o)
-                except Exception:
-                    pass
-        doc.recompute()
-        return True
-    except Exception:
+    setup = getattr(operation, "Setup", None)
+    if not _is_setup(setup):
         return False
+    siblings = [
+        o for o in job_operations(job)
+        if getattr(o, "Setup", None) is setup
+    ]
+    if operation not in siblings:
+        return False
+    pos = siblings.index(operation)
+    target_pos = pos + int(delta)
+    if target_pos < 0 or target_pos >= len(siblings):
+        return False
+    target = siblings[target_pos]
+    return move_operation_relative(operation, target, after=int(delta) > 0)
 
 
 def move_operation_relative(operation: Any, target: Any, *, after: bool = False) -> bool:
