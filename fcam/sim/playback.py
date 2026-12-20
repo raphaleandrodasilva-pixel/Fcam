@@ -52,6 +52,10 @@ _BAR_STYLE = (
 )
 
 
+# Níveis de velocidade da reprodução (pontos avançados por quadro).
+SPEED_LEVELS = (("Lenta", 1.0), ("Normal", 4.0), ("Rápida", 12.0), ("Muito rápida", 30.0))
+
+
 class SimControlPanel(QtWidgets.QWidget):
     def __init__(self, session: Any, parent: Any):
         super().__init__(parent)
@@ -105,11 +109,33 @@ class SimControlPanel(QtWidgets.QWidget):
             row.addWidget(rb)
         row.addStretch(1)
         layout.addLayout(row)
+        color_row = QtWidgets.QHBoxLayout()
+        color_row.setSpacing(4)
+        color_row.addWidget(QtWidgets.QLabel("Cor"))
+        self.stock_color_combo = QtWidgets.QComboBox()
+        self.stock_color_combo.setToolTip("Cor do bruto ainda não usinado (fica salva para as próximas simulações).")
+        for label, rgb in simmat.STOCK_PALETTE:
+            self.stock_color_combo.addItem(self._swatch(rgb), label, simmat.color_to_hex(rgb))
+        self.stock_color_combo.addItem("Outra…", "custom")
+        self._select_stock_color(simmat.color_to_hex(simmat.STOCK_COLOR))
+        self.stock_color_combo.currentIndexChanged.connect(self._on_stock_color_changed)
+        color_row.addWidget(self.stock_color_combo, 1)
+        layout.addLayout(color_row)
         res_row = QtWidgets.QHBoxLayout()
         res_row.setSpacing(4)
-        res_row.addWidget(QtWidgets.QLabel("Resolução"))
+        res_row.addWidget(QtWidgets.QLabel("Qualidade"))
+        self.quality_combo = QtWidgets.QComboBox()
+        for label, key in (("Fina", "fine"), ("Média", "medium"), ("Grossa", "coarse"),
+                           ("Personalizada", "custom")):
+            self.quality_combo.addItem(label, key)
+        self.quality_combo.setCurrentIndex(1)
+        self.quality_combo.setToolTip(
+            "Detalhe da remoção de material. Fina: paredes e furos mais lisos, mais lenta. "
+            "Grossa: mais rápida, bordas serrilhadas. Personalizada: informe a resolução em mm.")
+        self.quality_combo.currentIndexChanged.connect(self._on_quality_changed)
+        res_row.addWidget(self.quality_combo, 1)
         self.resolution_spin = QtWidgets.QDoubleSpinBox()
-        self.resolution_spin.setRange(0.25, 20.0)
+        self.resolution_spin.setRange(0.1, 20.0)
         self.resolution_spin.setDecimals(2)
         self.resolution_spin.setSingleStep(0.25)
         self.resolution_spin.setValue(1.0)
@@ -117,6 +143,7 @@ class SimControlPanel(QtWidgets.QWidget):
         self.resolution_spin.setToolTip("Resolução do mapa de alturas (3 eixos) / perfil do torno.")
         self.resolution_spin.valueChanged.connect(self._on_resolution_changed)
         res_row.addWidget(self.resolution_spin)
+        self.resolution_spin.setVisible(False)
         layout.addLayout(res_row)
         self.material_warning_label = QtWidgets.QLabel("")
         self.material_warning_label.setWordWrap(True)
@@ -228,6 +255,45 @@ class SimControlPanel(QtWidgets.QWidget):
     def _on_resolution_changed(self, value: float) -> None:
         self.session.set_material_resolution(float(value))
 
+    @staticmethod
+    def _swatch(rgb: Any) -> Any:
+        pix = QtGui.QPixmap(14, 14)
+        pix.fill(QtGui.QColor.fromRgbF(float(rgb[0]), float(rgb[1]), float(rgb[2])))
+        return QtGui.QIcon(pix)
+
+    def _select_stock_color(self, hex_color: str) -> None:
+        combo = self.stock_color_combo
+        combo.blockSignals(True)
+        idx = combo.findData(hex_color)
+        if idx < 0:
+            rgb = simmat.hex_to_color(hex_color)
+            if rgb is not None:
+                combo.insertItem(combo.count() - 1, self._swatch(rgb), f"Personalizada {hex_color}", hex_color)
+                idx = combo.findData(hex_color)
+        combo.setCurrentIndex(max(0, idx))
+        combo.blockSignals(False)
+
+    def _on_stock_color_changed(self, *_args: Any) -> None:
+        data = str(self.stock_color_combo.currentData() or "")
+        if data == "custom":
+            cur = simmat.STOCK_COLOR
+            col = QtWidgets.QColorDialog.getColor(
+                QtGui.QColor.fromRgbF(float(cur[0]), float(cur[1]), float(cur[2])), self, "Cor do bruto")
+            if not col.isValid():
+                self._select_stock_color(simmat.color_to_hex(cur))
+                return
+            data = col.name()
+            self._select_stock_color(data)
+        rgb = simmat.hex_to_color(data)
+        if rgb is not None:
+            self.session.set_stock_color(rgb)
+
+    def _on_quality_changed(self, *_args: Any) -> None:
+        level = str(self.quality_combo.currentData() or "medium")
+        self.resolution_spin.setVisible(level == "custom")
+        if level != "custom":
+            self.session.set_material_resolution(self.session.resolution_for_level(level))
+
     def _on_issue_clicked(self, item: Any) -> None:
         try:
             row = self.issues_list.row(item)
@@ -282,15 +348,13 @@ class SimPlaybackBar(QtWidgets.QWidget):
         self.progress_label = QtWidgets.QLabel("0%")
         layout.addWidget(self.progress_label)
         layout.addWidget(QtWidgets.QLabel("velocidade"))
-        self.speed_spin = QtWidgets.QDoubleSpinBox()
-        self.speed_spin.setRange(0.25, 50.0)
-        self.speed_spin.setDecimals(2)
-        self.speed_spin.setSingleStep(0.5)
-        self.speed_spin.setValue(float(getattr(session, "speed", 4.0) or 4.0))
-        self.speed_spin.setSuffix("x")
-        self.speed_spin.setFixedWidth(68)
-        self.speed_spin.valueChanged.connect(self._on_speed)
-        layout.addWidget(self.speed_spin)
+        self.speed_combo = QtWidgets.QComboBox()
+        for label, val in SPEED_LEVELS:
+            self.speed_combo.addItem(label, val)
+        self.speed_combo.setToolTip("Velocidade da reprodução.")
+        self.set_speed_value(float(getattr(session, "speed", 4.0) or 4.0))
+        self.speed_combo.currentIndexChanged.connect(self._on_speed)
+        layout.addWidget(self.speed_combo)
         self._syncing = False
 
     def _on_slider(self, value: int) -> None:
@@ -298,8 +362,18 @@ class SimPlaybackBar(QtWidgets.QWidget):
             return
         self.session.set_point(int(value))
 
-    def _on_speed(self, value: float) -> None:
-        self.session.set_speed(float(value))
+    def _on_speed(self, *_args: Any) -> None:
+        self.session.set_speed(float(self.speed_combo.currentData() or 4.0))
+
+    def speed_value(self) -> float:
+        return float(self.speed_combo.currentData() or 4.0)
+
+    def set_speed_value(self, value: float) -> None:
+        """Seleciona o nível mais próximo (sem disparar o sinal)."""
+        idx = min(range(len(SPEED_LEVELS)), key=lambda i: abs(SPEED_LEVELS[i][1] - float(value)))
+        self.speed_combo.blockSignals(True)
+        self.speed_combo.setCurrentIndex(idx)
+        self.speed_combo.blockSignals(False)
 
     def sync(self, index: int, total: int) -> None:
         self._syncing = True
@@ -368,11 +442,19 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self._compare_cache_key: Any = None
         self._compare_target: Any = None
         self._compare_stats: dict[str, Any] = {}
+        try:
+            from .. import preferences
+            _rgb = simmat.hex_to_color(preferences.get_string("SimStockColor", ""))
+            if _rgb is not None:
+                simmat.set_stock_color(_rgb)
+        except Exception:
+            pass
         super().__init__(operation, parent=parent, view=view, ask_holder=ask_holder, holder=holder,
                          install_ui=False, install_events=install_events)
         self._build_simulation_ui(parent)
+        self._medium_resolution = self._auto_resolution()
         if abs(self.material_resolution - 1.0) < 1e-9:
-            self.material_resolution = self._auto_resolution()
+            self.material_resolution = self._medium_resolution
         self._init_material()
         if install_ui:
             self._layout_overlays()
@@ -437,6 +519,17 @@ class Simulation3DSession(simverify.VerifyPositionSession):
             for obj in cands:
                 if obj is not None and obj not in objs:
                     objs.append(obj)
+        # Trajetórias das operações no documento: a simulação desenha a sua própria
+        # (opções "Trajetória"); as do documento ficariam sempre visíveis por cima.
+        try:
+            from .. import document as _camdoc
+            op = getattr(self, "operation", None)
+            job = next((o for o in getattr(op, "InList", []) if hasattr(o, "ActiveSetup")), None)
+            for o in (_camdoc.job_operations(job) if job is not None else [op]):
+                if o is not None and o not in objs:
+                    objs.append(o)
+        except Exception:
+            pass
         for obj in objs:
             try:
                 vo = obj.ViewObject
@@ -588,8 +681,8 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                 self.scene.set_visible("stock", False)
                 self._refresh_material_scene()
             elif self._show_stock and self._stock_mode != "hidden" and self.stock_shape is not None:
-                trans = 0.0 if self._stock_mode == "solid" else 0.72
-                self.scene.set_shape("stock", self.stock_shape, (0.92, 0.86, 0.66),
+                trans = 0.0 if self._stock_mode == "solid" else 0.6
+                self.scene.set_shape("stock", self.stock_shape, simmat.STOCK_COLOR,
                                      transparency=trans, tolerance=0.8, visible=True)
                 self.scene.set_visible("stock", True)
             else:
@@ -613,6 +706,7 @@ class Simulation3DSession(simverify.VerifyPositionSession):
         self.scene.set_visible("tool_cut", bool(self._show_tool))
         self.scene.set_visible("tool_shank", bool(self._show_shank))
         self.scene.set_visible("tool_holder", bool(self._show_holder))
+        self._apply_doc_tool_visibility()
         self.scene.set_visible("part", bool(self._show_part))
         if not self._show_stock or self._stock_mode == "hidden":
             self.scene.set_visible("stock", False)
@@ -858,13 +952,43 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                 verts, tris, colors = mat.mesh()
         except Exception:
             verts, tris, colors = mat.mesh()
-        trans = 0.0 if self._stock_mode == "solid" else 0.55
+        trans = 0.0 if self._stock_mode == "solid" else 0.45
         self.scene.set_colored_mesh("stock_material", verts, tris, colors,
                                     transparency=trans, visible=True)
         self._last_material_mesh_key = key
 
+    def set_stock_color(self, rgb: Any) -> None:
+        simmat.set_stock_color(rgb)
+        try:
+            from .. import preferences
+            preferences.set_string("SimStockColor", simmat.color_to_hex(rgb))
+        except Exception:
+            pass
+        self._rebuild_material()
+
+    def _rebuild_material(self) -> None:
+        idx = int(self.current_index)
+        self._init_material()
+        if self.material is not None and self.points:
+            self.material.applied_index = -1
+            self.material.snapshots.clear()
+            self._last_material_mesh_key = None
+            self._compare_cache_key = None
+            self._compare_target = None
+            self._update_material(idx)
+            self._refresh_material_scene()
+        self._apply_panel_options()
+
+    QUALITY_FACTORS = {"fine": 0.5, "medium": 1.0, "coarse": 2.5}
+
+    def resolution_for_level(self, level: str) -> float:
+        """Resolução (mm) do nível Fina/Média/Grossa, relativa à automática do bruto."""
+        base = float(getattr(self, "_medium_resolution", 0.0) or self._auto_resolution())
+        res = base * self.QUALITY_FACTORS.get(str(level), 1.0)
+        return max(0.1, min(20.0, round(res * 20.0) / 20.0))
+
     def set_material_resolution(self, resolution: float) -> None:
-        resolution = max(0.25, min(20.0, float(resolution)))
+        resolution = max(0.1, min(20.0, float(resolution)))
         if abs(resolution - self.material_resolution) < 1e-9:
             return
         self.material_resolution = resolution
@@ -974,10 +1098,8 @@ class Simulation3DSession(simverify.VerifyPositionSession):
 
     def set_speed(self, value: float) -> None:
         self.speed = max(0.25, min(50.0, float(value)))
-        if self.playback_bar is not None and abs(self.playback_bar.speed_spin.value() - self.speed) > 1e-9:
-            self.playback_bar.speed_spin.blockSignals(True)
-            self.playback_bar.speed_spin.setValue(self.speed)
-            self.playback_bar.speed_spin.blockSignals(False)
+        if self.playback_bar is not None:
+            self.playback_bar.set_speed_value(self.speed)
         self._update_playback()
 
     def goto_start(self) -> None:

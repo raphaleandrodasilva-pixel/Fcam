@@ -72,6 +72,20 @@ def set_float(key: str, value: float) -> None:
         pass
 
 
+def get_string(key: str, default: str = "") -> str:
+    try:
+        return str(_grp().GetString(key, default))
+    except Exception:
+        return default
+
+
+def set_string(key: str, value: str) -> None:
+    try:
+        _grp().SetString(key, str(value))
+    except Exception:
+        pass
+
+
 class FcamPreferencePage:
     """Página Python de preferências (interface esperada pelo FreeCAD:
     atributo ``form`` e métodos ``loadSettings``/``saveSettings``)."""

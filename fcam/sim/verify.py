@@ -453,9 +453,29 @@ class VerifyPositionSession(QtCore.QObject):
             if mesh:
                 verts, tris = mesh
                 self.scene.set_tool_mesh(f"tool_{name}", key, verts, tris, colors[name],
-                                         trans[name], (wx, wy, wz), visible=True)
+                                         trans[name], (wx, wy, wz), visible=self._tool_part_visible(name))
             else:
                 self.scene.set_empty(f"tool_{name}")
+
+    _TOOL_PART_FLAGS = {"cut": "_show_tool", "shank": "_show_shank", "holder": "_show_holder"}
+
+    def _tool_part_visible(self, name: str) -> bool:
+        """Opções Ferramenta/Haste/Suporte do painel da simulação (padrão: visível)."""
+        flag = self._TOOL_PART_FLAGS.get(name)
+        return bool(getattr(self, flag, True)) if flag else True
+
+    def _apply_doc_tool_visibility(self) -> None:
+        for name, obj in (getattr(self, "_doc_tool", None) or {}).items():
+            vo = getattr(obj, "ViewObject", None)
+            if vo is None:
+                continue
+            # O eixo acompanha a parte de corte.
+            want = self._tool_part_visible("cut" if name == "axis" else name)
+            try:
+                if bool(vo.Visibility) != want:
+                    vo.Visibility = want
+            except Exception:
+                pass
 
     _DOC_TOOL_LABELS = {"cut": "Ferramenta — corte", "shank": "Ferramenta — haste",
                         "holder": "Ferramenta — suporte"}
@@ -529,6 +549,7 @@ class VerifyPositionSession(QtCore.QObject):
                 if vo is not None and name in colors:
                     vo.ShapeColor = tuple(colors[name])
                     vo.Transparency = int(round(trans[name] * 100))
+            self._apply_doc_tool_visibility()
             return bool(self._doc_tool)
         except Exception:
             self._doc_tool_failed = True
@@ -641,10 +662,8 @@ class VerifyPositionSession(QtCore.QObject):
     def set_speed(self, value: float) -> None:
         self.speed = max(0.25, min(50.0, float(value)))
         bar = self.playback_bar
-        if bar is not None and abs(bar.speed_spin.value() - self.speed) > 1e-9:
-            bar.speed_spin.blockSignals(True)
-            bar.speed_spin.setValue(self.speed)
-            bar.speed_spin.blockSignals(False)
+        if bar is not None and hasattr(bar, "set_speed_value"):
+            bar.set_speed_value(self.speed)
         self._update_playback()
 
     def goto_start(self) -> None:

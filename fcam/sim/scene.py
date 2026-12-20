@@ -144,6 +144,12 @@ class CoinScene:
         mat = coin.SoMaterial()
         mat.diffuseColor.setValues(0, n_tri, face_colors)
         mat.transparency.setValue(float(max(0.0, min(1.0, transparency))))
+        # Só a cor difusa deixa as faces fora da luz apagadas (qualquer cor fica
+        # "opaca"); um pouco de emissão + brilho mantém a cor viva em todos os lados.
+        mat.ambientColor.setValue(0.30, 0.30, 0.30)
+        mat.emissiveColor.setValue(0.16, 0.16, 0.16)
+        mat.specularColor.setValue(0.30, 0.30, 0.30)
+        mat.shininess.setValue(0.35)
         sep.addChild(mat)
         binding = coin.SoMaterialBinding()
         binding.value.setValue(coin.SoMaterialBinding.PER_FACE)

@@ -16,7 +16,40 @@ OP_COLORS: list[tuple[float, float, float]] = [
     (0.75, 0.42, 0.95), (0.95, 0.30, 0.45), (0.25, 0.75, 0.90),
     (0.85, 0.70, 0.15), (0.55, 0.65, 0.25),
 ]
-STOCK_COLOR = (0.86, 0.84, 0.76)
+STOCK_COLOR = (0.90, 0.83, 0.64)  # padrão (areia clara); trocável no painel da simulação
+
+# Paleta oferecida no painel da simulação (nome, RGB 0..1).
+STOCK_PALETTE = (
+    ("Areia", (0.90, 0.83, 0.64)),
+    ("Alumínio", (0.80, 0.84, 0.88)),
+    ("Aço", (0.62, 0.66, 0.72)),
+    ("Latão", (0.92, 0.76, 0.30)),
+    ("Cobre", (0.88, 0.55, 0.38)),
+    ("Madeira", (0.80, 0.60, 0.40)),
+    ("Plástico branco", (0.96, 0.96, 0.94)),
+    ("Azul", (0.45, 0.65, 0.92)),
+    ("Verde", (0.55, 0.80, 0.55)),
+)
+
+
+def set_stock_color(rgb: tuple[float, float, float]) -> None:
+    """Cor do bruto ainda não usinado (lida em tempo de execução pelas malhas)."""
+    global STOCK_COLOR
+    STOCK_COLOR = tuple(max(0.0, min(1.0, float(c))) for c in rgb[:3])  # type: ignore[assignment]
+
+
+def color_to_hex(rgb: tuple[float, float, float]) -> str:
+    return "#" + "".join(f"{int(round(max(0.0, min(1.0, float(c))) * 255)):02x}" for c in rgb[:3])
+
+
+def hex_to_color(text: str) -> tuple[float, float, float] | None:
+    t = str(text or "").strip().lstrip("#")
+    if len(t) != 6:
+        return None
+    try:
+        return tuple(int(t[i:i + 2], 16) / 255.0 for i in (0, 2, 4))  # type: ignore[return-value]
+    except ValueError:
+        return None
 
 
 def op_color(op_index: int) -> tuple[float, float, float]:

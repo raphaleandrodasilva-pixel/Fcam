@@ -516,7 +516,7 @@ try:
     sim.playback_bar.slider.setValue(min(len(sim.points) - 1, 2))
     assert sim.current_index >= 1
     sim.set_speed(8.0)
-    assert abs(sim.playback_bar.speed_spin.value() - 8.0) < 1e-9
+    assert sim.playback_bar.speed_value() == 12.0  # nível mais próximo de 8x
     sim.play()
     assert sim.playing
     sim.pause()

@@ -1898,6 +1898,8 @@ def main_sim_panel_layout():
         def _apply_panel_options(self): pass
         def set_scope(self, scope): pass
         def set_material_resolution(self, res): pass
+        def resolution_for_level(self, level): return 1.0
+        def set_stock_color(self, rgb): self.stock_rgb = tuple(rgb)
         def goto_issue(self, row): pass
         def goto_start(self): pass
         def step(self, n): pass
@@ -1936,9 +1938,25 @@ def main_sim_panel_layout():
                 overlaps.append((type(a).__name__, type(b).__name__, a.geometry().getRect(), b.geometry().getRect()))
     assert not overlaps, overlaps[:5]
     for w in (panel.show_tool_check, panel.show_stock_check, panel.stock_transparent_radio,
-              panel.issues_list, panel.scope_combo, panel.resolution_spin,
+              panel.issues_list, panel.scope_combo, panel.quality_combo,
               panel.compare_check, panel.compare_tol_spin):
         assert w.isVisible(), w
+    # Qualidade: Fina/Média/Grossa; só "Personalizada" mostra o campo numérico.
+    assert not panel.resolution_spin.isVisible()
+    panel.quality_combo.setCurrentIndex(panel.quality_combo.findData("custom"))
+    app.processEvents()
+    assert panel.resolution_spin.isVisible()
+    panel.quality_combo.setCurrentIndex(panel.quality_combo.findData("medium"))
+    app.processEvents()
+    assert not panel.resolution_spin.isVisible()
+    # Cor do bruto: paleta com amostras de cor.
+    _ci = panel.stock_color_combo.findText("Alumínio")
+    assert _ci >= 0 and not panel.stock_color_combo.itemIcon(_ci).isNull()
+    panel.stock_color_combo.setCurrentIndex(_ci)
+    from fcam.sim import material as _simmat
+    assert _simmat.color_to_hex(sess.stock_rgb) == _simmat.color_to_hex((0.80, 0.84, 0.88))
+    panel._select_stock_color("#123456")
+    assert panel.stock_color_combo.currentData() == "#123456"
     panel.close()
     bar = playback.SimPlaybackBar(sess, None)
     bar.show()
@@ -1948,7 +1966,7 @@ def main_sim_panel_layout():
         assert btn.width() >= 30 and btn.height() >= 28
     bar.sync(40, 81)
     assert "50%" in bar.progress_label.text(), bar.progress_label.text()
-    assert bar.speed_spin.value() > 0  # velocidade fica no campo ao lado (rótulo só com %)
+    assert bar.speed_value() > 0 and bar.speed_combo.count() == 4
     bar.close()
     app.processEvents()
     # Barra de informação: os rótulos precisam ter largura/texto visível.
