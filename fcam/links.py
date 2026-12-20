@@ -340,13 +340,35 @@ class _PartEnvelope:
 
         if len(P):
             splat(P[:, 0], P[:, 1], P[:, 2])
-        for a, b, c in T:
+        big_tris = T
+        if len(P) and len(T):
+            # Triângulos menores que meia célula: os vértices já marcados bastam,
+            # pois a consulta usa margem de 1,5 célula (ponto interno fica a
+            # < 0,71 célula de um vértice). Só os maiores são rasterizados.
+            tri = P[T]
+            span = (tri[:, :, :2].max(axis=1) - tri[:, :, :2].min(axis=1)).max(axis=1)
+            big_tris = T[span >= 0.5 * res]
+            if len(big_tris):
+                # arestas amostradas (vetorizado)
+                U = np.concatenate([P[big_tris[:, 0]], P[big_tris[:, 1]], P[big_tris[:, 2]]])
+                V = np.concatenate([P[big_tris[:, 1]], P[big_tris[:, 2]], P[big_tris[:, 0]]])
+                L = np.hypot(V[:, 0] - U[:, 0], V[:, 1] - U[:, 1])
+                n = np.maximum(1, np.ceil(L / (0.5 * res))).astype(np.int64)
+                counts = n + 1
+                idx = np.repeat(np.arange(len(U)), counts)
+                starts = np.repeat(np.cumsum(counts) - counts, counts)
+                t = (np.arange(int(counts.sum())) - starts) / np.repeat(n, counts)
+                Q = U[idx] + (V[idx] - U[idx]) * t[:, None]
+                splat(Q[:, 0], Q[:, 1], Q[:, 2])
+        try:
+            from .toolpath.progress import tick as _tick
+        except Exception:
+            def _tick() -> None:
+                return None
+        for n_tri, (a, b, c) in enumerate(big_tris):
+            if n_tri % 200 == 0:
+                _tick()
             A, B, C = P[a], P[b], P[c]
-            # arestas amostradas
-            for U, V in ((A, B), (B, C), (C, A)):
-                n = max(1, int(math.ceil(math.hypot(V[0] - U[0], V[1] - U[1]) / (0.5 * res))))
-                t = np.linspace(0.0, 1.0, n + 1)
-                splat(U[0] + (V[0] - U[0]) * t, U[1] + (V[1] - U[1]) * t, U[2] + (V[2] - U[2]) * t)
             # centros de célula dentro do triângulo (projeção XY)
             den = (B[1] - C[1]) * (A[0] - C[0]) + (C[0] - B[0]) * (A[1] - C[1])
             if abs(den) < 1e-12:

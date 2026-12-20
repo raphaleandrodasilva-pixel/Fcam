@@ -19,6 +19,12 @@ from .common import (  # noqa: F401
 )
 
 
+# Operações 3D: sem prévia automática (cálculo pesado travava o editor).
+NO_AUTO_PREVIEW_KINDS = frozenset(k for k in SUPPORTED_KINDS if str(k).startswith("mill_3d_"))
+NO_AUTO_PREVIEW_NOTE = ("Operação 3D: sem prévia automática enquanto edita (cálculo pesado). "
+                        "A trajetória é calculada ao clicar OK, com barra de progresso e Cancelar.")
+
+
 class LivePreviewMixin:
     """Tooltips, prévia ao vivo e reação às alterações dos campos."""
 
@@ -136,6 +142,13 @@ class LivePreviewMixin:
         if tool_obj is None or setup_obj is None or kind not in SUPPORTED_KINDS:
             self._clear_live_preview_objects()
             return
+        if kind in NO_AUTO_PREVIEW_KINDS:
+            # Cálculo 3D leva de segundos a minutos: refazer a cada alteração
+            # deixava o editor travado. A trajetória é gerada no OK (com progresso
+            # e Cancelar).
+            self._clear_live_preview_objects()
+            self._live_preview_error = NO_AUTO_PREVIEW_NOTE
+            return
         try:
             params = self._collect_params()
             tool_data = self._get_tool_data() or {}
@@ -224,6 +237,8 @@ class LivePreviewMixin:
             )
         warnings = list(summary["warnings"])
         kind_now = self._kind()
+        if kind_now in NO_AUTO_PREVIEW_KINDS and self._op is None:
+            warnings.append(NO_AUTO_PREVIEW_NOTE)
         if kind_now.startswith("mill_3d_"):
             try:
                 from ..mill3d import base as m3base

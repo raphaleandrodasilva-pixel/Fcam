@@ -3044,11 +3044,116 @@ class _FcamDocumentCleanupObserver:
 
     def slotRecomputedDocument(self, doc: Any, *args: Any) -> None:
         # Modelo da peça alterado: operações geradas a partir dele ficam desatualizadas.
+        if _AUTO_UPDATE_STATE["busy"]:
+            return
+        stale: list[Any] = []
         try:
             from .op_state import refresh_document
-            refresh_document(doc)
+            refresh_document(doc, collect=stale)
         except Exception:
             pass
+        if stale:
+            _schedule_auto_update(doc, stale)
+
+
+_AUTO_UPDATE_STATE: dict[str, Any] = {"busy": False, "pending": {}}
+
+
+def _schedule_auto_update(doc: Any, operations: list[Any]) -> None:
+    """Agenda (fora do recompute) a atualização das operações após editar o modelo."""
+    try:
+        from . import preferences
+        if not preferences.get_bool("AutoRegenerate") or not App.GuiUp:
+            return
+        from PySide6 import QtCore  # type: ignore
+    except Exception:
+        try:
+            from PySide2 import QtCore  # type: ignore
+        except Exception:
+            return
+    pending = _AUTO_UPDATE_STATE["pending"].setdefault(doc.Name, [])
+    first = not pending
+    for op in operations:
+        if op.Name not in pending:
+            pending.append(op.Name)
+    if first:
+        QtCore.QTimer.singleShot(150, lambda name=doc.Name: run_auto_update(name))
+
+
+def run_auto_update(doc_name: str) -> dict[str, Any] | None:
+    """Refaz links e regenera as operações desatualizadas pelo modelo (com progresso/Cancelar)."""
+    names = _AUTO_UPDATE_STATE["pending"].pop(doc_name, [])
+    try:
+        doc = App.getDocument(doc_name)
+    except Exception:
+        return None
+    ops = [doc.getObject(n) for n in names]
+    ops = [o for o in ops if o is not None and str(getattr(o, "Status", "")) == "Desatualizada"]
+    if not ops:
+        return None
+    from . import op_state
+    from . import toolpath as _tp
+    dlg = None
+    try:
+        from PySide6 import QtCore, QtWidgets  # type: ignore
+    except Exception:
+        QtCore = QtWidgets = None  # type: ignore
+    if QtWidgets is not None and QtWidgets.QApplication.instance() is not None:
+        try:
+            import FreeCADGui as Gui
+            dlg = QtWidgets.QProgressDialog("Modelo alterado: atualizando operações…", "Cancelar",
+                                            0, len(ops) * 100, Gui.getMainWindow())
+            dlg.setWindowTitle("FCam — atualizar operações")
+            dlg.setWindowModality(QtCore.Qt.WindowModal)
+            dlg.setMinimumDuration(300)
+        except Exception:
+            dlg = None
+    state = {"i": 0}
+
+    def progress(i: int, n: int, op: Any) -> None:
+        state["i"] = i
+        if dlg is not None:
+            dlg.setLabelText(f"Modelo alterado: atualizando {op.Label} ({i + 1}/{n})…")
+            dlg.setValue(i * 100)
+            QtWidgets.QApplication.processEvents()
+            if dlg.wasCanceled():
+                raise _tp.GenerationCancelled("Atualização cancelada.")
+
+    def gen_progress(percent: int = 0, _msg: str = "") -> None:
+        if dlg is not None:
+            dlg.setValue(state["i"] * 100 + max(0, min(99, int(percent))))
+            QtWidgets.QApplication.processEvents()
+            if dlg.wasCanceled():
+                raise _tp.GenerationCancelled("Atualização cancelada.")
+
+    def regen(op: Any) -> dict[str, Any]:
+        _tp.set_progress_callback(gen_progress)
+        try:
+            return regenerate_operation(op)
+        finally:
+            _tp.set_progress_callback(None)
+
+    _AUTO_UPDATE_STATE["busy"] = True
+    try:
+        result = op_state.update_after_model_change(ops, regenerate=regen, progress=progress)
+    except Exception:
+        result = None
+    finally:
+        _AUTO_UPDATE_STATE["busy"] = False
+        if dlg is not None:
+            dlg.close()
+    if result and result["lost"] and QtWidgets is not None:
+        lines = [f"• {op.Label}: " + ", ".join(sub for _o, sub in lost[:6]) for op, lost in result["lost"]]
+        try:
+            from . import ui_messages as _uimsg
+            _uimsg.warning(None, "Links perdidos após editar o modelo",
+                           "Estas operações usam faces/arestas que não existem mais no modelo:\n\n"
+                           + "\n".join(lines)
+                           + "\n\nAbra cada operação (duplo clique) e selecione de novo a geometria. "
+                           "As demais operações foram recalculadas.")
+        except Exception:
+            pass
+    return result
 
 
 def install_document_cleanup_observer() -> None:

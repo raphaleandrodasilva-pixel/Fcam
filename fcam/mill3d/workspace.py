@@ -235,7 +235,10 @@ def clip_line_regions(ax: float, ay: float, bx: float, by: float, regions: list[
 
 
 def surface_hit(mesh: base.Mesh, x: float, y: float, radius: float) -> bool:
-    for tri in mesh.triangles:
+    # Só os triângulos da grade XY perto do ponto (antes: a malha inteira a cada ponto).
+    tris = mesh.triangles
+    for k in base._near_triangles(mesh, x, y, radius):
+        tri = tris[k]
         if (max(tri[0][0], tri[1][0], tri[2][0]) < x - radius
                 or min(tri[0][0], tri[1][0], tri[2][0]) > x + radius
                 or max(tri[0][1], tri[1][1], tri[2][1]) < y - radius

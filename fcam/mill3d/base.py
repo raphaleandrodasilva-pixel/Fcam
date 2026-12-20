@@ -9,6 +9,7 @@ from typing import Any
 
 from .. import coords as coord
 from ..toolpath import ToolpathError
+from ..toolpath.progress import tick as _progress_tick
 
 
 class Cutter:
@@ -506,9 +507,68 @@ def waterline_ocl(mesh: Mesh, cutter: Cutter, z: float) -> list[list[tuple[float
         return None
 
 
+def _tri_arrays(mesh: Mesh) -> Any:
+    arr = getattr(mesh, "_tri_np", None)
+    if arr is None:
+        import numpy as np
+        T = np.asarray(mesh.triangles, dtype=float).reshape(-1, 3, 3)
+        arr = (T[:, :, 0].min(axis=1), T[:, :, 0].max(axis=1), T[:, :, 1].min(axis=1),
+               T[:, :, 1].max(axis=1), T[:, :, 2].max(axis=1))
+        mesh._tri_np = arr
+    return arr
+
+
+def _rise_array(cutter: Cutter, d: Any) -> Any:
+    import numpy as np
+    R = cutter.radius
+    d = np.minimum(d, R)
+    if cutter.kind == "ball":
+        return R - np.sqrt(np.maximum(0.0, R * R - d * d))
+    if cutter.kind == "flat":
+        return np.zeros_like(d)
+    rc = max(0.0, min(cutter.corner_radius, R))
+    if rc <= 1e-12:
+        return np.zeros_like(d)
+    dd = np.clip(d - (R - rc), 0.0, rc)
+    return rc - np.sqrt(np.maximum(0.0, rc * rc - dd * dd))
+
+
+def _drop_cutter_bounded(mesh: Mesh, cutter: Cutter, x: float, y: float, near: list[int]) -> float | None:
+    """Drop-cutter exato com poda por limite superior (numpy).
+
+    Para cada triângulo, Zmáx − rise(distância até a caixa XY) limita o que ele
+    pode contribuir (z ≤ Zmáx e rise cresce com a distância). Avaliando em ordem
+    decrescente desse limite, paramos assim que ele não supera o melhor achado."""
+    try:
+        import numpy as np
+        bx0, bx1, by0, by1, zmax = _tri_arrays(mesh)
+        idx = np.asarray(near, dtype=np.int64)
+        dx = np.maximum(0.0, np.maximum(bx0[idx] - x, x - bx1[idx]))
+        dy = np.maximum(0.0, np.maximum(by0[idx] - y, y - by1[idx]))
+        d = np.hypot(dx, dy)
+        keep = d <= cutter.radius + 1e-7
+        idx, d = idx[keep], d[keep]
+        if not len(idx):
+            return -float("inf")
+        ub = zmax[idx] - _rise_array(cutter, d)
+        order = np.argsort(-ub)
+    except Exception:
+        return None
+    tris = mesh.triangles
+    best = -float("inf")
+    for k, bound in zip(idx[order].tolist(), ub[order].tolist()):
+        if bound <= best:
+            break
+        val = _eval_tri(tris[k], cutter, x, y, best)
+        if val > best:
+            best = val
+    return best
+
+
 def drop_cutter(mesh: Mesh, cutter: Cutter, x: float, y: float,
                 z_min: float | None = None) -> float:
     """Z da ponta (efetivo) para a ferramenta em (x,y) sem invadir a malha."""
+    _progress_tick()
     if ocl_available():
         val = drop_cutter_ocl(mesh, cutter, x, y, z_min=z_min)
         if val is not None:
@@ -522,9 +582,15 @@ def drop_cutter(mesh: Mesh, cutter: Cutter, x: float, y: float,
     if zmax is None:
         zmax = [max(t[0][2], t[1][2], t[2][2]) for t in tris]
         mesh._tri_zmax = zmax
+    near = _near_triangles(mesh, x, y, R)
+    if len(near) > 24:
+        fast = _drop_cutter_bounded(mesh, cutter, x, y, near)
+        if fast is not None:
+            best = fast
+            near = []
     # Do mais alto para o mais baixo: a ponta nunca fica acima do vértice mais
     # alto do triângulo (rise >= 0), então dá para parar cedo.
-    for k in sorted(_near_triangles(mesh, x, y, R), key=zmax.__getitem__, reverse=True):
+    for k in sorted(near, key=zmax.__getitem__, reverse=True):
         if zmax[k] <= best:
             break
         tri = tris[k]

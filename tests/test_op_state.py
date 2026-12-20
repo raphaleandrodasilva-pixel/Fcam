@@ -74,6 +74,41 @@ class OperationStateTest(unittest.TestCase):
         self.assertEqual(op.Status, "Desatualizada")
         self.assertIn("modelo", op.StatusMessage.lower())
 
+    def test_links_after_model_edit_repaired_or_reported(self):
+        op = self._op()
+        res = tpv.generate_operation(op)
+        self.assertTrue(res["ok"], res.get("error"))
+        self.assertTrue(op.RefFingerprints)
+        old = {sub: self.box.Shape.getElement(sub).CenterOfMass for _o, sub in op_state.geometry_refs(op)}
+        # 1) Cota alterada (mesmos nomes): regenera sozinho.
+        self.box.Shape = Part.makeBox(60.0, 40.0, 15.0)
+        self.doc.recompute()
+        op_state.refresh_document(self.doc)   # o observador pode já ter marcado no recompute
+        self.assertEqual(op.Status, "Desatualizada")
+        done = op_state.update_after_model_change([op])
+        self.assertEqual(done["regenerated"], [op])
+        self.assertEqual(op.Status, "Gerada")
+        # 2) Elementos renumerados (mesma geometria, outra ordem): links refeitos.
+        self.box.Shape = Part.makeBox(60.0, 40.0, 10.0)
+        tpv.generate_operation(op)
+        old = {sub: self.box.Shape.getElement(sub).CenterOfMass for _o, sub in op_state.geometry_refs(op)}
+        self.box.Shape = Part.makeShell(list(reversed(Part.makeBox(60.0, 40.0, 10.0).Faces)))
+        remap, lost = op_state.check_links(op)
+        self.assertFalse(lost)
+        self.assertTrue(remap)
+        self.assertEqual(op_state.repair_links(op), [])
+        new_centers = sorted((round(c.x, 3), round(c.y, 3), round(c.z, 3)) for c in
+                             (self.box.Shape.getElement(sub).CenterOfMass for _o, sub in op_state.geometry_refs(op)))
+        self.assertEqual(new_centers, sorted((round(c.x, 3), round(c.y, 3), round(c.z, 3)) for c in old.values()))
+        # 3) Geometria sumiu (peça virou cilindro): fica Desatualizada com a lista.
+        self.box.Shape = Part.makeBox(60.0, 40.0, 10.0)
+        tpv.generate_operation(op)
+        self.box.Shape = Part.makeCylinder(20.0, 10.0)
+        done = op_state.update_after_model_change([op])
+        self.assertEqual(len(done["lost"]), 1)
+        self.assertEqual(op.Status, "Desatualizada")
+        self.assertIn("selecione de novo", op.StatusMessage)
+
     def test_post_refuses_after_model_change(self):
         op = self._op()
         self.assertTrue(tpv.generate_operation(op)["ok"])

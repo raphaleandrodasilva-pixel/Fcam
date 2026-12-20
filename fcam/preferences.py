@@ -28,6 +28,9 @@ BOOL_PREFS: dict[str, tuple[bool, str, str]] = {
                           "o painel aparece ao selecionar trabalho, setup, ferramenta, operação ou caminho."),
     "AdaptiveFast": (True, "Adaptive rápido (tolerância mínima 0,05 mm no motor)",
                      "Desligado usa a tolerância da operação sem limite: mais preciso e bem mais lento."),
+    "AutoRegenerate": (True, "Regenerar operações ao editar o modelo",
+                       "Ao alterar a peça, refaz os links das faces/arestas e recalcula as operações. "
+                       "Links perdidos são listados para reselecionar."),
     "CollisionToolModel": (True, "Novas operações: colisão com a ferramenta modelada",
                            "Desligado, novas operações checam colisão só pelo diâmetro (sem haste/suporte)."),
 }

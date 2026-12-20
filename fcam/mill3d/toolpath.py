@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..toolpath.progress import tick as _tick
+
 from .. import tolerances as _tol
 
 import math
@@ -194,7 +196,9 @@ def _mesh_section_loops(mesh: base.Mesh, z: float, min_slope: float, max_slope: 
     warnings: list[str] = []
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
     seg_slopes: list[float] = []
-    for tri in mesh.triangles:
+    for n_tri, tri in enumerate(mesh.triangles):
+        if n_tri % 500 == 0:
+            _tick()
         a, b, c = tri
         ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
         vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
@@ -386,33 +390,47 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
                 eff_loop = _refine_waterline_loop(eff_loop, loop, loop_sl, cutter, mesh, z_eff)
             if (tpv._signed_area(eff_loop) > 0.0) != want_ccw:
                 eff_loop = list(reversed(eff_loop))
-            start = eff_loop[0]
-            can_link = (keep_down and initialized and abs(last_z - z_real) < _tol.EPS
-                        and math.hypot(start[0] - last_x, start[1] - last_y) <= keep_dist + _tol.EPS)
-            if can_link:
-                z_link = min(retract, last_z + keep_lift)
-                if abs(z_link - last_z) > _tol.EPS:
-                    tpv._add_move(moves, "link", last_x, last_y, z_link)
-                tpv._add_move(moves, "link", start[0], start[1], z_link)
-                tpv._add_move(moves, "plunge", start[0], start[1], z_real)
+            # Só onde a ferramenta alcança este nível por cima (3 eixos): sob um
+            # rebaixo/aba a seção existe, mas a haste atravessaria a peça.
+            def _reach(x: float, y: float, zz: float = z_eff) -> bool:
+                return base.drop_cutter(mesh, cutter, x, y) <= zz + 1e-3
+            paths: list[tuple[list[tuple[float, float]], bool]]
+            if all(_reach(px, py) for px, py in eff_loop):
+                paths = [(eff_loop, True)]
             else:
-                if not initialized:
-                    tpv._add_rapid(moves, start[0], start[1], clearance)
-                    initialized = True
-                tpv._add_rapid(moves, start[0], start[1], retract)
-                if retract > z_real + _tol.EPS:
+                runs = _clip_loop_valid(eff_loop, _reach, step=max(0.2, min(1.0, cutter.radius / 3.0)))
+                paths = [(r, False) for r in runs if len(r) >= 2]
+                if not paths:
+                    continue
+                warnings.append("Waterline: trechos sob rebaixo/aba da peça (inalcançáveis por cima) foram omitidos.")
+            for eff_loop, closed in paths:
+                start = eff_loop[0]
+                can_link = (keep_down and initialized and abs(last_z - z_real) < _tol.EPS
+                            and math.hypot(start[0] - last_x, start[1] - last_y) <= keep_dist + _tol.EPS)
+                if can_link:
+                    z_link = min(retract, last_z + keep_lift)
+                    if abs(z_link - last_z) > _tol.EPS:
+                        tpv._add_move(moves, "link", last_x, last_y, z_link)
+                    tpv._add_move(moves, "link", start[0], start[1], z_link)
                     tpv._add_move(moves, "plunge", start[0], start[1], z_real)
-            prev = start
-            tpv._add_move(moves, "cut", start[0], start[1], z_real)
-            for q in eff_loop[1:] + [eff_loop[0]]:
-                tpv._add_move(moves, "cut", q[0], q[1], z_real)
-                cut_length += math.hypot(q[0] - prev[0], q[1] - prev[1])
-                prev = q
-            last_x, last_y, last_z = prev[0], prev[1], z_real
-            total_loops += 1
-            if not keep_down:
-                tpv._add_move(moves, "retract", last_x, last_y, retract)
-                last_z = retract
+                else:
+                    if not initialized:
+                        tpv._add_rapid(moves, start[0], start[1], clearance)
+                        initialized = True
+                    tpv._add_rapid(moves, start[0], start[1], retract)
+                    if retract > z_real + _tol.EPS:
+                        tpv._add_move(moves, "plunge", start[0], start[1], z_real)
+                prev = start
+                tpv._add_move(moves, "cut", start[0], start[1], z_real)
+                for q in (eff_loop[1:] + [eff_loop[0]] if closed else eff_loop[1:]):
+                    tpv._add_move(moves, "cut", q[0], q[1], z_real)
+                    cut_length += math.hypot(q[0] - prev[0], q[1] - prev[1])
+                    prev = q
+                last_x, last_y, last_z = prev[0], prev[1], z_real
+                total_loops += 1
+                if not keep_down:
+                    tpv._add_move(moves, "retract", last_x, last_y, retract)
+                    last_z = retract
     if not initialized:
         raise ToolpathError("Nenhum laço fechado de waterline foi encontrado na malha/faixa de inclinação.")
     if last_z < retract - _tol.EPS:
@@ -420,7 +438,7 @@ def generate_waterline_toolpath(operation: Any, doc: Any | None = None) -> dict[
     tpv._add_rapid(moves, last_x, last_y, clearance)
     tpv._audit_rapids(moves, retract, clearance)
     summary = op.computed_summary(params, tool, ctx, setup=setup)
-    warnings = list(summary.get("warnings", [])) + warnings
+    warnings = list(dict.fromkeys(list(summary.get("warnings", [])) + warnings))
     return {
         "kind": "mill_3d_waterline", "moves": moves, "warnings": warnings,
         "levels": [round(z, 4) for z in levels], "passes": len(levels), "loops": total_loops,
@@ -579,8 +597,19 @@ def generate_roughing_toolpath(operation: Any, doc: Any | None = None) -> dict[s
     _area_warned = False
     _area_cache: dict[Any, list[list[tuple[float, float]]]] = {}
 
+    _drop_cache: dict[tuple[float, float], float] = {}
+
     def drop_real(x: float, y: float) -> float:
-        return base.effective_to_real(base.drop_cutter(mesh, cutter, x, y), stock_s)
+        # O contato não depende do nível Z: o mesmo XY reaparece entre níveis e
+        # nas bisseções do recorte; o cache evita refazer o drop-cutter.
+        key = (round(x, 4), round(y, 4))
+        z = _drop_cache.get(key)
+        if z is None:
+            if len(_drop_cache) > 400000:
+                _drop_cache.clear()
+            z = base.effective_to_real(base.drop_cutter(mesh, cutter, x, y), stock_s)
+            _drop_cache[key] = z
+        return z
 
     def valid_at(z: float, x: float, y: float) -> bool:
         if not ws.point_in_regions(x, y, boundary_regs):
