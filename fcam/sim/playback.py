@@ -687,6 +687,34 @@ class Simulation3DSession(simverify.VerifyPositionSession):
                 self.scene.set_visible("stock", True)
             else:
                 self.scene.set_visible("stock", False)
+            self._refresh_stock_edges()
+
+    def _stock_edge_segments(self) -> list[Any]:
+        """Arestas do bruto (contorno original) como segmentos; cache por bruto."""
+        shape = self.stock_shape
+        if shape is None:
+            return []
+        cache = getattr(self, "_stock_edges_cache", None)
+        if cache is not None and cache[0] is shape:
+            return cache[1]
+        segs: list[Any] = []
+        try:
+            for edge in shape.Edges:
+                n = 2 if "Line" in str(type(getattr(edge, "Curve", None)).__name__) else 24
+                pts = edge.discretize(n)
+                for a, b in zip(pts, pts[1:]):
+                    segs.append(((float(a.x), float(a.y), float(a.z)), (float(b.x), float(b.y), float(b.z))))
+        except Exception:
+            segs = []
+        self._stock_edges_cache = (shape, segs)
+        return segs
+
+    def _refresh_stock_edges(self) -> None:
+        if self.scene is None or not self.scene.available():
+            return
+        show = bool(self._show_stock and self._stock_mode != "hidden" and self.stock_shape is not None)
+        segs = self._stock_edge_segments() if show else []
+        self.scene.set_polyline("stock_edges", segs, (0.18, 0.20, 0.22), width=1.5, visible=bool(segs))
 
     def _refresh_scene_visibility(self) -> None:
         if self.scene is None or not self.scene.available():
